@@ -23,7 +23,8 @@ export function buildSingleTweakPowerShell(id: string, command: string | undefin
     "    Write-Output $line",
     "  }",
     "  if ($global:LASTEXITCODE -is [int] -and $global:LASTEXITCODE -ne 0) { throw ('Command exited with code ' + $global:LASTEXITCODE) }",
-    "  $__ogUnexpectedErrors = @($global:Error | Where-Object { $__ogStartingErrors -notcontains $_ })",
+    // A process, service or task that is already gone needs no change when disabling it.
+    "  $__ogUnexpectedErrors = @($global:Error | Where-Object { $__ogStartingErrors -notcontains $_ -and $_.FullyQualifiedErrorId -notmatch '^(NoProcessFoundForGivenName|NoServiceFoundForGivenName)' })",
     // A network adapter without LSO/RSS/advanced properties (common on Wi-Fi)
     // is unsupported hardware, not a failed write: report it as skipped.
     "  if ($__ogUnexpectedErrors.Count -and -not @($__ogUnexpectedErrors | Where-Object { $_.Exception.Message -notmatch $__ogNoAdapterSetting }).Count) { Write-Output $__ogAdapterSkip; Write-Output '__OG_RESULT:SKIPPED'; exit 2 }",
@@ -33,6 +34,7 @@ export function buildSingleTweakPowerShell(id: string, command: string | undefin
     "  exit 0",
     "} catch {",
     "  if ($_.Exception.Message -match $__ogNoAdapterSetting) { Write-Output $__ogAdapterSkip; Write-Output '__OG_RESULT:SKIPPED'; exit 2 }",
+    "  if ($_.Exception.Message -match '^Not for this system') { Write-Output ('[SKIP] ' + $_.Exception.Message); Write-Output '__OG_RESULT:SKIPPED'; exit 2 }",
     "  [Console]::Error.WriteLine('[ERROR] ' + $_.Exception.Message)",
     "  Write-Output '__OG_RESULT:FAILED'",
     "  exit 1",

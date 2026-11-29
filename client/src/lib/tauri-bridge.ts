@@ -641,7 +641,7 @@ export async function proBalanceStatus(): Promise<ProBalanceStatus> {
 
 // JS-side guard: prevents a second discordLogin call while one is pending.
 // The Rust side has a matching AtomicBool guard as a belt-and-suspenders.
-let _discordLoginInProgress = false;
+let _discordLoginPending: Promise<NativeDiscordSession> | null = null;
 
 export async function discordLogin(clientId: string): Promise<NativeDiscordSession> {
   if (!isNative()) {
@@ -649,18 +649,17 @@ export async function discordLogin(clientId: string): Promise<NativeDiscordSessi
     window.location.href = "/api/auth/discord/start";
     return new Promise(() => { /* navigation */ });
   }
-  if (_discordLoginInProgress) {
-    throw new Error("A login is already in progress — please wait or try again in a moment.");
-  }
-  _discordLoginInProgress = true;
-  try {
-    // Tauri v2 serialises command args as camelCase — pass clientId directly.
-    // Note: exchange endpoint is pinned in Rust (commands::discord::EXCHANGE_URL)
-    // so a compromised renderer can't redirect the OAuth code to an attacker host.
-    return await invoke<NativeDiscordSession>("discord_login", { clientId });
-  } finally {
-    _discordLoginInProgress = false;
-  }
+  // A second click (or a second screen) joins the login already in flight
+  // instead of failing with "already in progress".
+  if (_discordLoginPending) return _discordLoginPending;
+  // Tauri v2 serialises command args as camelCase — pass clientId directly.
+  // The exchange endpoint is pinned in Rust so a compromised renderer can't
+  // redirect the OAuth code to another host.
+  const pending = invoke<NativeDiscordSession>("discord_login", { clientId });
+  _discordLoginPending = pending;
+  const clear = () => { if (_discordLoginPending === pending) _discordLoginPending = null; };
+  pending.then(clear, clear);
+  return pending;
 }
 
 // Opens the user's Downloads folder in Windows Explorer (native only).

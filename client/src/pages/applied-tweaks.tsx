@@ -188,7 +188,7 @@ async function downloadRunDiagnosticLog(
     `Failed: ${failed.length}`,
     `Stopped: ${stopped.length}`,
     `Still queued/running: ${pending.length}`,
-    `Native-confirmed IDs currently detected: ${Object.keys(nativeState).filter(id => nativeState[id]).length}`,
+    `Tweaks with a Windows readback check that currently pass (script tweaks without readback are not counted here): ${Object.keys(nativeState).filter(id => nativeState[id]).length}`,
     "",
     "Complete tweak results",
     "----------------------",

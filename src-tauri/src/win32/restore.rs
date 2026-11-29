@@ -420,10 +420,21 @@ pub fn ensure_session_checkpoint(requested_label: &str) -> Result<RestorePoint> 
         .lock()
         .map_err(|_| anyhow!("restore checkpoint lock was poisoned"))?;
     if let Some(existing) = checkpoint.clone() {
+        // Listing restore points goes through WMI and took seconds per tweak.
+        // Re-verify at most once every 2 minutes; the point was verified when made.
+        static LAST_VERIFIED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+        if let Ok(guard) = LAST_VERIFIED.lock() {
+            if guard.map(|at| at.elapsed() < std::time::Duration::from_secs(120)).unwrap_or(false) {
+                return Ok(existing);
+            }
+        }
         let still_present = list()?
             .iter()
             .any(|candidate| candidate.sequence_number == existing.sequence_number);
         if still_present {
+            if let Ok(mut guard) = LAST_VERIFIED.lock() {
+                *guard = Some(std::time::Instant::now());
+            }
             return Ok(existing);
         }
         *checkpoint = None;

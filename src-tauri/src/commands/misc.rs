@@ -1315,7 +1315,6 @@ pub async fn run_script_tweak(app: AppHandle, args: ScriptTweakArgs) -> Result<S
         let script = fetch_trusted_tweak_script(&app, &args).await?;
         crate::win32::restore::ensure_session_checkpoint("OptiGods — Before Script Tweaks")
             .map_err(|error| format!("A verified restore point is required before this script: {error:#}"))?;
-        crate::commands::restore::require_verified_checkpoint()?;
 
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

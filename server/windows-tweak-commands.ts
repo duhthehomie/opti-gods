@@ -205,7 +205,11 @@ if ([string]$listing -notmatch [regex]::Escape($plan)) {
     if (-not $match.Success) { throw "Windows listed an Opti Gods power plan without a readable identifier: $($existingPlan[0])" }
     $plan = $match.Value
   } else {
-    $created = & powercfg.exe /duplicatescheme $template $plan 2>&1
+    $created = $null
+    foreach ($source in @($template, '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c', '381b4222-f694-41f0-9685-ff5bb260df2e')) {
+      $created = & powercfg.exe /duplicatescheme $source $plan 2>&1
+      if ($LASTEXITCODE -eq 0) { break }
+    }
     if ($LASTEXITCODE -ne 0) { throw "Windows could not create the Opti Gods Power Plan: $created" }
   }
 }

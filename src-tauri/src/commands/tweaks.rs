@@ -1133,20 +1133,27 @@ mod native_impls {
 
         // Supplying the Opti Gods fixed GUID makes this operation idempotent.
         // Never remove and recreate the scheme during an optimize run.
-        let duplicate = powercfg_command()
-            .args(["/duplicatescheme", ULTIMATE_TEMPLATE_GUID, REVISION_POWER_GUID])
-            .output()?;
-        let after_duplicate = run_powercfg(&["/list"])?;
-        if !after_duplicate
-            .to_ascii_lowercase()
-            .contains(&REVISION_POWER_GUID.to_ascii_lowercase())
-        {
-            anyhow::bail!(
-                "Windows could not create the Opti Gods Power Plan: {}",
-                String::from_utf8_lossy(&duplicate.stderr).trim()
-            );
+        // Some Windows builds do not ship the Ultimate Performance template.
+        // Fall back to High performance, then Balanced, so the plan still gets created.
+        let mut last_error = String::new();
+        for template in [
+            ULTIMATE_TEMPLATE_GUID,
+            "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+            "381b4222-f694-41f0-9685-ff5bb260df2e",
+        ] {
+            let duplicate = powercfg_command()
+                .args(["/duplicatescheme", template, REVISION_POWER_GUID])
+                .output()?;
+            let after_duplicate = run_powercfg(&["/list"])?;
+            if after_duplicate
+                .to_ascii_lowercase()
+                .contains(&REVISION_POWER_GUID.to_ascii_lowercase())
+            {
+                return Ok(REVISION_POWER_GUID.to_string());
+            }
+            last_error = String::from_utf8_lossy(&duplicate.stderr).trim().to_string();
         }
-        Ok(REVISION_POWER_GUID.to_string())
+        anyhow::bail!("Windows could not create the Opti Gods Power Plan: {}", last_error);
     }
 
     fn verify_revision_power_setting(

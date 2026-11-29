@@ -728,12 +728,15 @@ const V22_DRIVER_TWEAKS: Array<{ id: string; category: TweakCategory; safety?: T
     const existingIds = new Set(TWEAK_REGISTRY.map(m => m.id));
     for (const t of V22_DRIVER_TWEAKS) {
         if (existingIds.has(t.id)) continue;
-        TWEAK_REGISTRY.push({
+        const meta: TweakMeta = {
             id: t.id, category: t.category, safety: "safe",
             plainEnglish: t.description, verifiedOn: { win10: true, win11: true },
             title: t.title, description: t.description,
             badge: t.badge, impact: t.impact,
-        });
+        };
+        TWEAK_REGISTRY.push(meta);
+        // TWEAK_BY_ID is built above; without this the run page cannot find these tweaks.
+        TWEAK_BY_ID.set(t.id, meta);
     }
 }
 
