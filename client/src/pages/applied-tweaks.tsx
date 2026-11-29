@@ -1045,6 +1045,7 @@ export default function AppliedTweaksPage() {
                   {row.timestamp > 0 && <p className="mt-0.5 text-[10px] text-zinc-500">Submitted on {new Date(row.timestamp).toLocaleString()}</p>}
                 </div>
                 <span className={cn("text-[10px] font-mono", verified ? "text-emerald-400" : "text-amber-300")}>{verified ? "VERIFIED" : "RECORDED · NOT VERIFIED"}</span>
+                <button data-testid="button-reapply-nvidia-preset" disabled={runActive || reapplying === id || batchUndoing} onClick={() => void reapply(id)} className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/25 bg-emerald-500/[.06] px-3 py-2 text-[10px] font-bold uppercase tracking-wider text-emerald-300 hover:bg-emerald-500/15 disabled:opacity-50"><RotateCcw className="h-3.5 w-3.5" /> {reapplying === id ? "Reapplying" : "Reapply tweak"}</button>
               </div>;
             }
            const meta = getTweakMeta(id);

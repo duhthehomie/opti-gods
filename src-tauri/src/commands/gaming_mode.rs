@@ -462,6 +462,15 @@ pub(crate) mod native {
     /// renderers deny PROCESS_SET_INFORMATION in their own access list).
     /// SYSTEM holds this privilege; it only needs to be switched on.
     pub fn enable_debug_privilege() -> Result<(), String> {
+        enable_privilege(windows::core::w!("SeDebugPrivilege"), "debug")
+    }
+
+    /// Lets the SYSTEM agent ask Windows to drop cached (standby) memory.
+    pub fn enable_profile_privilege() -> Result<(), String> {
+        enable_privilege(windows::core::w!("SeProfileSingleProcessPrivilege"), "memory cleanup")
+    }
+
+    fn enable_privilege(name: windows::core::PCWSTR, label: &str) -> Result<(), String> {
         use windows::Win32::Foundation::{GetLastError, ERROR_NOT_ALL_ASSIGNED, LUID};
         use windows::Win32::Security::{
             AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED,
@@ -474,17 +483,45 @@ pub(crate) mod native {
                 .map_err(|e| format!("could not open the agent's token: {}", e.message()))?;
             let token = Handle(token);
             let mut luid = LUID::default();
-            LookupPrivilegeValueW(None, windows::core::w!("SeDebugPrivilege"), &mut luid)
-                .map_err(|e| format!("could not look up the debug privilege: {}", e.message()))?;
+            LookupPrivilegeValueW(None, name, &mut luid)
+                .map_err(|e| format!("could not look up the {label} privilege: {}", e.message()))?;
             let privileges = TOKEN_PRIVILEGES {
                 PrivilegeCount: 1,
                 Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: SE_PRIVILEGE_ENABLED }],
             };
             AdjustTokenPrivileges(token.0, false, Some(&privileges), 0, None, None)
-                .map_err(|e| format!("could not enable the debug privilege: {}", e.message()))?;
+                .map_err(|e| format!("could not enable the {label} privilege: {}", e.message()))?;
             if GetLastError() == ERROR_NOT_ALL_ASSIGNED {
-                return Err("Windows did not grant the debug privilege to the Gaming Mode agent".into());
+                return Err(format!("Windows did not grant the {label} privilege to the Gaming Mode agent"));
             }
+        }
+        Ok(())
+    }
+
+    /// (available, total) physical memory in bytes.
+    pub fn memory_available() -> Option<(u64, u64)> {
+        use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        unsafe {
+            let mut status = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+            GlobalMemoryStatusEx(&mut status).ok()?;
+            Some((status.ullAvailPhys, status.ullTotalPhys))
+        }
+    }
+
+    /// Drops cached (standby) memory so a game can use it. Never touches
+    /// memory any program is actively using.
+    pub fn purge_standby_list() -> Result<(), String> {
+        type NtSetSystemInformation = unsafe extern "system" fn(u32, *mut core::ffi::c_void, u32) -> i32;
+        const SYSTEM_MEMORY_LIST_INFORMATION: u32 = 80;
+        const MEMORY_PURGE_STANDBY_LIST: u32 = 4;
+        unsafe {
+            let lib = libloading::Library::new("ntdll.dll").map_err(|e| format!("ntdll unavailable: {e}"))?;
+            let call: libloading::Symbol<NtSetSystemInformation> = lib
+                .get(b"NtSetSystemInformation\0")
+                .map_err(|e| format!("NtSetSystemInformation unavailable: {e}"))?;
+            let mut command = MEMORY_PURGE_STANDBY_LIST;
+            let status = call(SYSTEM_MEMORY_LIST_INFORMATION, &mut command as *mut u32 as *mut _, 4);
+            if status < 0 { return Err(format!("Windows refused the memory cleanup (status 0x{:08X})", status as u32)); }
         }
         Ok(())
     }
@@ -660,6 +697,8 @@ mod agent {
         busy_tabs: HashMap<u32, u8>,
         /// Fullscreen apps treated as games until they close: pid → name.
         fullscreen_games: HashMap<u32, String>,
+        /// When cached memory was last released (at most once a minute).
+        last_memory_cleanup: Option<Instant>,
     }
 
     impl Agent {
@@ -679,6 +718,19 @@ mod agent {
             let seconds = now.duration_since(at).as_secs_f64();
             if seconds <= 0.0 { return None; }
             Some(total.saturating_sub(previous) as f64 / 10_000_000.0 / seconds)
+        }
+
+        /// While a game runs and free memory is low, drop cached memory so the
+        /// game does not have to wait for Windows to reclaim it.
+        fn free_cached_memory(&mut self) {
+            const LOW_FREE_SHARE: f64 = 0.15;
+            if self.last_memory_cleanup.map_or(false, |at| at.elapsed() < std::time::Duration::from_secs(60)) { return; }
+            let Some((available, total)) = native::memory_available() else { return };
+            if total == 0 || (available as f64 / total as f64) >= LOW_FREE_SHARE { return; }
+            self.last_memory_cleanup = Some(Instant::now());
+            if let Err(message) = native::purge_standby_list() {
+                self.error("memory-cleanup".into(), message);
+            }
         }
 
         fn tick(&mut self) {
@@ -732,6 +784,7 @@ mod agent {
                 self.status.apps.clear();
             } else {
                 self.optimize_background(&processes);
+                self.free_cached_memory();
             }
 
             self.status.scans += 1;
@@ -1127,7 +1180,11 @@ mod agent {
             discord_raised: HashSet::new(),
             busy_tabs: HashMap::new(),
             fullscreen_games: HashMap::new(),
+            last_memory_cleanup: None,
         };
+        if let Err(message) = native::enable_profile_privilege() {
+            agent.error("memory-privilege".into(), message);
+        }
         if let Err(message) = privilege {
             agent.error("privilege".into(), format!("Some browser processes may not be adjustable: {message}"));
         }
