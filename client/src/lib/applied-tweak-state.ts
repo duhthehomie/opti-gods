@@ -64,7 +64,7 @@ async function readAppliedTweakSources(): Promise<AppliedTweakSources> {
   let currentWindows: Record<string, boolean> = {};
   if (isNative()) {
     const [liveResult, historyResult, registryResult] = await Promise.allSettled([
-      boundedWindowsRead(detectAppliedTweaks(), "Live Windows detection"),
+      boundedWindowsRead(detectAppliedTweaks(), "Live Windows detection", 45000),
       boundedWindowsRead(getRecordedAppliedTweaks(), "Applied history"),
       boundedWindowsRead(readRegistryAppliedState(), "Registry readback"),
     ]);

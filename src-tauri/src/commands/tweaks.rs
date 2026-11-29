@@ -345,7 +345,8 @@ $checks = [ordered]@{
 $checks | ConvertTo-Json -Compress
 "#;
         // Run the probe with a deadline and merge whatever it reports.
-        let run_probe = |probe: &str, seconds: u64, detected: &mut BTreeMap<String, bool>| {
+        let run_probe = |probe: &str, seconds: u64| -> BTreeMap<String, bool> {
+            let mut found: BTreeMap<String, bool> = BTreeMap::new();
             if let Ok(mut child) = Command::new(crate::commands::windows_powershell_executable())
                 .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", probe])
                 .creation_flags(CREATE_NO_WINDOW)
@@ -364,13 +365,13 @@ $checks | ConvertTo-Json -Compress
                 if let Ok(output) = child.wait_with_output() {
                     if output.status.success() {
                         if let Ok(extra) = serde_json::from_slice::<BTreeMap<String, bool>>(&output.stdout) {
-                            detected.extend(extra);
+                            found.extend(extra);
                         }
                     }
                 }
             }
+            found
         };
-        run_probe(script, 8, &mut detected);
         // The background-service check is its own small probe. It used to sit
         // inside the app/package probe above, so a slow Get-AppxPackage scan
         // killed it and left these two tweaks stuck as "missing" even though
@@ -391,8 +392,27 @@ $checks['WinTitusServicesManual'] = $backgroundPolicy -and $consumerPolicy -and 
 $checks['ProcSvc_ApplyAll'] = $checks['WinTitusServicesManual']
 $checks | ConvertTo-Json -Compress
 "#;
-        run_probe(service_script, 12, &mut detected);
-        if let Some(current) = crate::commands::misc::nvidia_preset_is_current() {
+        // The three slow checks are independent, so they run side by side:
+        // one after another they could exceed the app's wait for this scan,
+        // which left applied tweaks showing as missing. A probe that hits its
+        // limit is run once more before its tweaks count as unconfirmed.
+        let run_with_retry = |probe: &str, seconds: u64| -> BTreeMap<String, bool> {
+            let first = run_probe(probe, seconds);
+            if first.is_empty() { run_probe(probe, seconds) } else { first }
+        };
+        let (app_results, service_results, nvidia_current) = std::thread::scope(|scope| {
+            let apps = scope.spawn(|| run_with_retry(script, 15));
+            let services = scope.spawn(|| run_with_retry(service_script, 15));
+            let nvidia = scope.spawn(crate::commands::misc::nvidia_preset_is_current);
+            (
+                apps.join().unwrap_or_default(),
+                services.join().unwrap_or_default(),
+                nvidia.join().unwrap_or(None),
+            )
+        });
+        detected.extend(app_results);
+        detected.extend(service_results);
+        if let Some(current) = nvidia_current {
             detected.insert("NvidiaControlPanelSettings".into(), current);
         }
         detected

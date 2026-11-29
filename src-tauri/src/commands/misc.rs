@@ -2024,8 +2024,16 @@ pub fn restart_to_bios() -> Result<String, String> {
         if !firmware_is_uefi()? {
             return Err("This PC uses Legacy BIOS, which Windows can't restart into directly. Restart and press Delete (or F2) while the logo shows.".into());
         }
-        run_shutdown(&["/r", "/fw", "/t", "10", "/c", "Opti Gods: restarting into BIOS in 10 seconds. Save your work."])?;
-        Ok("Restarting into BIOS in 10 seconds.".into())
+        match run_shutdown(&["/r", "/fw", "/t", "10", "/c", "Opti Gods: restarting into BIOS in 10 seconds. Save your work."]) {
+            Ok(()) => Ok("Restarting into BIOS in 10 seconds.".into()),
+            // Some boards (error 203, "environment option not found") do not expose the
+            // firmware restart flag. Windows' blue Advanced startup menu still opens.
+            Err(message) if message.contains("203") || message.to_ascii_lowercase().contains("environment option") => {
+                run_shutdown(&["/r", "/o", "/t", "10", "/c", "Opti Gods: restarting to the Advanced startup menu in 10 seconds. Save your work."])?;
+                Ok("This board does not allow a direct BIOS restart. Restarting in 10 seconds to the blue Advanced startup menu: choose Troubleshoot, then Advanced options, then UEFI Firmware Settings, then Restart. If UEFI Firmware Settings is not listed, restart and tap Delete while the MSI logo shows.".into())
+            }
+            Err(message) => Err(message),
+        }
     }
     #[cfg(not(windows))]
     {

@@ -630,7 +630,7 @@ async function applyTweakBatchInternal(
   let windowsDetectedIds: string[] = [];
   if (native) {
     const [nativeDetected, machineHistory, registryState] = await Promise.all([
-      withTimeout(detectAppliedTweaks(), 15_000, "Windows detection timed out; checking verified run receipts.").catch(() => ({} as Record<string, boolean>)),
+      withTimeout(detectAppliedTweaks(), 45_000, "Windows detection timed out; checking verified run receipts.").catch(() => ({} as Record<string, boolean>)),
       withTimeout(getRecordedAppliedTweaks(), 15_000, "Windows receipt lookup timed out.").catch(() => ({} as Record<string, number>)),
       // History alone must not skip a tweak whose registry values Windows no longer holds.
       withTimeout(readRegistryAppliedState(), 15_000, "Registry readback timed out.").catch(() => ({} as Record<string, boolean>)),

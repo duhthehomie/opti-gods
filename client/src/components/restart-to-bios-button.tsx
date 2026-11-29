@@ -52,8 +52,9 @@ export function RestartToBiosButton({ className }: { className?: string }) {
   const start = async () => {
     setBusy(true);
     try {
-      await restartToBios();
+      const message = await restartToBios();
       setSecondsLeft(COUNTDOWN_SECONDS);
+      if (!message.startsWith("Restarting into BIOS")) toast({ title: "Restarting to the Advanced startup menu", description: message });
     } catch (error) {
       toast({ title: "Could not restart into BIOS", description: error instanceof Error ? error.message : String(error), variant: "destructive" });
     } finally {
