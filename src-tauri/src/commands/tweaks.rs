@@ -1133,13 +1133,12 @@ mod native_impls {
 
         // Supplying the Opti Gods fixed GUID makes this operation idempotent.
         // Never remove and recreate the scheme during an optimize run.
-        // Some Windows builds do not ship the Ultimate Performance template.
-        // Fall back to High performance, then Balanced, so the plan still gets created.
+        // Some Windows builds hide the Ultimate Performance template. Then the Opti Gods
+        // plan is created from this PC's own active plan; Opti Gods settings are applied on top.
         let mut last_error = String::new();
         for template in [
             ULTIMATE_TEMPLATE_GUID,
-            "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
-            "381b4222-f694-41f0-9685-ff5bb260df2e",
+            "SCHEME_CURRENT",
         ] {
             let duplicate = powercfg_command()
                 .args(["/duplicatescheme", template, REVISION_POWER_GUID])

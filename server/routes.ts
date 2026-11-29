@@ -193,7 +193,7 @@ if ($listing -notmatch [regex]::Escape($plan)) {
     $match = [regex]::Match($revisionLine, '[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}')
     if ($match.Success) { $plan = $match.Value }
   } else {
-    foreach ($source in @($template, '8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c', '381b4222-f694-41f0-9685-ff5bb260df2e')) {
+    foreach ($source in @($template, 'SCHEME_CURRENT')) {
       powercfg /duplicatescheme $source '6a93ec26-284d-4943-9fc4-c9616def55c6' | Out-Null
       if ($LASTEXITCODE -eq 0) { break }
     }
