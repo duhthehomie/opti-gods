@@ -10,6 +10,8 @@
 // tweak, never a category or sibling tweak.
 // ============================================================================
 
+import { CPU_POWER_TWEAKS, buildCpuPowerUndo } from "./cpu-power-tweaks";
+
 export interface UndoEntry {
   /** Human-readable description shown in the PS1 header. */
   label: string;
@@ -473,6 +475,11 @@ export const TWEAK_UNDO_MAP: Record<string, UndoEntry> = {
     ],
   },
 };
+
+for (const cpuPowerId of Object.keys(CPU_POWER_TWEAKS)) {
+  const entry = buildCpuPowerUndo(cpuPowerId);
+  if (entry) TWEAK_UNDO_MAP[cpuPowerId] = entry;
+}
 
 export function getTweakUndoEntry(id: string): UndoEntry | null {
   return TWEAK_UNDO_MAP[id] ?? null;
