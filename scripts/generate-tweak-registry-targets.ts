@@ -241,7 +241,10 @@ export function buildRegistryTargets(commands: Record<string, string>): Record<s
     const served = buildNativeBatchCommandFix(id, commands[id] ?? "") ?? buildSafeWindowsCommandOverride(id) ?? commands[id];
     // Windows checkouts use CRLF; normalize so CI and Linux produce identical targets.
     const targets = POWER_PLAN_TARGETS[id] ?? [...parseRegistryWrites(normalizeSystemResponsiveness(served.replace(/\r\n/g, "\n"))), ...verifiedServiceTargets(served)];
-    if (targets.length) out[id] = targets;
+    // The script writes this policy best-effort (-EA SilentlyContinue) and never creates
+    // its key, so on many PCs it cannot exist. Requiring it left the tweak missing forever.
+    const required = id === "WinTitusBgApps" ? targets.filter(t => t.name !== "LetAppsRunInBackground") : targets;
+    if (required.length) out[id] = required;
   }
   return out;
 }

@@ -3615,13 +3615,6 @@ export const TWEAK_REGISTRY_TARGETS: Record<string, TweakRegistryTarget[]> = {
    "name": "GlobalUserDisabled",
    "type": "dword",
    "value": 1
-  },
-  {
-   "hive": "HKLM",
-   "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\AppPrivacy",
-   "name": "LetAppsRunInBackground",
-   "type": "dword",
-   "value": 2
   }
  ],
  "WinTitusConsumerFeatures": [

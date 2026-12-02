@@ -1071,6 +1071,8 @@ export const gta6StreamFullscreen = (on: boolean) => invoke<void>("gta6_stream_f
 export const listenGta6Fullscreen = (h: (on: boolean) => void) => tauriListen<boolean>("optigods:gta6-fullscreen", h);
 export const listenGta6LayerError = (h: (msg: string) => void) => tauriListen<string>("optigods:gta6-layer-error", h);
 
+export type PsHost = { address: string; name: string; kind: string; state: string };
+export const gta6PsSearch = (address?: string) => invoke<PsHost[]>("gta6_ps_search", { address: address ?? null });
 export const gta6SaveLog = (filename: string, content: string) => invoke<string>("gta6_save_log", { filename, content });
 export const playNativeErrorSound = () => invoke<void>("play_error_sound");
 export const listenGta6LayerLog = (h: (msg: string) => void) => tauriListen<string>("optigods:gta6-layer-log", h);

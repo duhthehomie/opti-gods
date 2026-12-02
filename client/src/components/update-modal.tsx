@@ -106,6 +106,7 @@ function NativeUpdateModal() {
     return (
       <div
         data-testid="update-prompt"
+        data-og-blocks-native="true"
         className="fixed inset-0 z-[200] flex items-center justify-center"
         style={{
           background: "rgba(0,0,0,0.72)",
@@ -220,6 +221,7 @@ function NativeUpdateModal() {
   return (
     <div
       data-testid="update-splash"
+      data-og-blocks-native="true"
       className="fixed inset-0 z-[200] flex items-center justify-center overflow-hidden select-none"
       style={{
         background: "#000",

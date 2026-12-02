@@ -3,6 +3,7 @@ import { buildSingleTweakPowerShell } from "../server/native-script-delivery";
 import { buildNativeBatchCommandFix } from "../server/native-batch-command-fixes";
 import { buildSafeWindowsCommandOverride } from "../server/windows-tweak-commands";
 import { PRO_VALIDATION_COMMANDS } from "../server/pro-validation-commands";
+import { buildCpuPowerCommand } from "../server/cpu-power-tweaks";
 import ts from "typescript";
 
 // Fixed reviewed scope. Use the same checked runtime as authenticated server
@@ -29,6 +30,13 @@ for (const id of additions) {
   const corrected = buildSafeWindowsCommandOverride(id) ?? buildNativeBatchCommandFix(id, command);
   if (!corrected) throw new Error(`Missing logged command correction: ${id}`);
   scripts[id] = buildSingleTweakPowerShell(id, corrected);
+}
+// The three v5.2.125 CPU power-plan tweaks are not served by the live website,
+// so they are bundled. Each reads its value back from powercfg before success.
+for (const id of ["CpuEppPerformance", "CpuFastRampUp", "CpuActiveCooling"]) {
+  const command = buildCpuPowerCommand(id);
+  if (!command) throw new Error(`Missing CPU power command: ${id}`);
+  scripts[id] = buildSingleTweakPowerShell(id, command);
 }
 // Keep the exact build-time allowlist aligned; never weaken or bypass it.
 // Cache refresh is individually reviewed and still requires live Pro authorization.

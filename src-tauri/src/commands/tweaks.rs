@@ -244,8 +244,8 @@ fn detect_applied_tweaks_blocking() -> BTreeMap<String, bool> {
                 Ok(RegValue::Dword(1))
             );
         detected.insert("GameModeTweaks".to_string(), games_profile_applied);
-        detected.insert("WinTitusServicesManual".to_string(), false);
-        detected.insert("ProcSvc_ApplyAll".to_string(), false);
+        // These two are only reported when their probe actually finishes. A probe
+        // that times out must not mark them missing; recorded history decides then.
 
         // The registry table above is deliberately cheap and synchronous, but
         // debloat/service/file tweaks need one consolidated read-only probe.
@@ -401,8 +401,8 @@ $checks | ConvertTo-Json -Compress
             if first.is_empty() { run_probe(probe, seconds) } else { first }
         };
         let (app_results, service_results, nvidia_current) = std::thread::scope(|scope| {
-            let apps = scope.spawn(|| run_with_retry(script, 15));
-            let services = scope.spawn(|| run_with_retry(service_script, 15));
+            let apps = scope.spawn(|| run_with_retry(script, 40));
+            let services = scope.spawn(|| run_with_retry(service_script, 30));
             let nvidia = scope.spawn(crate::commands::misc::nvidia_preset_is_current);
             (
                 apps.join().unwrap_or_default(),

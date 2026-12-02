@@ -157,6 +157,7 @@ pub fn run() {
             commands::sound::play_success_sound,
             commands::sound::play_error_sound,
             commands::gta6_stream::gta6_save_log,
+            commands::gta6_playstation::gta6_ps_search,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Opti Gods");

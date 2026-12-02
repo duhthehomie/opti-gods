@@ -1,0 +1,74 @@
+//! PlayStation setup helpers for the GTA 6 tab. Only host discovery lives here;
+//! it sends the same UDP "SRCH" probe the PlayStation Remote Play apps send and
+//! reports which consoles answer. It changes nothing on the console.
+
+use serde::Serialize;
+use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::time::{Duration, Instant};
+
+#[derive(Serialize, Clone)]
+pub struct PsHost {
+    pub address: String,
+    pub name: String,
+    pub kind: String,
+    /// "ready" or "standby" (rest mode); anything else is reported verbatim.
+    pub state: String,
+}
+
+fn parse_reply(from: IpAddr, text: &str) -> Option<PsHost> {
+    let mut lines = text.lines();
+    let first = lines.next()?;
+    if !first.starts_with("HTTP/1.1 ") { return None; }
+    let code = first.trim_start_matches("HTTP/1.1 ").trim().to_string();
+    let state = if code.starts_with("200") { "ready".to_string() }
+        else if code.starts_with("620") { "standby".to_string() }
+        else { code };
+    let (mut name, mut kind) = (String::new(), String::new());
+    for line in lines {
+        if let Some((key, value)) = line.split_once(':') {
+            match key.trim().to_ascii_lowercase().as_str() {
+                "host-name" => name = value.trim().to_string(),
+                "host-type" => kind = value.trim().to_string(),
+                _ => {}
+            }
+        }
+    }
+    if kind.is_empty() { return None; }
+    Some(PsHost { address: from.to_string(), name, kind, state })
+}
+
+/// Looks for PlayStation consoles on the local network, or probes one address.
+#[tauri::command]
+pub async fn gta6_ps_search(address: Option<String>) -> Result<Vec<PsHost>, String> {
+    tokio::task::spawn_blocking(move || {
+        let target: Option<IpAddr> = match address.as_deref().map(str::trim).filter(|a| !a.is_empty() && *a != "192.168.1.x") {
+            Some(text) => Some(text.parse().map_err(|_| "That is not a valid IP address. Example: 192.168.1.20".to_string())?),
+            None => None,
+        };
+        let socket = UdpSocket::bind("0.0.0.0:0").map_err(|e| format!("Could not open a network socket: {e}"))?;
+        socket.set_broadcast(true).map_err(|e| format!("Could not enable network discovery: {e}"))?;
+        socket.set_read_timeout(Some(Duration::from_millis(250))).map_err(|e| e.to_string())?;
+        let probe = b"SRCH * HTTP/1.1\ndevice-discovery-protocol-version:00030010\n";
+        let mut sent = false;
+        // PS4 and PS5 both answer on UDP 987.
+        for port in [987u16] {
+            if let Some(ip) = target {
+                sent |= socket.send_to(probe, SocketAddr::new(ip, port)).is_ok();
+            } else {
+                sent |= socket.send_to(probe, SocketAddr::new(IpAddr::from([255, 255, 255, 255]), port)).is_ok();
+            }
+        }
+        if !sent { return Err("Windows did not let Opti Gods send the discovery message. Check your firewall or network adapter.".to_string()); }
+        let mut hosts: Vec<PsHost> = Vec::new();
+        let deadline = Instant::now() + Duration::from_millis(2500);
+        let mut buffer = [0u8; 2048];
+        while Instant::now() < deadline {
+            if let Ok((len, from)) = socket.recv_from(&mut buffer) {
+                if let Some(host) = parse_reply(from.ip(), &String::from_utf8_lossy(&buffer[..len])) {
+                    if !hosts.iter().any(|known| known.address == host.address) { hosts.push(host); }
+                }
+            }
+        }
+        Ok(hosts)
+    }).await.map_err(|e| format!("Discovery worker failed: {e}"))?
+}

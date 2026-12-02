@@ -9,6 +9,7 @@ import {
   clearGta6LastError, downloadGta6Log, logGta6Action, getGta6LastError, guard, reportGta6Error, subscribeGta6Errors,
 } from "@/lib/gta6-errors";
 import { Lock, Maximize2, AlertTriangle, Download, X, Play, ArrowLeft, SlidersHorizontal, RefreshCw, Gamepad2, LogIn, LogOut } from "lucide-react";
+import { PlayStationSetup } from "@/components/gta6-playstation";
 import { playOptimizationActionSound } from "@/lib/action-sound";
 import { cn } from "@/lib/utils";
 
@@ -17,7 +18,7 @@ import { cn } from "@/lib/utils";
  * Xbox: Microsoft's official web player runs in an embedded view inside this
  * tab (sign-in, console list and Wake/Refresh are Microsoft's pages). Once the
  * video starts, the Opti Gods layer upscales it and multiplies the frames.
- * PlayStation is not available yet.
+ * PlayStation: setup screen only (search, Account ID, pairing steps); streaming is not built yet.
  */
 const MULTS = [1, 2, 3, 4, 5, 6, 8];
 const SETTINGS_KEY = "optigods.gta6.layer";
@@ -55,6 +56,16 @@ export default function Gta6Page() {
   const area = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ w: 640, h: 360 });
   const sRef = useRef(s); sRef.current = s;
+  // The Xbox view is a separate native window that always draws above the app, so any
+  // app popup (update prompt etc., marked data-og-blocks-native) must close it while shown.
+  const [blocked, setBlocked] = useState(false);
+  useEffect(() => {
+    const check = () => setBlocked(!!document.querySelector("[data-og-blocks-native]"));
+    check();
+    const mo = new MutationObserver(check);
+    mo.observe(document.body, { childList: true, subtree: true });
+    return () => mo.disconnect();
+  }, []);
   const lastError = useSyncExternalStore(subscribeGta6Errors, getGta6LastError);
 
   useEffect(() => {
@@ -84,7 +95,7 @@ export default function Gta6Page() {
   }, [platform]);
 
   useEffect(() => {
-    if (!allowed || !native || platform !== "xbox") return;
+    if (!allowed || !native || platform !== "xbox" || blocked) return;
     const onErr = (ev: ErrorEvent) => reportGta6Error("page error", ev.error ?? ev.message);
     const onRej = (ev: PromiseRejectionEvent) => reportGta6Error("unhandled promise", ev.reason);
     window.addEventListener("error", onErr); window.addEventListener("unhandledrejection", onRej);
@@ -109,7 +120,7 @@ export default function Gta6Page() {
       void u1?.(); void u2?.(); void u3?.(); void u4?.();
       void gta6StreamClose().catch(() => {});
     };
-  }, [allowed, native, rect, platform]);
+  }, [allowed, native, rect, platform, blocked]);
 
   useEffect(() => {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
@@ -172,17 +183,13 @@ export default function Gta6Page() {
             ))}
           </div>
         ) : platform === "playstation" ? (
-          <div className="flex-1 min-h-0 flex flex-col items-center justify-center gap-4 text-center" data-testid="gta6-playstation">
-            <p className="text-lg text-white" style={HEAD}>PlayStation streaming is being worked on</p>
-            <p className="max-w-md text-xs text-white/60">It is not available in this version. Xbox streaming works now.</p>
-            <button type="button" onClick={() => setPlatform(null)} className={cn(pill, "border border-white/25 hover:bg-white/10")}><ArrowLeft className="w-4 h-4" />Back</button>
-          </div>
+          <PlayStationSetup onBack={() => setPlatform(null)} fullscreen={fs} />
         ) : (
           <>
             <p className="text-xs text-white/60 shrink-0">Sign in to Microsoft in the box (first time only), pick your Xbox, then press Start streaming. In fullscreen, move the mouse to the top for settings; Esc exits.</p>
             <div ref={area} className="flex-1 min-h-0 flex items-center justify-center">
-              <div ref={holder} data-testid="gta6-stream-holder" className="rounded-2xl bg-black" style={{ width: box.w, height: box.h, border: "1px solid rgba(255,90,170,.5)", boxShadow: "0 0 40px rgba(255,60,150,.15)" }}
-                onMouseEnter={() => { void gta6StreamFocus().catch(() => {}); }} />
+              <div ref={holder} data-testid="gta6-stream-holder" className="rounded-2xl bg-black flex items-center justify-center text-xs text-white/50" style={{ width: box.w, height: box.h, border: "1px solid rgba(255,90,170,.5)", boxShadow: "0 0 40px rgba(255,60,150,.15)" }}
+                onMouseEnter={() => { void gta6StreamFocus().catch(() => {}); }}>{blocked ? "Paused while a popup is open" : null}</div>
             </div>
             {showSettings && (
             <div className="shrink-0 overflow-auto grid sm:grid-cols-2 gap-4 rounded-2xl p-4" style={{ maxHeight: "36vh", background: "rgba(255,255,255,.04)", border: "1px solid rgba(180,92,255,.35)" }}>

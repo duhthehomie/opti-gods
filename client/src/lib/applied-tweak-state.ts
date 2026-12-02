@@ -1,6 +1,6 @@
 import { detectAppliedTweaks, getRecordedAppliedTweaks, isNative } from "@/lib/tauri-bridge";
 import { useOptimizationStore } from "@/store/use-optimization-store";
-import { isCurrentNvidiaPresetVerified } from "@/lib/nvidia-preset-eligibility";
+import { isCurrentNvidiaPresetVerified, NVIDIA_PRESET_REQUEUE_RELEASE_KEY } from "@/lib/nvidia-preset-eligibility";
 import { readRegistryAppliedState } from "@/lib/tweak-readback";
 
 export interface AppliedTweakSources {
@@ -77,6 +77,15 @@ async function readAppliedTweakSources(): Promise<AppliedTweakSources> {
     } else {
       console.warn("Registry readback of applied tweaks failed.", registryResult.reason);
     }
+    // The driver itself is the authority for the NVIDIA preset. A cleared or
+    // reset WebView must not make a preset that is still in force look missing,
+    // and a driver reset must not keep a stale "verified" flag.
+    if (typeof currentWindows.NvidiaControlPanelSettings === "boolean") {
+      try {
+        if (currentWindows.NvidiaControlPanelSettings) localStorage.setItem(NVIDIA_PRESET_REQUEUE_RELEASE_KEY, "verified");
+        else localStorage.removeItem(NVIDIA_PRESET_REQUEUE_RELEASE_KEY);
+      } catch { /* storage unavailable: the live value is still used below */ }
+    }
     if (historyResult.status === "fulfilled") {
       for (const [id, timestamp] of Object.entries(historyResult.value)) {
         if (id === "NvidiaControlPanelSettings") {
@@ -107,6 +116,8 @@ export async function getAppliedTweakState(): Promise<Record<string, boolean>> {
   return {
     ...Object.fromEntries(Object.keys(recordedAt).filter(id => recordedAt[id] > 0).map(id => [id, true])),
     ...currentWindows,
-    NvidiaControlPanelSettings: isCurrentNvidiaPresetVerified(),
+    NvidiaControlPanelSettings: typeof currentWindows.NvidiaControlPanelSettings === "boolean"
+      ? currentWindows.NvidiaControlPanelSettings
+      : isCurrentNvidiaPresetVerified(),
   };
 }
