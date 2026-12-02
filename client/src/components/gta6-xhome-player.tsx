@@ -182,7 +182,9 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       else { const dpr = (window.devicePixelRatio || 1) * S.scale; w = Math.round(r.width * dpr); h = Math.round(r.height * dpr); }
       let m = Math.max(1, S.mult | 0);
       const src = recent(uniq, now) || 30;
-      if (S.autoLimit && m > 1 && src * m > hz * 1.02) m = Math.max(1, Math.floor(hz / src));
+      // Measured rates wobble (30 can read as 31, 60 Hz as 59), so allow 15% before lowering;
+      // otherwise 2x would switch itself off on a 60 Hz monitor.
+      if (S.autoLimit && m > 1 && src * m > hz * 1.15) m = Math.max(1, Math.floor((hz * 1.15) / src));
       let t = 1;
       if (m > 1) { t = Math.min(1, (now - lastU) / uMs); t = Math.min(1, Math.ceil(t * m - 1e-4) / m); }
       try { fg.render({ t, method: S.method, sharpen: S.sharpen, w, h, videoW: video.videoWidth, videoH: video.videoHeight }); }
