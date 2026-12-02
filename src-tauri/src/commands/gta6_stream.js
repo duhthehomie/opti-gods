@@ -42,7 +42,8 @@
   let refreshHz = 60, rafLast = 0; const rafDts = [];
   const frameTimes = [];
   let srcFps = 0, outFps = 0, warn = '', lastKey = '';
-  const srcTimes = [], outTimes = [];
+  const srcTimes = [], outTimes = [], uniqTimes = [];
+  let uniqFps = 0, lastUniq = 0, uniqMs = 33.3, uniqCount = 0, prevSample = null, sampleCtx = null;
   const recent = (a, now) => { while (a.length && now - a[0] > 1000) a.shift(); return a.length; };
 
   const VS = 'attribute vec2 p;varying vec2 uv;void main(){uv=vec2(p.x*.5+.5,.5-p.y*.5);gl_Position=vec4(p,0.,1.);}';
@@ -112,6 +113,7 @@
     bar.append(btn(S.hud ? 'FPS ON' : 'FPS OFF', S.hud, () => { S.hud = !S.hud; }));
     bar.append(btn(S.pad ? 'Controller ON' : 'Controller OFF', S.pad, () => { S.setPad && S.setPad(!S.pad); }));
     bar.append(btn('Refresh', false, () => { send('reload'); }));
+    bar.append(btn('Frame gen', false, () => { send('log', 'open framegen'); }));
     if (isFs()) bar.append(btn('Hide bar', false, () => { pinned = false; barHover = false; showBar(false); }));
     bar.append(btn(isFs() ? 'Exit fullscreen' : 'Fullscreen', false, () => { send(isFs() ? 'fs-off' : 'fs-on'); }));
     if (warn) bar.append(el('div', 'flex-basis:100%;text-align:center;color:#ffd166;font-weight:600', warn));
@@ -227,10 +229,26 @@
   setInterval(() => { const st = padStatus(); if (st !== lastPad) { lastPad = st; send('log', 'Controller ' + st); } }, 2000);
   function findVideo() { return Array.from(document.querySelectorAll('video')).find(v => v.videoWidth > 0 && !v.paused) || null; }
 
+  // Game streams often repeat frames (a 30 fps game sent at 60). Blending between two identical frames
+  // does nothing, so only frames that actually changed are used for interpolation.
+  function isDuplicate() {
+    try {
+      if (!sampleCtx) { const c = document.createElement('canvas'); c.width = 32; c.height = 18; sampleCtx = c.getContext('2d', { willReadFrequently: true }); }
+      sampleCtx.drawImage(video, 0, 0, 32, 18);
+      const d = sampleCtx.getImageData(0, 0, 32, 18).data;
+      let diff = 1e9;
+      if (prevSample) { diff = 0; for (let i = 0; i < d.length; i += 4) diff += Math.abs(d[i] - prevSample[i]) + Math.abs(d[i + 1] - prevSample[i + 1]) + Math.abs(d[i + 2] - prevSample[i + 2]); diff /= (d.length / 4) * 3; }
+      prevSample = d;
+      return diff < 0.35;
+    } catch (e) { return false; }
+  }
   function onSource() {
     const now = performance.now();
     if (lastSrc) { const dt = now - lastSrc; srcMs = srcMs * 0.9 + dt * 0.1; frameTimes.push(dt); if (frameTimes.length > 600) frameTimes.shift(); }
     lastSrc = now; srcCount++; srcTimes.push(now);
+    if (isDuplicate()) return;
+    if (lastUniq) { const du = now - lastUniq; if (du < 250) uniqMs = uniqMs * 0.85 + du * 0.15; }
+    lastUniq = now; uniqCount++; uniqTimes.push(now);
     cur ^= 1;
     gl.activeTexture(gl.TEXTURE0 + cur); gl.bindTexture(gl.TEXTURE_2D, tex[cur]);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, video);
@@ -256,7 +274,7 @@
       if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; gl.viewport(0, 0, w, h); }
       canvas.style.display = 'block';
       let m = Math.max(1, S.mult | 0);
-      const src = srcFps || 30;
+      const src = uniqFps || srcFps || 30;
       warn = '';
       if (m > 1 && src * m > refreshHz * 1.02) {
         const best = Math.max(1, Math.floor(refreshHz / src));
@@ -264,21 +282,21 @@
         if (S.autoLimit) m = best;
       }
       let t = 1;
-      if (m > 1) { t = Math.min(1, (now - lastSrc) / srcMs); t = Math.min(1, Math.ceil(t * m - 1e-4) / m); }
+      if (m > 1) { t = Math.min(1, (now - lastUniq) / uniqMs); t = Math.min(1, Math.ceil(t * m - 1e-4) / m); }
       const prev = cur ^ 1;
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex[prev]);
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tex[cur]);
       gl.uniform1f(U.t, t); gl.uniform1f(U.sh, S.sharpen); gl.uniform1i(U.mo, S.method === 1 ? 1 : 0);
       gl.uniform2f(U.px, 1 / video.videoWidth, 1 / video.videoHeight);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      const key = srcCount + ':' + Math.round(t * m);
+      const key = uniqCount + ':' + Math.round(t * m);
       if (key !== lastKey) { lastKey = key; outTimes.push(now); }
       if (now - tick >= 250) {
         tick = now;
-        srcFps = recent(srcTimes, now); outFps = recent(outTimes, now);
+        srcFps = recent(srcTimes, now); uniqFps = recent(uniqTimes, now); outFps = recent(outTimes, now);
         const sorted = frameTimes.slice().sort((a, b) => b - a), worst = sorted.slice(0, Math.max(1, Math.floor(sorted.length * 0.01)));
         const low1 = worst.length ? 1000 / (worst.reduce((a, b) => a + b, 0) / worst.length) : 0;
-        const shown = outFps;
+        const shown = uniqFps;
         hud.style.cssText = hud.style.cssText.replace(/(top|left|right):[^;]*;/g, '');
         if (S.hudPos) { hud.style.left = S.hudPos.x + 'px'; hud.style.top = S.hudPos.y + 'px'; }
         else { hud.style.top = '10px'; if (isFs()) hud.style.right = '12px'; else hud.style.left = '10px'; }
@@ -286,8 +304,8 @@
         hud.style.outline = S.hudMove ? '2px dashed #ffd166' : 'none';
         hud.style.display = S.hud ? 'block' : 'none';
         hud.innerHTML = '';
-        hud.append(el('div', 'font-size:18px;color:#ff9a3d', 'FPS ' + shown.toFixed(1)), el('div', '', '1% LOW ' + (low1 * m).toFixed(1) + ' · REAL ' + srcFps.toFixed(0)),
-          el('div', 'font-size:11px;opacity:.8', `Stream ${srcFps.toFixed(0)} real · ${m}x · ${refreshHz} Hz`),
+        hud.append(el('div', 'font-size:18px;color:#ff9a3d', 'FPS ' + shown.toFixed(1)), el('div', '', '1% LOW ' + low1.toFixed(1)),
+          el('div', 'font-size:11px;opacity:.8', `Stream sends ${srcFps.toFixed(0)} · screen ${outFps.toFixed(0)} (${m}x blend) · ${refreshHz} Hz`),
           el('div', 'font-size:11px;opacity:.8', 'Controller ' + padStatus()));
         renderBar();
       }
