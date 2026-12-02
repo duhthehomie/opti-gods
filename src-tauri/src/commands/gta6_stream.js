@@ -171,6 +171,21 @@
     } catch (e) { return null; }
   }
   setInterval(() => { const u = readUser(), j = u ? JSON.stringify(u) : ''; if (j !== lastUser) { lastUser = j; send('user', j); } }, 3000);
+  // Microsoft's page sometimes opens on "Access Denied" until it is reloaded once. Press its own
+  // Try Again / Reload button (at most 3 times, 4 s apart) so the first open works.
+  let deniedTries = 0, deniedAt = 0;
+  setInterval(() => {
+    try {
+      const txt = (document.body && document.body.innerText) || '';
+      if (!/Access Denied/i.test(txt)) { if (deniedTries && !/Access Denied/i.test(txt)) { deniedTries = 0; } return; }
+      const now = Date.now();
+      if (deniedTries >= 3 || now - deniedAt < 4000) return;
+      const b = Array.from(document.querySelectorAll('button,a,[role="button"]')).find(x => /^(try again|reload)$/i.test((x.textContent || '').trim()));
+      deniedTries++; deniedAt = now;
+      send('log', 'Access Denied page: pressing ' + (b ? '"' + b.textContent.trim() + '"' : 'reload') + ' (try ' + deniedTries + ')');
+      if (b) b.click(); else send('reload');
+    } catch (e) { /* page not ready */ }
+  }, 1500);
   let lastPad = '';
   setInterval(() => { const st = padStatus(); if (st !== lastPad) { lastPad = st; send('log', 'Controller ' + st); } }, 2000);
   function findVideo() { return Array.from(document.querySelectorAll('video')).find(v => v.videoWidth > 0 && !v.paused) || null; }

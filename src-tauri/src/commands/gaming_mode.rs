@@ -758,6 +758,8 @@ mod agent {
             self.reported.retain(|key| key.split(':').nth(1).and_then(|p| p.parse().ok()).map_or(true, |pid: u32| alive.contains(&pid)));
 
             let own = std::process::id();
+            // GTA 6 tab: Opti Gods itself is the "game" (it draws the upscaled stream).
+            let gta6_app = std::fs::read_to_string(data_dir().join("gta6-app")).ok().map(|t| t.trim().to_ascii_lowercase()).filter(|t| !t.is_empty());
             let mut games = Vec::new();
             for process in &processes {
                 if process.pid < 8 || process.pid == own { continue; }
@@ -767,7 +769,9 @@ mod agent {
                 } else {
                     self.paths.entry(process.pid).or_insert_with(|| native::image_path(process.pid).map(|p| p.to_ascii_lowercase())).clone()
                 };
-                if let Some(how) = classify_game(&lower, path.as_deref()) {
+                if gta6_app.as_deref() == Some(lower.as_str()) {
+                    games.push((process.pid, process.name.clone(), "Opti Gods GTA 6 stream"));
+                } else if let Some(how) = classify_game(&lower, path.as_deref()) {
                     games.push((process.pid, process.name.clone(), how));
                 } else if self.fullscreen_games.contains_key(&process.pid) {
                     games.push((process.pid, process.name.clone(), "fullscreen app"));

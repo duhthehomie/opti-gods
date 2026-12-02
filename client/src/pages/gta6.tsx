@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AppLayout } from "@/components/layout/app-layout";
+import { useAuth } from "@/hooks/use-auth";
 import { useGta6Access } from "@/hooks/use-gta6-access";
 import {
-  isNative, gta6StreamBounds, gta6StreamClose, gta6StreamFullscreen, gta6StreamOpen, gta6StreamSettings, gta6StreamStart, gta6StreamFocus, gta6StreamReload, gta6StreamController, gta6StreamSignIn, gta6StreamSignOut,
+  isNative, gta6StreamBounds, gta6StreamClose, gta6StreamFullscreen, gta6StreamOpen, gta6StreamSettings, gta6StreamStart, gta6StreamFocus, gta6StreamReload, gta6StreamController, gta6StreamSignIn, gta6StreamSignOut, gta6GamingFocus, gamingModeStatus, enableGamingMode, disableGamingMode,
   listenGta6Fullscreen, listenGta6LayerError, listenGta6LayerLog, listenGta6LayerUser, type Gta6LayerSettings,
 } from "@/lib/tauri-bridge";
 import {
   clearGta6LastError, downloadGta6Log, logGta6Action, getGta6LastError, guard, reportGta6Error, subscribeGta6Errors,
 } from "@/lib/gta6-errors";
-import { Lock, Maximize2, AlertTriangle, Download, X, Play, ArrowLeft, SlidersHorizontal, RefreshCw, Gamepad2, LogIn, LogOut } from "lucide-react";
+import { Zap, Lock, Maximize2, AlertTriangle, Download, X, Play, ArrowLeft, SlidersHorizontal, RefreshCw, Gamepad2, LogIn, LogOut } from "lucide-react";
 import { PlayStationSetup } from "@/components/gta6-playstation";
 import { playOptimizationActionSound } from "@/lib/action-sound";
 import { cn } from "@/lib/utils";
@@ -66,6 +67,13 @@ export default function Gta6Page() {
     mo.observe(document.body, { childList: true, subtree: true });
     return () => mo.disconnect();
   }, []);
+  const { user: account } = useAuth();
+  const [gm, setGm] = useState(false);
+  const [gmBusy, setGmBusy] = useState(false);
+  useEffect(() => {
+    if (!allowed || !native) return;
+    void gamingModeStatus().then(st => setGm(!!st?.enabled)).catch(() => {});
+  }, [allowed, native]);
   const lastError = useSyncExternalStore(subscribeGta6Errors, getGta6LastError);
 
   useEffect(() => {
@@ -132,7 +140,7 @@ export default function Gta6Page() {
       <AppLayout>
         <div className="max-w-xl mx-auto p-10 text-center space-y-3" data-testid="gta6-locked">
           <Lock className="w-8 h-8 mx-auto text-zinc-500" />
-          <p className="text-sm text-zinc-400">The GTA 6 tab is in early access.</p>
+          <p className="text-sm text-zinc-400">The GTA 6 tab is not available on this account.</p>
         </div>
       </AppLayout>
     );
@@ -143,18 +151,30 @@ export default function Gta6Page() {
   return (
     <AppLayout>
       <div className="p-3 flex flex-col gap-2 overflow-hidden" style={{ height: "calc(100vh - 104px)", background: "radial-gradient(120% 80% at 50% 0%, #2d0a4a 0%, #1D002E 55%, #12001c 100%)" }}>
+        <div className="shrink-0 flex justify-center"><button type="button" data-testid="button-gta6-gaming-mode" aria-pressed={gm} disabled={gmBusy}
+            onClick={guard("gaming mode", async () => {
+              setGmBusy(true);
+              try {
+                if (gm) { await gta6GamingFocus(false); await disableGamingMode(); setGm(false); }
+                else { const st = await enableGamingMode(); await gta6GamingFocus(true); setGm(!!st?.enabled || true); playOptimizationActionSound(); }
+              } finally { setGmBusy(false); }
+            })}
+            className="flex items-center gap-2 rounded-full px-5 py-2 text-xs font-black uppercase tracking-wider text-white disabled:opacity-60 transition-all"
+            style={gm ? { background: "#d4121f", boxShadow: "0 0 22px 4px rgba(255,30,50,.75)", border: "1px solid #ff5a6a" } : { background: "transparent", border: "1px solid rgba(255,255,255,.3)" }}>
+            <Zap className="w-4 h-4" />Gaming Mode {gm ? "ON" : "OFF"}
+          </button></div>
         <div className="flex items-end justify-between shrink-0">
           <div>
-            <div className="text-[11px] font-bold uppercase tracking-[0.35em] text-white/70">Early access · {platform === "xbox" ? "Xbox" : platform === "playstation" ? "PlayStation" : "Choose a console"}</div>
+            <div className="text-[11px] font-bold uppercase tracking-[0.35em] text-white/70">{platform === "xbox" ? "Xbox" : platform === "playstation" ? "PlayStation" : "Choose a console"}</div>
             <h1 className="text-3xl leading-none text-transparent bg-clip-text" style={{ ...HEAD, backgroundImage: GRAD }}>GTA VI Streaming</h1>
           </div>
           {platform === "xbox" && (
             <div className="flex items-center gap-2 flex-wrap justify-end">
-              {user ? (
+              {user || account ? (
                 <>
                   <span data-testid="gta6-profile" className="flex items-center gap-2 text-xs font-bold text-white">
-                    <img src={user.i} alt="" className="h-8 w-8 rounded-full border-2 border-white/60 object-cover" referrerPolicy="no-referrer" />
-                    <span className="max-w-[120px] truncate">{user.n || "Signed in"}</span>
+                    <img src={user?.i ?? account?.avatarUrl ?? ""} alt="" className="h-8 w-8 rounded-full border-2 border-white/60 object-cover" referrerPolicy="no-referrer" />
+                    <span className="max-w-[120px] truncate">{user?.n || account?.globalName || account?.username || "Signed in"}</span>
                   </span>
                   <button type="button" data-testid="button-gta6-signout" onClick={guard("sign out", async () => { await gta6StreamSignOut(); setUser(null); playOptimizationActionSound(); })} className={pill} style={{ background: "#d4121f" }}><LogOut className="w-4 h-4" />Sign out</button>
                 </>

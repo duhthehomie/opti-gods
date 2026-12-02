@@ -72,3 +72,22 @@ pub async fn gta6_ps_search(address: Option<String>) -> Result<Vec<PsHost>, Stri
         Ok(hosts)
     }).await.map_err(|e| format!("Discovery worker failed: {e}"))?
 }
+
+/// GTA 6 tab Gaming Mode: tells the Gaming Mode agent to treat the Opti Gods window as the game.
+#[tauri::command]
+pub fn gta6_gaming_focus(on: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let flag = crate::commands::gaming_mode::data_dir().join("gta6-app");
+        if on {
+            let exe = std::env::current_exe().map_err(|e| format!("Could not find the Opti Gods program: {e}"))?;
+            let name = exe.file_name().and_then(|n| n.to_str()).ok_or("Opti Gods program name is unreadable.")?.to_string();
+            if let Some(dir) = flag.parent() { std::fs::create_dir_all(dir).map_err(|e| format!("Could not prepare Gaming Mode folder: {e}"))?; }
+            std::fs::write(&flag, name).map_err(|e| format!("Could not save the GTA 6 Gaming Mode flag: {e}"))
+        } else {
+            match std::fs::remove_file(&flag) { Ok(()) => Ok(()), Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()), Err(e) => Err(format!("Could not clear the GTA 6 Gaming Mode flag: {e}")) }
+        }
+    }
+    #[cfg(not(windows))]
+    { let _ = on; Err("Gaming Mode is available in the Windows app.".to_string()) }
+}
