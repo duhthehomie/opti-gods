@@ -1081,6 +1081,12 @@ export type XboxAuthState = { signed_in: boolean; gamertag: string; picture: str
 export const gta6XboxCodeStart = () => invoke<XboxCode>("gta6_xbox_code_start");
 export const gta6XboxStatus = () => invoke<XboxAuthState>("gta6_xbox_status");
 export const gta6XboxSignout = () => invoke<void>("gta6_xbox_signout");
+export type XhomeLogin = { base_uri: string; gamertag: string };
+export type XhomeResponse = { status: number; body: string };
+export const gta6XhomeLogin = () => invoke<XhomeLogin>("gta6_xhome_login");
+export const gta6XhomeTransferToken = () => invoke<string>("gta6_xhome_transfer_token");
+export const gta6XhomeRequest = (method: "GET" | "POST" | "DELETE", path: string, body: string | null, deviceInfo: string) =>
+  invoke<XhomeResponse>("gta6_xhome_request", { method, path, body, deviceInfo });
 export const listenXboxAuth = (h: (s: XboxAuthState) => void) => tauriListen<XboxAuthState>("optigods:xbox-auth", h);
 export const gta6SaveLog = (filename: string, content: string) => invoke<string>("gta6_save_log", { filename, content });
 export const playNativeErrorSound = () => invoke<void>("play_error_sound");

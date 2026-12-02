@@ -152,3 +152,92 @@ pub fn gta6_xbox_signout() -> Result<(), String> {
     FLOW.fetch_add(1, Ordering::SeqCst);
     match entry()?.delete_credential() { Ok(()) => Ok(()), Err(keyring::Error::NoEntry) => Ok(()), Err(e) => Err(format!("Could not remove the saved Xbox login: {e}")) }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Xbox Remote Play with the code sign-in (no Microsoft web page). The same public Xbox app client
+// and token steps as the open-source xal-node / xbox-xcloud-player projects (MIT):
+// refresh token -> user token -> XSTS for http://gssv.xboxlive.com/ -> xhome streaming token.
+// Session calls go through gta6_xhome_request because the streaming servers do not accept
+// requests from this app's page origin.
+
+/// The current xhome streaming token and the region it belongs to.
+static XHOME: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+
+#[derive(Serialize, Clone)]
+pub struct XhomeLogin { pub base_uri: String, pub gamertag: String }
+
+#[derive(Serialize, Clone)]
+pub struct XhomeResponse { pub status: u16, pub body: String }
+
+/// Swaps the saved refresh token for a new access token (and saves the new refresh token).
+async fn fresh_access(c: &reqwest::Client, scope: &str, url: &str) -> Result<(String, Saved), String> {
+    let mut saved = load().ok_or("Sign in with the code first (Show gamertag and picture).")?;
+    let (status, v) = post_form(c, url, &[("client_id", CLIENT_ID), ("grant_type", "refresh_token"), ("refresh_token", &saved.refresh_token), ("scope", scope)]).await?;
+    if status != 200 {
+        return Err(format!("Your Xbox code sign-in has expired (HTTP {status}: {}). Press Forget, then sign in with the code again.", v.get("error").and_then(|x| x.as_str()).unwrap_or("no details")));
+    }
+    let access = v.get("access_token").and_then(|x| x.as_str()).ok_or("Microsoft sent no access token.")?.to_string();
+    if let Some(r) = v.get("refresh_token").and_then(|x| x.as_str()) {
+        if !r.is_empty() && r != saved.refresh_token { saved.refresh_token = r.to_string(); let _ = store(&saved); }
+    }
+    Ok((access, saved))
+}
+
+/// Signs in to Xbox Remote Play with the saved code sign-in.
+#[tauri::command]
+pub async fn gta6_xhome_login() -> Result<XhomeLogin, String> {
+    let c = client()?;
+    let (access, saved) = fresh_access(&c, SCOPE, TOKEN_URL).await?;
+    let user = post_json(&c, "https://user.auth.xboxlive.com/user/authenticate", serde_json::json!({
+        "Properties": { "AuthMethod": "RPS", "SiteName": "user.auth.xboxlive.com", "RpsTicket": format!("d={access}") },
+        "RelyingParty": "http://auth.xboxlive.com", "TokenType": "JWT" })).await?;
+    let user_token = user.get("Token").and_then(|t| t.as_str()).ok_or("Xbox did not return a user token.")?;
+    let xsts = post_json(&c, "https://xsts.auth.xboxlive.com/xsts/authorize", serde_json::json!({
+        "Properties": { "SandboxId": "RETAIL", "UserTokens": [user_token] },
+        "RelyingParty": "http://gssv.xboxlive.com/", "TokenType": "JWT" })).await?;
+    let gssv = xsts.get("Token").and_then(|t| t.as_str()).ok_or("Xbox did not return a streaming permission token.")?;
+    let r = c.post("https://xhome.gssv-play-prod.xboxlive.com/v2/login/user")
+        .header("x-gssv-client", "XboxComBrowser").header("Cache-Control", "no-store, must-revalidate, no-cache")
+        .json(&serde_json::json!({ "token": gssv, "offeringId": "xhome" })).send().await
+        .map_err(|e| format!("Network error talking to Xbox Remote Play: {e}"))?;
+    let status = r.status().as_u16();
+    let v = r.json::<serde_json::Value>().await.unwrap_or(serde_json::Value::Null);
+    if status != 200 { return Err(format!("Xbox Remote Play refused the sign-in (HTTP {status}).")); }
+    let gs = v.get("gsToken").and_then(|x| x.as_str()).ok_or("Xbox Remote Play sent no streaming token.")?.to_string();
+    let regions = v.pointer("/offeringSettings/regions").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    let base = regions.iter().find(|r| r.get("isDefault").and_then(|x| x.as_bool()) == Some(true)).or(regions.first())
+        .and_then(|r| r.get("baseUri")).and_then(|x| x.as_str()).ok_or("Xbox Remote Play sent no server address.")?
+        .trim_end_matches('/').to_string();
+    *XHOME.lock().map_err(|_| "internal lock error")? = Some((gs, base.clone()));
+    Ok(XhomeLogin { base_uri: base, gamertag: saved.gamertag })
+}
+
+/// The one-time console transfer token Microsoft asks for when a session reaches ReadyToConnect.
+#[tauri::command]
+pub async fn gta6_xhome_transfer_token() -> Result<String, String> {
+    let c = client()?;
+    let (access, _) = fresh_access(&c, "service::http://Passport.NET/purpose::PURPOSE_XBOX_CLOUD_CONSOLE_TRANSFER_TOKEN", "https://login.live.com/oauth20_token.srf").await?;
+    Ok(access)
+}
+
+/// Sends one Remote Play session request (console list, play, state, sdp, ice, keepalive, stop).
+/// Only paths on the signed-in region's server are allowed.
+#[tauri::command]
+pub async fn gta6_xhome_request(method: String, path: String, body: Option<String>, device_info: String) -> Result<XhomeResponse, String> {
+    let (gs, base) = XHOME.lock().map_err(|_| "internal lock error")?.clone().ok_or("Not signed in to Xbox Remote Play yet.")?;
+    if !path.starts_with('/') || path.contains("..") || path.contains("://") { return Err("Blocked request path.".into()); }
+    let url = format!("{base}{path}");
+    let c = client()?;
+    let mut req = match method.as_str() {
+        "GET" => c.get(&url), "POST" => c.post(&url), "DELETE" => c.delete(&url),
+        _ => return Err("Blocked request method.".into()),
+    };
+    req = req.header("Accept", "application/json").header("Content-Type", "application/json")
+        .header("X-Gssv-Client", "XboxComBrowser").header("X-MS-Device-Info", device_info)
+        .header("Authorization", format!("Bearer {gs}"));
+    if let Some(b) = body { req = req.body(b); }
+    let r = req.send().await.map_err(|e| format!("Network error talking to Xbox Remote Play: {e}"))?;
+    let status = r.status().as_u16();
+    let body = r.text().await.unwrap_or_default();
+    Ok(XhomeResponse { status, body })
+}

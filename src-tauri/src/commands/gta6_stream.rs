@@ -176,7 +176,7 @@ pub async fn gta6_stream_controller(app: AppHandle, on: bool) -> Result<(), Stri
 #[tauri::command]
 pub async fn gta6_stream_signin(app: AppHandle) -> Result<(), String> {
     let v = app.get_webview(LABEL).ok_or("The Xbox view is not open.")?;
-    v.eval("if(window.__ogGta6&&window.__ogGta6.signIn){window.__ogGta6.signIn();}else{location.href='https://www.xbox.com/auth/msa?action=logIn';}").map_err(|e| e.to_string())?;
+    v.eval("if(window.__ogGta6&&window.__ogGta6.signIn){window.__ogGta6.signIn();}else{location.href='https://login.live.com/login.srf?wa=wsignin1.0&rpsnv=13&wreply=https%3A%2F%2Fwww.xbox.com%2Fplay%2Fconsoles%2Fremote-play';}").map_err(|e| e.to_string())?;
     v.set_focus().map_err(|e| e.to_string())
 }
 

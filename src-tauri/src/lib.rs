@@ -163,6 +163,9 @@ pub fn run() {
             commands::gta6_xbox_auth::gta6_xbox_code_start,
             commands::gta6_xbox_auth::gta6_xbox_status,
             commands::gta6_xbox_auth::gta6_xbox_signout,
+            commands::gta6_xbox_auth::gta6_xhome_login,
+            commands::gta6_xbox_auth::gta6_xhome_transfer_token,
+            commands::gta6_xbox_auth::gta6_xhome_request,
             commands::gta6_playstation::gta6_gaming_focus,
         ])
         .run(tauri::generate_context!())

@@ -231,9 +231,13 @@
   S.signIn = () => {
     try {
       const b = Array.from(document.querySelectorAll('button,a,[role="button"]')).find(x => x.offsetParent !== null && /^sign in$/i.test((x.textContent || '').trim()));
+      if (/xbox\.com\/(?:[\w-]+\/)?auth\/msa/i.test(location.href) || document.title.indexOf('403') >= 0 || /403 Forbidden/i.test((document.body && document.body.innerText || '').slice(0, 300))) {
+        send('log', 'Sign in: Microsoft refused the page sign-in address, opening the Microsoft login page directly');
+        location.href = 'https://login.live.com/login.srf?wa=wsignin1.0&rpsnv=13&wreply=https%3A%2F%2Fwww.xbox.com%2Fplay%2Fconsoles%2Fremote-play'; return;
+      }
       if (b) { send('log', 'Sign in: pressed the page Sign in button'); b.click(); return; }
-      send('log', 'Sign in: page button not found, opening sign-in address');
-      location.href = 'https://www.xbox.com/auth/msa?action=logIn';
+      send('log', 'Sign in: page button not found, opening the Microsoft login page directly');
+      location.href = 'https://login.live.com/login.srf?wa=wsignin1.0&rpsnv=13&wreply=https%3A%2F%2Fwww.xbox.com%2Fplay%2Fconsoles%2Fremote-play';
     } catch (e) { fail('sign in', e); }
   };
   let lastPad = '';
