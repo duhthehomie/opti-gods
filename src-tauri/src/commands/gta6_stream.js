@@ -10,9 +10,27 @@
   const S = (window.__ogGta6 = Object.assign({}, D, saved, { fs: false }));
   S.save = () => { try { const { fs, save, ...rest } = S; localStorage.setItem(KEY, JSON.stringify(rest)); } catch (e) {} };
 
+  // Controller switch: when OFF the page sees no gamepads; turning it back ON re-announces them,
+  // which makes Microsoft's player re-detect an Xbox or PlayStation controller that stopped responding.
+  S.pad = true;
+  try {
+    const realGet = navigator.getGamepads.bind(navigator);
+    navigator.getGamepads = () => { const l = realGet(); return S.pad ? l : Array.from(l, () => null); };
+    S.setPad = (on) => {
+      const pads = Array.from(realGet()).filter(Boolean);
+      S.pad = !!on;
+      for (const g of pads) { try { window.dispatchEvent(new GamepadEvent(on ? 'gamepadconnected' : 'gamepaddisconnected', { gamepad: g })); } catch (e) {} }
+      try { window.focus(); } catch (e) {}
+      if (typeof renderBar === 'function') renderBar();
+    };
+  } catch (e) {}
   const send = (cmd, m) => { try { location.href = 'https://og-cmd.invalid/' + cmd + (m ? '?m=' + encodeURIComponent(m) : ''); } catch (e) {} };
   let toast;
+  let lastFail = '', lastFailAt = 0;
   const fail = (where, e) => {
+    const key = where + String(e && e.message ? e.message : e), nowMs = Date.now();
+    if (key === lastFail && nowMs - lastFailAt < 10000) return;
+    lastFail = key; lastFailAt = nowMs;
     const msg = where + ': ' + (e && e.message ? e.message : String(e));
     send('err', msg);
     if (toast) { toast.textContent = 'Opti Gods layer error — ' + msg; toast.style.display = 'block'; setTimeout(() => toast.style.display = 'none', 8000); }
@@ -23,7 +41,9 @@
   let video = null, hud, bar, srcCount = 0, outCount = 0, tick = performance.now();
   let refreshHz = 60, rafLast = 0; const rafDts = [];
   const frameTimes = [];
-  let srcFps = 0, outFps = 0, warn = '';
+  let srcFps = 0, outFps = 0, warn = '', lastKey = '';
+  const srcTimes = [], outTimes = [];
+  const recent = (a, now) => { while (a.length && now - a[0] > 1000) a.shift(); return a.length; };
 
   const VS = 'attribute vec2 p;varying vec2 uv;void main(){uv=vec2(p.x*.5+.5,.5-p.y*.5);gl_Position=vec4(p,0.,1.);}';
   const FS = `precision highp float;varying vec2 uv;uniform sampler2D a,b;uniform float t,sh;uniform vec2 px;uniform int mo;
@@ -85,24 +105,80 @@
     bar.append(btn('Sharp +', false, () => { S.sharpen = Math.min(1, +(S.sharpen + 0.1).toFixed(2)); }));
     bar.append(btn(S.autoLimit ? 'Auto-limit ON' : 'Auto-limit OFF', S.autoLimit, () => { S.autoLimit = !S.autoLimit; }));
     bar.append(btn(S.hud ? 'FPS ON' : 'FPS OFF', S.hud, () => { S.hud = !S.hud; }));
-    bar.append(btn(S.fs ? 'Exit fullscreen' : 'Fullscreen', false, () => { send(S.fs ? 'fs-off' : 'fs-on'); }));
+    bar.append(btn(S.pad ? 'Controller ON' : 'Controller OFF', S.pad, () => { S.setPad && S.setPad(!S.pad); }));
+    bar.append(btn('Refresh', false, () => { send('reload'); }));
+    bar.append(btn(isFs() ? 'Exit fullscreen' : 'Fullscreen', false, () => { send(isFs() ? 'fs-off' : 'fs-on'); }));
     if (warn) bar.append(el('div', 'flex-basis:100%;text-align:center;color:#ffd166;font-weight:600', warn));
   }
 
-  let barHover = false;
-  document.addEventListener('mousemove', (ev) => {
-    if (!bar) return;
-    const show = S.fs && (ev.clientY < 48 || (barHover && ev.clientY < bar.offsetHeight + 24));
-    barHover = show; bar.style.transform = show ? 'translate(-50%,0)' : 'translate(-50%,-110%)';
-  }, true);
-  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && S.fs) send('fs-off'); }, true);
+  // Clicks Microsoft's own Remote play button for the selected console.
+  S.startStream = (tries) => {
+    tries = tries || 0;
+    try {
+      const cands = Array.from(document.querySelectorAll('button,a,[role="button"]')).filter(b => b.offsetParent !== null);
+      const txt = b => ((b.textContent || '') + ' ' + (b.getAttribute('aria-label') || '')).replace(/\s+/g, ' ').trim();
+      const pick = cands.find(b => /remote play on this device/i.test(txt(b))) || cands.find(b => /remote play/i.test(txt(b)) && !/learn|about|help/i.test(txt(b)));
+      if (!pick && tries < 8) { setTimeout(() => S.startStream(tries + 1), 700); return; }
+      if (!pick) { fail('start streaming', 'Could not find the Remote play button. Sign in and pick your Xbox on the page first.'); return; }
+      send('log', 'Start streaming: clicked "' + txt(pick).slice(0, 40) + '"'); pick.click();
+    } catch (e) { fail('start streaming', e); }
+  };
 
+  // Fullscreen overlay: a small always-visible handle at the top centre, and the full bar on hover, click or F10.
+  let barHover = false, pinned = false, handle;
+  const isFs = () => S.fs || (innerWidth >= screen.width - 2 && innerHeight >= screen.height - 2);
+  function showBar(on) { if (!bar) return; bar.style.transform = on ? 'translate(-50%,0)' : 'translate(-50%,-110%)'; if (handle) handle.style.opacity = on ? '0' : '0.55'; }
+  function buildHandle() {
+    handle = el('div', 'position:fixed;left:50%;top:0;transform:translateX(-50%);z-index:2147483646;padding:3px 16px 5px;border-radius:0 0 12px 12px;background:rgba(29,0,46,.85);border:1px solid rgba(255,90,170,.5);border-top:0;color:#fff;font:700 11px Segoe UI,sans-serif;letter-spacing:.12em;cursor:pointer;opacity:0;transition:opacity .2s;display:none', 'OPTI GODS  ▾');
+    handle.onclick = (ev) => { ev.stopPropagation(); pinned = !pinned; showBar(pinned); };
+    document.documentElement.appendChild(handle);
+  }
+  setInterval(() => {
+    if (!bar) return;
+    if (!handle) buildHandle();
+    const fs = isFs();
+    if (fs !== S._lastFs) { S._lastFs = fs; send('log', 'fullscreen overlay ' + (fs ? 'active' : 'off') + ' (' + innerWidth + 'x' + innerHeight + ')'); renderBar(); }
+    handle.style.display = fs ? 'block' : 'none';
+    if (fs && !barHover && !pinned && bar.style.transform.indexOf('-110%') > -1) handle.style.opacity = '0.55';
+    if (!fs) { showBar(false); handle.style.opacity = '0'; pinned = false; }
+  }, 500);
+  const onMove = (ev) => {
+    if (!bar || !isFs()) return;
+    const over = ev.clientY < 56 || (barHover && ev.clientY < bar.offsetHeight + 28);
+    const show = over || pinned;
+    if (show !== barHover) { barHover = show; showBar(show); }
+  };
+  window.addEventListener('mousemove', onMove, true); window.addEventListener('pointermove', onMove, true); document.addEventListener('mousemove', onMove, true);
+  document.addEventListener('keydown', (ev) => { if (ev.key === 'F10' && isFs()) { ev.preventDefault(); pinned = !pinned; showBar(pinned); } }, true);
+  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && isFs()) send('fs-off'); }, true);
+
+  function padStatus() {
+    try {
+      const pads = Array.from(navigator.getGamepads ? navigator.getGamepads() : []).filter(Boolean);
+      if (!pads.length) return 'not seen' + (document.hasFocus() ? '' : ' (view not focused)');
+      return pads.length + ' found' + (document.hasFocus() ? '' : ' (view not focused)');
+    } catch (e) { return 'unknown'; }
+  }
+  // Reports the signed-in Xbox profile (picture + name) shown in Microsoft's page header, so Opti Gods can show it.
+  let lastUser = '';
+  function readUser() {
+    try {
+      const imgs = Array.from(document.querySelectorAll('header img, nav img, [role="banner"] img, button img, a img'));
+      const img = imgs.find(i => i.src && /gamerpic|xboxlive|images-eds|profile|avatar|account/i.test(i.src + ' ' + (i.alt || '') + ' ' + (i.closest('[aria-label]') ? i.closest('[aria-label]').getAttribute('aria-label') : '')) && i.naturalWidth > 0 && !/logo|xbox-logo/i.test(i.src));
+      if (!img) return null;
+      const lab = img.closest('[aria-label]');
+      return { n: String((lab && lab.getAttribute('aria-label')) || img.alt || '').slice(0, 40), i: img.src };
+    } catch (e) { return null; }
+  }
+  setInterval(() => { const u = readUser(), j = u ? JSON.stringify(u) : ''; if (j !== lastUser) { lastUser = j; send('user', j); } }, 3000);
+  let lastPad = '';
+  setInterval(() => { const st = padStatus(); if (st !== lastPad) { lastPad = st; send('log', 'Controller ' + st); } }, 2000);
   function findVideo() { return Array.from(document.querySelectorAll('video')).find(v => v.videoWidth > 0 && !v.paused) || null; }
 
   function onSource() {
     const now = performance.now();
     if (lastSrc) { const dt = now - lastSrc; srcMs = srcMs * 0.9 + dt * 0.1; frameTimes.push(dt); if (frameTimes.length > 600) frameTimes.shift(); }
-    lastSrc = now; srcCount++;
+    lastSrc = now; srcCount++; srcTimes.push(now);
     cur ^= 1;
     gl.activeTexture(gl.TEXTURE0 + cur); gl.bindTexture(gl.TEXTURE_2D, tex[cur]);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, video);
@@ -143,18 +219,21 @@
       gl.uniform1f(U.t, t); gl.uniform1f(U.sh, S.sharpen); gl.uniform1i(U.mo, S.method === 1 ? 1 : 0);
       gl.uniform2f(U.px, 1 / video.videoWidth, 1 / video.videoHeight);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      outCount++;
-      if (now - tick >= 1000) {
-        srcFps = srcCount * 1000 / (now - tick); outFps = outCount * 1000 / (now - tick); srcCount = 0; outCount = 0; tick = now;
+      const key = srcCount + ':' + Math.round(t * m);
+      if (key !== lastKey) { lastKey = key; outTimes.push(now); }
+      if (now - tick >= 250) {
+        tick = now;
+        srcFps = recent(srcTimes, now); outFps = recent(outTimes, now);
         const sorted = frameTimes.slice().sort((a, b) => b - a), worst = sorted.slice(0, Math.max(1, Math.floor(sorted.length * 0.01)));
         const low1 = worst.length ? 1000 / (worst.reduce((a, b) => a + b, 0) / worst.length) : 0;
-        const shown = Math.round(src * m);
+        const shown = outFps;
         hud.style.cssText = hud.style.cssText.replace(/(top|left|right):[^;]*;/g, '');
-        hud.style.top = '10px'; if (S.fs) hud.style.right = '12px'; else hud.style.left = '10px';
+        hud.style.top = '10px'; if (isFs()) hud.style.right = '12px'; else hud.style.left = '10px';
         hud.style.display = S.hud ? 'block' : 'none';
         hud.innerHTML = '';
-        hud.append(el('div', 'font-size:18px;color:#ff9a3d', 'FPS ' + shown.toFixed(1)), el('div', '', '1% LOW ' + low1.toFixed(1)),
-          el('div', 'font-size:11px;opacity:.8', `Stream ${srcFps.toFixed(0)} · ${m}x · ${refreshHz} Hz`));
+        hud.append(el('div', 'font-size:18px;color:#ff9a3d', 'FPS ' + shown.toFixed(1)), el('div', '', '1% LOW ' + (low1 * m).toFixed(1) + ' · REAL ' + srcFps.toFixed(0)),
+          el('div', 'font-size:11px;opacity:.8', `Stream ${srcFps.toFixed(0)} real · ${m}x · ${refreshHz} Hz`),
+          el('div', 'font-size:11px;opacity:.8', 'Controller ' + padStatus()));
         renderBar();
       }
     } catch (e) { fail('render', e); }

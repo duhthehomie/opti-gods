@@ -113,6 +113,12 @@ pub fn run() {
             commands::gta6_stream::gta6_stream_fullscreen,
             commands::gta6_stream::gta6_stream_close,
             commands::gta6_stream::gta6_stream_settings,
+            commands::gta6_stream::gta6_stream_start,
+            commands::gta6_stream::gta6_stream_focus,
+            commands::gta6_stream::gta6_stream_reload,
+            commands::gta6_stream::gta6_stream_signin,
+            commands::gta6_stream::gta6_stream_signout,
+            commands::gta6_stream::gta6_stream_controller,
             commands::updater::check_for_update,
             commands::updater::perform_update,
             commands::updater::download_and_run_installer,
@@ -149,6 +155,8 @@ pub fn run() {
             commands::gaming_mode::enable_gaming_mode,
             commands::gaming_mode::disable_gaming_mode,
             commands::sound::play_success_sound,
+            commands::sound::play_error_sound,
+            commands::gta6_stream::gta6_save_log,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Opti Gods");

@@ -1065,6 +1065,17 @@ export const gta6StreamBounds = (b: Gta6Bounds) => invoke<void>("gta6_stream_bou
 export const gta6StreamClose = () => invoke<void>("gta6_stream_close");
 export interface Gta6LayerSettings { enabled: boolean; mult: number; method: number; sharpen: number; scale: number; hud: boolean; autoLimit: boolean }
 export const gta6StreamSettings = (s: Gta6LayerSettings) => invoke<void>("gta6_stream_settings", { ...s });
+export const gta6StreamStart = () => invoke<void>("gta6_stream_start");
+export const gta6StreamFocus = () => invoke<void>("gta6_stream_focus");
 export const gta6StreamFullscreen = (on: boolean) => invoke<void>("gta6_stream_fullscreen", { on });
 export const listenGta6Fullscreen = (h: (on: boolean) => void) => tauriListen<boolean>("optigods:gta6-fullscreen", h);
 export const listenGta6LayerError = (h: (msg: string) => void) => tauriListen<string>("optigods:gta6-layer-error", h);
+
+export const gta6SaveLog = (filename: string, content: string) => invoke<string>("gta6_save_log", { filename, content });
+export const playNativeErrorSound = () => invoke<void>("play_error_sound");
+export const listenGta6LayerLog = (h: (msg: string) => void) => tauriListen<string>("optigods:gta6-layer-log", h);
+export const gta6StreamReload = () => invoke<void>("gta6_stream_reload");
+export const gta6StreamController = (on: boolean) => invoke<void>("gta6_stream_controller", { on });
+export const gta6StreamSignIn = () => invoke<void>("gta6_stream_signin");
+export const gta6StreamSignOut = () => invoke<void>("gta6_stream_signout");
+export const listenGta6LayerUser = (h: (json: string) => void) => tauriListen<string>("optigods:gta6-layer-user", h);

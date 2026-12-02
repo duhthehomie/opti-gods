@@ -2,13 +2,14 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { AppLayout } from "@/components/layout/app-layout";
 import { useGta6Access } from "@/hooks/use-gta6-access";
 import {
-  isNative, gta6StreamBounds, gta6StreamClose, gta6StreamFullscreen, gta6StreamOpen, gta6StreamSettings,
-  listenGta6Fullscreen, listenGta6LayerError, type Gta6LayerSettings,
+  isNative, gta6StreamBounds, gta6StreamClose, gta6StreamFullscreen, gta6StreamOpen, gta6StreamSettings, gta6StreamStart, gta6StreamFocus, gta6StreamReload, gta6StreamController, gta6StreamSignIn, gta6StreamSignOut,
+  listenGta6Fullscreen, listenGta6LayerError, listenGta6LayerLog, listenGta6LayerUser, type Gta6LayerSettings,
 } from "@/lib/tauri-bridge";
 import {
-  clearGta6LastError, downloadGta6Log, getGta6LastError, guard, reportGta6Error, subscribeGta6Errors,
+  clearGta6LastError, downloadGta6Log, logGta6Action, getGta6LastError, guard, reportGta6Error, subscribeGta6Errors,
 } from "@/lib/gta6-errors";
-import { Lock, Maximize2, AlertTriangle, Download, X } from "lucide-react";
+import { Lock, Maximize2, AlertTriangle, Download, X, Play, ArrowLeft, SlidersHorizontal, RefreshCw, Gamepad2, LogIn, LogOut } from "lucide-react";
+import { playOptimizationActionSound } from "@/lib/action-sound";
 import { cn } from "@/lib/utils";
 
 /**
@@ -47,6 +48,12 @@ export default function Gta6Page() {
   const holder = useRef<HTMLDivElement>(null);
   const [s, setS] = useState<Gta6LayerSettings>(loadSettings);
   const [fs, setFs] = useState(false);
+  const [platform, setPlatform] = useState<null | "xbox" | "playstation">(null);
+  const [pad, setPad] = useState(true);
+  const [user, setUser] = useState<{ n: string; i: string } | null>(null);
+  const [showSettings, setShowSettings] = useState(false);
+  const area = useRef<HTMLDivElement>(null);
+  const [box, setBox] = useState({ w: 640, h: 360 });
   const sRef = useRef(s); sRef.current = s;
   const lastError = useSyncExternalStore(subscribeGta6Errors, getGta6LastError);
 
@@ -63,34 +70,51 @@ export default function Gta6Page() {
     return r ? { x: r.left, y: r.top, w: r.width, h: r.height } : null;
   }, []);
 
+  // Keep the stream box 16:9 and centered in the free space, so it never needs page scrolling.
   useEffect(() => {
-    if (!allowed || !native) return;
+    const a = area.current; if (!a) return;
+    const fit = () => {
+      const r = a.getBoundingClientRect();
+      const w = Math.max(320, Math.min(r.width, (r.height * 16) / 9));
+      setBox({ w: Math.floor(w), h: Math.floor((w * 9) / 16) });
+    };
+    fit();
+    const ro = new ResizeObserver(fit); ro.observe(a);
+    return () => ro.disconnect();
+  }, [platform]);
+
+  useEffect(() => {
+    if (!allowed || !native || platform !== "xbox") return;
     const onErr = (ev: ErrorEvent) => reportGta6Error("page error", ev.error ?? ev.message);
     const onRej = (ev: PromiseRejectionEvent) => reportGta6Error("unhandled promise", ev.reason);
     window.addEventListener("error", onErr); window.addEventListener("unhandledrejection", onRej);
+    setPad(true);
     const b = rect();
     if (b) gta6StreamOpen(b).catch(e => reportGta6Error("open Xbox view", e));
     const sync = () => { const r = rect(); if (r) void gta6StreamBounds(r).catch(e => reportGta6Error("resize Xbox view", e)); };
     const ro = new ResizeObserver(sync);
     if (holder.current) ro.observe(holder.current);
     window.addEventListener("resize", sync);
+    window.addEventListener("scroll", sync, true);
     // The layer loads after Microsoft's page; push our saved settings a few times, then only on change.
     const timers = [2500, 6000, 12000].map(ms => window.setTimeout(() => { void gta6StreamSettings(sRef.current).catch(() => {}); }, ms));
-    let u1: (() => Promise<void>) | null = null, u2: (() => Promise<void>) | null = null;
+    let u1: (() => Promise<void>) | null = null, u2: (() => Promise<void>) | null = null, u3: (() => Promise<void>) | null = null, u4: (() => Promise<void>) | null = null;
+    void listenGta6LayerUser(j => { try { setUser(j ? JSON.parse(j) : null); } catch { setUser(null); } }).then(u => { u4 = u; });
+    void listenGta6LayerLog(m => logGta6Action(`stream view: ${m}`)).then(u => { u3 = u; });
     void listenGta6Fullscreen(setFs).then(u => { u1 = u; });
     void listenGta6LayerError(m => reportGta6Error("stream layer", m)).then(u => { u2 = u; });
     return () => {
       window.removeEventListener("error", onErr); window.removeEventListener("unhandledrejection", onRej);
-      ro.disconnect(); window.removeEventListener("resize", sync); timers.forEach(window.clearTimeout);
-      void u1?.(); void u2?.();
+      ro.disconnect(); window.removeEventListener("resize", sync); window.removeEventListener("scroll", sync, true); timers.forEach(window.clearTimeout);
+      void u1?.(); void u2?.(); void u3?.(); void u4?.();
       void gta6StreamClose().catch(() => {});
     };
-  }, [allowed, native, rect]);
+  }, [allowed, native, rect, platform]);
 
   useEffect(() => {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
-    if (allowed && native) void gta6StreamSettings(s).catch(() => { /* view not open yet */ });
-  }, [s, allowed, native]);
+    if (allowed && native && platform === "xbox") void gta6StreamSettings(s).catch(() => { /* view not open yet */ });
+  }, [s, allowed, native, platform]);
 
   if (!allowed) {
     return (
@@ -104,75 +128,110 @@ export default function Gta6Page() {
   }
   const set = (p: Partial<Gta6LayerSettings>) => setS(prev => ({ ...prev, ...p }));
   const target = Math.round(30 * s.mult);
+  const pill = "flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold text-white";
   return (
     <AppLayout>
-      <div className="min-h-full p-4" style={{ background: "radial-gradient(120% 80% at 50% 0%, #2d0a4a 0%, #1D002E 55%, #12001c 100%)" }}>
-        <div className="max-w-5xl mx-auto space-y-3">
-          <div className="flex items-end justify-between">
-            <div>
-              <div className="text-[11px] font-bold uppercase tracking-[0.35em] text-white/70">Early access · Xbox</div>
-              <h1 className="text-3xl leading-none text-transparent bg-clip-text" style={{ ...HEAD, backgroundImage: GRAD }}>GTA VI Streaming</h1>
-            </div>
-            <button type="button" data-testid="button-gta6-fullscreen" onClick={guard("fullscreen", () => gta6StreamFullscreen(true))}
-              className="flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold text-white" style={{ backgroundImage: GRAD }}>
-              <Maximize2 className="w-4 h-4" />Fullscreen
-            </button>
+      <div className="p-3 flex flex-col gap-2 overflow-hidden" style={{ height: "calc(100vh - 104px)", background: "radial-gradient(120% 80% at 50% 0%, #2d0a4a 0%, #1D002E 55%, #12001c 100%)" }}>
+        <div className="flex items-end justify-between shrink-0">
+          <div>
+            <div className="text-[11px] font-bold uppercase tracking-[0.35em] text-white/70">Early access · {platform === "xbox" ? "Xbox" : platform === "playstation" ? "PlayStation" : "Choose a console"}</div>
+            <h1 className="text-3xl leading-none text-transparent bg-clip-text" style={{ ...HEAD, backgroundImage: GRAD }}>GTA VI Streaming</h1>
           </div>
-          <ol className="text-xs text-white/70 list-decimal pl-5 space-y-0.5">
-            <li>Sign in with your Microsoft account in the box below (first time only).</li>
-            <li>Pick your Xbox. If it says Asleep, use Microsoft's power button there to wake it, then Refresh.</li>
-            <li>Start the stream. Opti Gods upscales it and multiplies the frames. In fullscreen, move the mouse to the top for settings; Esc exits.</li>
-          </ol>
-          {!native ? (
-            <p className="text-sm text-amber-300">Streaming needs the Opti Gods Windows app.</p>
-          ) : (
-            <div ref={holder} data-testid="gta6-stream-holder" className="w-full rounded-2xl bg-black" style={{ height: "54vh", border: "1px solid rgba(255,90,170,.5)", boxShadow: "0 0 40px rgba(255,60,150,.15)" }} />
+          {platform === "xbox" && (
+            <div className="flex items-center gap-2 flex-wrap justify-end">
+              {user ? (
+                <>
+                  <span data-testid="gta6-profile" className="flex items-center gap-2 text-xs font-bold text-white">
+                    <img src={user.i} alt="" className="h-8 w-8 rounded-full border-2 border-white/60 object-cover" referrerPolicy="no-referrer" />
+                    <span className="max-w-[120px] truncate">{user.n || "Signed in"}</span>
+                  </span>
+                  <button type="button" data-testid="button-gta6-signout" onClick={guard("sign out", async () => { await gta6StreamSignOut(); setUser(null); playOptimizationActionSound(); })} className={pill} style={{ background: "#d4121f" }}><LogOut className="w-4 h-4" />Sign out</button>
+                </>
+              ) : (
+                <button type="button" data-testid="button-gta6-signin" onClick={guard("sign in", () => gta6StreamSignIn())} className={pill} style={{ background: "#d4121f" }}><LogIn className="w-4 h-4" />Sign in</button>
+              )}
+              <button type="button" data-testid="button-gta6-back" onClick={() => { setShowSettings(false); setPlatform(null); }} className={cn(pill, "border border-white/25 hover:bg-white/10")}><ArrowLeft className="w-4 h-4" />Consoles</button>
+              <button type="button" data-testid="button-gta6-start" onClick={guard("start streaming", async () => { await gta6StreamStart(); playOptimizationActionSound(); })} className={pill} style={{ backgroundImage: GRAD }}><Play className="w-4 h-4" />Start streaming</button>
+              <button type="button" data-testid="button-gta6-refresh" onClick={guard("refresh stream page", () => gta6StreamReload())} className={cn(pill, "border border-white/25 hover:bg-white/10")}><RefreshCw className="w-4 h-4" />Refresh</button>
+              <button type="button" data-testid="button-gta6-controller" aria-pressed={pad} onClick={guard("controller switch", async () => { const next = !pad; await gta6StreamController(next); setPad(next); })} className={cn(pill, pad ? "" : "border border-white/25 hover:bg-white/10")} style={pad ? { backgroundImage: GRAD } : undefined}><Gamepad2 className="w-4 h-4" />Controller {pad ? "ON" : "OFF"}</button>
+              <button type="button" data-testid="button-gta6-fullscreen" onClick={guard("fullscreen", () => gta6StreamFullscreen(true))} className={cn(pill, "border border-white/25 hover:bg-white/10")}><Maximize2 className="w-4 h-4" />Fullscreen</button>
+              <button type="button" data-testid="button-gta6-settings" onClick={() => setShowSettings(v => !v)} className={cn(pill, "border border-white/25 hover:bg-white/10")}><SlidersHorizontal className="w-4 h-4" />Settings</button>
+            </div>
           )}
-          <div className="grid sm:grid-cols-2 gap-4 rounded-2xl p-4" style={{ background: "rgba(255,255,255,.04)", border: "1px solid rgba(180,92,255,.35)" }}>
-            <div className="space-y-2">
-              <div className="text-sm text-white" style={HEAD}>Frame multiplier · {s.mult === 1 ? "Off" : `${s.mult}x → ${target} FPS from 30`}</div>
-              <div className="flex gap-1.5 flex-wrap">
-                {MULTS.map(m => (
-                  <button key={m} data-testid={`button-gta6-mult-${m}`} onClick={guard(`multiplier ${m}x`, () => set({ mult: m }))}
-                    className={cn("px-3 py-1 text-xs font-bold rounded-full border text-white", s.mult === m ? "border-transparent" : "border-white/20 hover:bg-white/10")}
-                    style={s.mult === m ? { backgroundImage: GRAD } : undefined}>
-                    {m === 1 ? "Off" : `${m}x`}
-                  </button>
-                ))}
-              </div>
-              <div className="flex gap-1.5">
-                {[{ v: 0, l: "Blend" }, { v: 1, l: "Motion-aware" }].map(o => (
-                  <button key={o.v} data-testid={`button-gta6-method-${o.v}`} onClick={guard(`method ${o.l}`, () => set({ method: o.v }))}
-                    className={cn("px-3 py-1 text-xs font-bold rounded-full border text-white", s.method === o.v ? "border-transparent" : "border-white/20 hover:bg-white/10")}
-                    style={s.method === o.v ? { backgroundImage: GRAD } : undefined}>{o.l}</button>
-                ))}
-              </div>
-              <p className="text-[11px] text-white/50">If the multiplier goes above your monitor's refresh rate, the stream view warns you and Auto-limit lowers it. Blending adds about one stream frame of delay. NVIDIA and AMD frame generation need a native engine and are not part of this version.</p>
-            </div>
-            <div className="space-y-3">
-              <label className="block text-xs text-white/80">Sharpness {Math.round(s.sharpen * 100)}%
-                <input type="range" min={0} max={1} step={0.05} value={s.sharpen} onChange={e => set({ sharpen: Number(e.target.value) })} className="w-full accent-pink-500" />
-              </label>
-              <label className="block text-xs text-white/80">Render scale {s.scale.toFixed(2)}x
-                <input type="range" min={0.5} max={2} step={0.25} value={s.scale} onChange={e => set({ scale: Number(e.target.value) })} className="w-full accent-pink-500" />
-              </label>
-              <div className="flex flex-wrap gap-x-5 gap-y-2">
-                <Toggle id="layer" on={s.enabled} label="Opti Gods layer" onChange={v => guard("toggle layer", () => set({ enabled: v }))()} />
-                <Toggle id="fps" on={s.hud} label="FPS counter" onChange={v => guard("toggle fps", () => set({ hud: v }))()} />
-                <Toggle id="autolimit" on={s.autoLimit} label="Auto-limit to refresh rate" onChange={v => guard("toggle auto-limit", () => set({ autoLimit: v }))()} />
-              </div>
-            </div>
-            <div className="sm:col-span-2 flex items-center justify-between gap-3">
-              <p className="text-[11px] text-white/50">If the picture tears or paces unevenly, turn V-Sync off for this app in NVIDIA Control Panel.</p>
-              <button type="button" data-testid="button-gta6-download-log" onClick={guard("download error log", () => downloadGta6Log({ settings: s, fullscreen: fs }))}
-                className="shrink-0 flex items-center gap-1.5 rounded-full border border-white/25 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-white/10">
-                <Download className="w-3.5 h-3.5" />Download error log
-              </button>
-            </div>
-          </div>
         </div>
+        {!native ? (
+          <p className="text-sm text-amber-300">Streaming needs the Opti Gods Windows app.</p>
+        ) : platform === null ? (
+          <div className="flex-1 min-h-0 flex items-center justify-center gap-6 flex-wrap" data-testid="gta6-platform-picker">
+            {([{ id: "xbox", name: "Xbox", note: "Stream from your Xbox with Microsoft's Remote Play", c: "#10c24a" }, { id: "playstation", name: "PlayStation", note: "Remote Play from your PlayStation", c: "#3a7bff" }] as const).map(p => (
+              <button key={p.id} type="button" data-testid={`button-gta6-platform-${p.id}`} onClick={() => setPlatform(p.id)}
+                className="w-64 rounded-2xl p-6 text-left text-white transition-transform hover:scale-[1.03]" style={{ background: "rgba(255,255,255,.05)", border: `1px solid ${p.c}99`, boxShadow: `0 0 30px ${p.c}33` }}>
+                <div className="text-2xl" style={HEAD}>{p.name}</div>
+                <div className="mt-2 text-xs text-white/60">{p.note}</div>
+              </button>
+            ))}
+          </div>
+        ) : platform === "playstation" ? (
+          <div className="flex-1 min-h-0 flex flex-col items-center justify-center gap-4 text-center" data-testid="gta6-playstation">
+            <p className="text-lg text-white" style={HEAD}>PlayStation streaming is being worked on</p>
+            <p className="max-w-md text-xs text-white/60">It is not available in this version. Xbox streaming works now.</p>
+            <button type="button" onClick={() => setPlatform(null)} className={cn(pill, "border border-white/25 hover:bg-white/10")}><ArrowLeft className="w-4 h-4" />Back</button>
+          </div>
+        ) : (
+          <>
+            <p className="text-xs text-white/60 shrink-0">Sign in to Microsoft in the box (first time only), pick your Xbox, then press Start streaming. In fullscreen, move the mouse to the top for settings; Esc exits.</p>
+            <div ref={area} className="flex-1 min-h-0 flex items-center justify-center">
+              <div ref={holder} data-testid="gta6-stream-holder" className="rounded-2xl bg-black" style={{ width: box.w, height: box.h, border: "1px solid rgba(255,90,170,.5)", boxShadow: "0 0 40px rgba(255,60,150,.15)" }}
+                onMouseEnter={() => { void gta6StreamFocus().catch(() => {}); }} />
+            </div>
+            {showSettings && (
+            <div className="shrink-0 overflow-auto grid sm:grid-cols-2 gap-4 rounded-2xl p-4" style={{ maxHeight: "36vh", background: "rgba(255,255,255,.04)", border: "1px solid rgba(180,92,255,.35)" }}>
+              <div className="space-y-2">
+                <div className="text-sm text-white" style={HEAD}>Frame multiplier · {s.mult === 1 ? "Off" : `${s.mult}x → ${target} FPS from 30`}</div>
+                <div className="flex gap-1.5 flex-wrap">
+                  {MULTS.map(m => (
+                    <button key={m} data-testid={`button-gta6-mult-${m}`} onClick={guard(`multiplier ${m}x`, () => set({ mult: m }))}
+                      className={cn("px-3 py-1 text-xs font-bold rounded-full border text-white", s.mult === m ? "border-transparent" : "border-white/20 hover:bg-white/10")}
+                      style={s.mult === m ? { backgroundImage: GRAD } : undefined}>
+                      {m === 1 ? "Off" : `${m}x`}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex gap-1.5">
+                  {[{ v: 0, l: "Blend" }, { v: 1, l: "Motion-aware" }].map(o => (
+                    <button key={o.v} data-testid={`button-gta6-method-${o.v}`} onClick={guard(`method ${o.l}`, () => set({ method: o.v }))}
+                      className={cn("px-3 py-1 text-xs font-bold rounded-full border text-white", s.method === o.v ? "border-transparent" : "border-white/20 hover:bg-white/10")}
+                      style={s.method === o.v ? { backgroundImage: GRAD } : undefined}>{o.l}</button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-white/50">Above your monitor's refresh rate the stream view warns you and Auto-limit lowers it. Blending adds about one stream frame of delay. NVIDIA and AMD frame generation are not part of this version.</p>
+              </div>
+              <div className="space-y-3">
+                <label className="block text-xs text-white/80">Sharpness {Math.round(s.sharpen * 100)}%
+                  <input type="range" min={0} max={1} step={0.05} value={s.sharpen} onChange={e => set({ sharpen: Number(e.target.value) })} className="w-full accent-pink-500" />
+                </label>
+                <label className="block text-xs text-white/80">Render scale {s.scale.toFixed(2)}x
+                  <input type="range" min={0.5} max={2} step={0.25} value={s.scale} onChange={e => set({ scale: Number(e.target.value) })} className="w-full accent-pink-500" />
+                </label>
+                <div className="flex flex-wrap gap-x-5 gap-y-2">
+                  <Toggle id="layer" on={s.enabled} label="Opti Gods layer" onChange={v => guard("toggle layer", () => set({ enabled: v }))()} />
+                  <Toggle id="fps" on={s.hud} label="FPS counter" onChange={v => guard("toggle fps", () => set({ hud: v }))()} />
+                  <Toggle id="autolimit" on={s.autoLimit} label="Auto-limit to refresh rate" onChange={v => guard("toggle auto-limit", () => set({ autoLimit: v }))()} />
+                </div>
+              </div>
+              <div className="sm:col-span-2 flex items-center justify-between gap-3">
+                <p className="text-[11px] text-white/50">If the picture tears, turn V-Sync off for this app in NVIDIA Control Panel.</p>
+                <button type="button" data-testid="button-gta6-download-log" onClick={guard("download error log", () => downloadGta6Log({ settings: s, fullscreen: fs }))}
+                  className="shrink-0 flex items-center gap-1.5 rounded-full border border-white/25 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-white/10">
+                  <Download className="w-3.5 h-3.5" />Download error log
+                </button>
+              </div>
+            </div>
+            )}
+          </>
+        )}
         {lastError && (
-          <div role="alert" data-testid="gta6-error-popup" className="fixed bottom-5 right-5 z-[90] max-w-sm rounded-xl p-4 text-white shadow-2xl" style={{ background: "#b00020", border: "2px solid #ff4d6d" }}>
+          <div role="alert" data-testid="gta6-error-popup" className="fixed bottom-5 right-5 z-[90] max-w-sm rounded-xl p-4 text-white shadow-2xl animate-in fade-in slide-in-from-bottom-4 duration-300" style={{ background: "#b00020", border: "2px solid #ff4d6d" }}>
             <div className="flex items-start gap-2">
               <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
               <div className="min-w-0 flex-1">

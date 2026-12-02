@@ -1,3 +1,6 @@
+import { gta6SaveLog, isNative, playNativeErrorSound } from "@/lib/tauri-bridge";
+import { playOptimizationActionSound } from "@/lib/action-sound";
+
 // GTA 6 tab error recorder: every button goes through guard(), so a failure
 // becomes a red Opti Gods popup and an entry in a downloadable log.
 
@@ -17,10 +20,26 @@ function push(e: Gta6LogEntry) { entries.push(e); if (entries.length > MAX) entr
 
 export function logGta6Action(action: string) { push({ time: new Date().toISOString(), kind: "action", action }); }
 
+function playErrorTone() {
+  if (isNative()) { void playNativeErrorSound().catch(() => webTone()); return; }
+  webTone();
+}
+function webTone() {
+  try {
+    const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return;
+    const c = new Ctx(), o = c.createOscillator(), g = c.createGain();
+    o.type = "triangle"; o.frequency.setValueAtTime(330, c.currentTime); o.frequency.exponentialRampToValueAtTime(196, c.currentTime + 0.25);
+    g.gain.setValueAtTime(0.0001, c.currentTime); g.gain.exponentialRampToValueAtTime(0.18, c.currentTime + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, c.currentTime + 0.3);
+    o.connect(g).connect(c.destination); o.start(); o.stop(c.currentTime + 0.32);
+    setTimeout(() => { void c.close(); }, 600);
+  } catch { /* sound is optional */ }
+}
+
 export function reportGta6Error(action: string, err: unknown) {
   const e = err instanceof Error ? err : null;
   const entry: Gta6LogEntry = { time: new Date().toISOString(), kind: "error", action, message: e ? e.message : String(err), stack: e?.stack };
-  push(entry); lastError = entry; notify();
+  push(entry); lastError = entry; notify(); playErrorTone();
 }
 
 /** Wrap a click handler: logs the action, reports any thrown or rejected error. */
@@ -41,10 +60,18 @@ export function buildGta6Log(extra: Record<string, unknown>): string {
 }
 
 export function downloadGta6Log(extra: Record<string, unknown>) {
-  const blob = new Blob([buildGta6Log(extra)], { type: "text/plain" });
+  const text = buildGta6Log(extra), filename = `optigods-gta6-log-${Date.now()}.txt`;
+  if (isNative()) {
+    // The Windows app saves into Downloads and opens that folder with the file selected.
+    gta6SaveLog(filename, text).then(() => { logGta6Action("error log saved to Downloads"); playOptimizationActionSound(); })
+      .catch(err => reportGta6Error("save error log", err));
+    return;
+  }
+  const blob = new Blob([text], { type: "text/plain" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
-  a.href = url; a.download = `optigods-gta6-log-${Date.now()}.txt`;
+  a.href = url; a.download = filename;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
+  playOptimizationActionSound();
 }

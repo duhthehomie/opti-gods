@@ -63,3 +63,19 @@ pub fn play_success_sound() -> Result<(), String> {
     #[cfg(not(windows))]
     { Ok(()) }
 }
+
+/// Windows' own error sound, for the red GTA 6 error popup.
+#[tauri::command]
+pub fn play_error_sound() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::HMODULE;
+        use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT};
+        let alias: Vec<u16> = "SystemHand\0".encode_utf16().collect();
+        let played = unsafe { PlaySoundW(PCWSTR(alias.as_ptr()), HMODULE::default(), SND_ALIAS | SND_ASYNC | SND_NODEFAULT) };
+        if played.as_bool() { Ok(()) } else { Err("Windows could not play the error sound.".into()) }
+    }
+    #[cfg(not(windows))]
+    { Ok(()) }
+}

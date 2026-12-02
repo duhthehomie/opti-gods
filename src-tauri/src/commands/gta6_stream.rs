@@ -63,7 +63,10 @@ pub async fn gta6_stream_open(app: AppHandle, x: f64, y: f64, w: f64, h: f64) ->
                 match cmd.as_str() {
                     "fs-on" => { let _ = set_fullscreen(&app, true); }
                     "fs-off" => { let _ = set_fullscreen(&app, false); }
+                    "reload" => { if let Some(v) = app.get_webview(LABEL) { let _ = v.eval(&format!("location.href={:?};", XBOX_URL)); } }
+                    "user" => { let _ = app.emit("optigods:gta6-layer-user", msg); }
                     "err" => { let _ = app.emit("optigods:gta6-layer-error", msg); }
+                    "log" => { let _ = app.emit("optigods:gta6-layer-log", msg); }
                     _ => {}
                 }
             });
@@ -105,4 +108,71 @@ pub async fn gta6_stream_settings(app: AppHandle, enabled: bool, mult: u32, meth
         enabled, mult.clamp(1, 8), method.min(1), sharpen.clamp(0.0, 1.0), scale.clamp(0.5, 2.0), hud, auto_limit
     );
     v.eval(&js).map_err(|e| e.to_string())
+}
+
+/// Clicks Microsoft's own "Remote play" button on the console page, then gives the stream view keyboard/controller focus.
+#[tauri::command]
+pub async fn gta6_stream_start(app: AppHandle) -> Result<(), String> {
+    let v = app.get_webview(LABEL).ok_or("The Xbox view is not open.")?;
+    v.eval("window.__ogGta6&&window.__ogGta6.startStream&&window.__ogGta6.startStream();").map_err(|e| e.to_string())?;
+    v.set_focus().map_err(|e| e.to_string())
+}
+
+/// Gives the stream view focus so the browser sends controller input to it.
+#[tauri::command]
+pub async fn gta6_stream_focus(app: AppHandle) -> Result<(), String> {
+    let v = app.get_webview(LABEL).ok_or("The Xbox view is not open.")?;
+    v.set_focus().map_err(|e| e.to_string())
+}
+
+/// Saves the tab's error log in Downloads and shows it in Explorer.
+#[tauri::command]
+pub fn gta6_save_log(app: AppHandle, filename: String, content: String) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let name = std::path::Path::new(&filename).file_name().and_then(|n| n.to_str())
+            .filter(|n| n.starts_with("optigods-gta6-log-") && n.ends_with(".txt") && !n.contains(".."))
+            .ok_or_else(|| "Invalid log filename.".to_string())?;
+        let downloads = app.path().download_dir().map_err(|e| format!("Windows Downloads folder is unavailable: {e}"))?;
+        std::fs::create_dir_all(&downloads).map_err(|e| format!("Could not create the Downloads folder: {e}"))?;
+        let path = downloads.join(name);
+        std::fs::write(&path, content.as_bytes()).map_err(|e| format!("Could not save the log: {e}"))?;
+        std::process::Command::new("explorer.exe").arg(format!("/select,{}", path.display())).spawn()
+            .map_err(|e| format!("The log was saved, but Explorer could not open it: {e}"))?;
+        Ok(path.to_string_lossy().into_owned())
+    }
+    #[cfg(not(windows))]
+    { let _ = (app, filename, content); Err("Saving the log is available in the Windows app.".to_string()) }
+}
+
+/// Reloads Microsoft's Remote Play page (fixes the "Access Denied" page after tabbing out).
+#[tauri::command]
+pub async fn gta6_stream_reload(app: AppHandle) -> Result<(), String> {
+    let v = app.get_webview(LABEL).ok_or("The Xbox view is not open.")?;
+    v.eval(&format!("location.href={:?};", XBOX_URL)).map_err(|e| e.to_string())
+}
+
+/// Controller switch for Xbox and PlayStation controllers: off hides them from the page, on re-announces them.
+#[tauri::command]
+pub async fn gta6_stream_controller(app: AppHandle, on: bool) -> Result<(), String> {
+    let v = app.get_webview(LABEL).ok_or("The Xbox view is not open.")?;
+    v.eval(&format!("window.__ogGta6&&window.__ogGta6.setPad&&window.__ogGta6.setPad({on});")).map_err(|e| e.to_string())?;
+    if on { v.set_focus().map_err(|e| e.to_string())?; }
+    Ok(())
+}
+
+/// Opens Microsoft's sign-in (the Remote Play page shows it when signed out) and focuses the view.
+#[tauri::command]
+pub async fn gta6_stream_signin(app: AppHandle) -> Result<(), String> {
+    let v = app.get_webview(LABEL).ok_or("The Xbox view is not open.")?;
+    v.eval(&format!("location.href={:?};", XBOX_URL)).map_err(|e| e.to_string())?;
+    v.set_focus().map_err(|e| e.to_string())
+}
+
+/// Signs out by clearing this view's saved Microsoft login, then reloads the page.
+#[tauri::command]
+pub async fn gta6_stream_signout(app: AppHandle) -> Result<(), String> {
+    let v = app.get_webview(LABEL).ok_or("The Xbox view is not open.")?;
+    v.clear_all_browsing_data().map_err(|e| format!("Could not clear the saved login: {e}"))?;
+    v.eval(&format!("location.href={:?};", XBOX_URL)).map_err(|e| e.to_string())
 }
