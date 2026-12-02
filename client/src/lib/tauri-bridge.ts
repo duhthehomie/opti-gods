@@ -1066,6 +1066,7 @@ export const gta6StreamClose = () => invoke<void>("gta6_stream_close");
 export interface Gta6LayerSettings { enabled: boolean; mult: number; method: number; sharpen: number; scale: number; hud: boolean; autoLimit: boolean }
 export const gta6StreamSettings = (s: Gta6LayerSettings) => invoke<void>("gta6_stream_settings", { ...s });
 export const gta6StreamStart = () => invoke<void>("gta6_stream_start");
+export const gta6StreamUnfreeze = () => invoke<void>("gta6_stream_unfreeze");
 export const gta6StreamFocus = () => invoke<void>("gta6_stream_focus");
 export const gta6StreamFullscreen = (on: boolean) => invoke<void>("gta6_stream_fullscreen", { on });
 export const listenGta6Fullscreen = (h: (on: boolean) => void) => tauriListen<boolean>("optigods:gta6-fullscreen", h);

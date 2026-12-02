@@ -3,7 +3,7 @@ import { AppLayout } from "@/components/layout/app-layout";
 import { useAuth } from "@/hooks/use-auth";
 import { useGta6Access } from "@/hooks/use-gta6-access";
 import {
-  isNative, gta6StreamBounds, gta6StreamClose, gta6StreamFullscreen, gta6StreamOpen, gta6StreamSettings, gta6StreamStart, gta6StreamFocus, gta6StreamReload, gta6StreamController, gta6StreamSignIn, gta6StreamSignOut, gta6GamingFocus, gta6XboxStatus, gta6XboxSignout, type XboxAuthState, gamingModeStatus, enableGamingMode, disableGamingMode,
+  isNative, gta6StreamBounds, gta6StreamClose, gta6StreamFullscreen, gta6StreamOpen, gta6StreamSettings, gta6StreamStart, gta6StreamFocus, gta6StreamReload, gta6StreamController, gta6StreamSignIn, gta6StreamSignOut, gta6GamingFocus, gta6StreamUnfreeze, gta6XboxStatus, gta6XboxSignout, type XboxAuthState, gamingModeStatus, enableGamingMode, disableGamingMode,
   listenGta6Fullscreen, listenGta6LayerError, listenGta6LayerLog, listenGta6LayerUser, type Gta6LayerSettings,
 } from "@/lib/tauri-bridge";
 import {
@@ -154,7 +154,7 @@ export default function Gta6Page() {
   const pill = "flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold text-white";
   return (
     <AppLayout>
-      <div className="p-3 flex flex-col gap-2 overflow-hidden" style={{ height: "calc(100vh - 104px)", background: "radial-gradient(120% 80% at 50% 0%, #2d0a4a 0%, #1D002E 55%, #12001c 100%)" }}>
+      <div className="relative p-3 flex flex-col gap-2 overflow-hidden" style={{ height: "calc(100vh - 104px)", background: "radial-gradient(120% 80% at 50% 0%, #2d0a4a 0%, #1D002E 55%, #12001c 100%)" }}>
         <div className="shrink-0 flex justify-center"><button type="button" data-testid="button-gta6-gaming-mode" aria-pressed={gm} disabled={gmBusy}
             onClick={guard("gaming mode", async () => {
               setGmBusy(true);
@@ -167,6 +167,12 @@ export default function Gta6Page() {
             style={gm ? { background: "#d4121f", boxShadow: "0 0 22px 4px rgba(255,30,50,.75)", border: "1px solid #ff5a6a" } : { background: "transparent", border: "1px solid rgba(255,255,255,.3)" }}>
             <Zap className="w-4 h-4" />Gaming Mode {gm ? "ON" : "OFF"}
           </button></div>
+        {(user || xb || account) && (
+                <span data-testid="gta6-profile" className="absolute top-2 right-3 z-10 flex items-center gap-2 text-xs font-bold text-white" title={user ? "Xbox profile" : "Opti Gods account (Xbox profile not detected)"}>
+                  <img src={user?.i ?? (xb?.picture || account?.avatarUrl) ?? ""} alt="" className="h-8 w-8 rounded-full border-2 border-white/60 object-cover" referrerPolicy="no-referrer" />
+                  <span className="max-w-[120px] truncate">{user?.n || xb?.gamertag || account?.globalName || account?.username || ""}</span>
+                </span>
+              )}
         <div className="flex items-end justify-between shrink-0">
           <div>
             <div className="text-[11px] font-bold uppercase tracking-[0.35em] text-white/70">{platform === "xbox" ? "Xbox" : platform === "playstation" ? "PlayStation" : "Choose a console"}</div>
@@ -174,12 +180,6 @@ export default function Gta6Page() {
           </div>
           {platform === "xbox" && (
             <div className="flex items-center gap-2 flex-wrap justify-end">
-              {(user || xb || account) && (
-                <span data-testid="gta6-profile" className="flex items-center gap-2 text-xs font-bold text-white" title={user ? "Xbox profile" : "Opti Gods account (Xbox profile not detected)"}>
-                  <img src={user?.i ?? (xb?.picture || account?.avatarUrl) ?? ""} alt="" className="h-8 w-8 rounded-full border-2 border-white/60 object-cover" referrerPolicy="no-referrer" />
-                  <span className="max-w-[120px] truncate">{user?.n || xb?.gamertag || account?.globalName || account?.username || ""}</span>
-                </span>
-              )}
               <button type="button" data-testid="button-gta6-signin-code" onClick={() => setCodeOpen(true)} className={cn(pill, "border border-white/25 hover:bg-white/10")}><LogIn className="w-4 h-4" />{xb ? "Xbox: " + xb.gamertag : "Sign in with code"}</button>
               {xb && <button type="button" data-testid="button-gta6-code-signout" onClick={guard("remove Xbox code sign-in", async () => { await gta6XboxSignout(); setXb(null); })} className={cn(pill, "border border-white/25 hover:bg-white/10")}>Forget</button>}
               {user ? (
@@ -189,6 +189,7 @@ export default function Gta6Page() {
               )}
               <button type="button" data-testid="button-gta6-back" onClick={() => { setShowSettings(false); setPlatform(null); }} className={cn(pill, "border border-white/25 hover:bg-white/10")}><ArrowLeft className="w-4 h-4" />Consoles</button>
               <button type="button" data-testid="button-gta6-start" onClick={guard("start streaming", () => gta6StreamStart())} className={pill} style={{ backgroundImage: GRAD }}><Play className="w-4 h-4" />Start streaming</button>
+              <button type="button" data-testid="button-gta6-unfreeze" onClick={guard("unfreeze", () => gta6StreamUnfreeze())} className={pill} style={{ background: "#0e7a3a" }}><Zap className="w-4 h-4" />Unfreeze</button>
               <button type="button" data-testid="button-gta6-refresh" onClick={guard("refresh stream page", () => gta6StreamReload())} className={cn(pill, "border border-white/25 hover:bg-white/10")}><RefreshCw className="w-4 h-4" />Refresh</button>
               <button type="button" data-testid="button-gta6-controller" aria-pressed={pad} onClick={guard("controller switch", async () => { const next = !pad; await gta6StreamController(next); setPad(next); })} className={cn(pill, pad ? "" : "border border-white/25 hover:bg-white/10")} style={pad ? { backgroundImage: GRAD } : undefined}><Gamepad2 className="w-4 h-4" />Controller {pad ? "ON" : "OFF"}</button>
               <button type="button" data-testid="button-gta6-fullscreen" onClick={guard("fullscreen", () => gta6StreamFullscreen(true))} className={cn(pill, "border border-white/25 hover:bg-white/10")}><Maximize2 className="w-4 h-4" />Fullscreen</button>

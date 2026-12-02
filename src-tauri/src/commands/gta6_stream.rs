@@ -187,3 +187,15 @@ pub async fn gta6_stream_signout(app: AppHandle) -> Result<(), String> {
     v.clear_all_browsing_data().map_err(|e| format!("Could not clear the saved login: {e}"))?;
     v.eval(&format!("location.href={:?};", XBOX_URL)).map_err(|e| e.to_string())
 }
+
+/// Unfreezes the stream view: turns the Opti Gods layer off, resumes any paused video, refits the view and gives it focus.
+#[tauri::command]
+pub async fn gta6_stream_unfreeze(app: AppHandle) -> Result<(), String> {
+    let v = app.get_webview(LABEL).ok_or("The Xbox view is not open.")?;
+    v.eval("try{if(window.__ogGta6){window.__ogGta6.enabled=false;window.__ogGta6.mult=1;window.__ogGta6.save&&window.__ogGta6.save();}document.querySelectorAll('video').forEach(function(x){try{if(x.paused)x.play();}catch(e){}});document.querySelectorAll('audio').forEach(function(x){try{if(x.paused)x.play();}catch(e){}});}catch(e){}").map_err(|e| e.to_string())?;
+    if FULLSCREEN.load(Ordering::SeqCst) { let _ = fit_to_window(&app); }
+    v.hide().map_err(|e| e.to_string())?;
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    v.show().map_err(|e| e.to_string())?;
+    v.set_focus().map_err(|e| e.to_string())
+}
