@@ -1074,6 +1074,12 @@ export const listenGta6LayerError = (h: (msg: string) => void) => tauriListen<st
 export type PsHost = { address: string; name: string; kind: string; state: string };
 export const gta6PsSearch = (address?: string) => invoke<PsHost[]>("gta6_ps_search", { address: address ?? null });
 export const gta6GamingFocus = (on: boolean) => invoke<void>("gta6_gaming_focus", { on });
+export type XboxCode = { user_code: string; verification_uri: string; expires_in: number };
+export type XboxAuthState = { signed_in: boolean; gamertag: string; picture: string; error: string };
+export const gta6XboxCodeStart = () => invoke<XboxCode>("gta6_xbox_code_start");
+export const gta6XboxStatus = () => invoke<XboxAuthState>("gta6_xbox_status");
+export const gta6XboxSignout = () => invoke<void>("gta6_xbox_signout");
+export const listenXboxAuth = (h: (s: XboxAuthState) => void) => tauriListen<XboxAuthState>("optigods:xbox-auth", h);
 export const gta6SaveLog = (filename: string, content: string) => invoke<string>("gta6_save_log", { filename, content });
 export const playNativeErrorSound = () => invoke<void>("play_error_sound");
 export const listenGta6LayerLog = (h: (msg: string) => void) => tauriListen<string>("optigods:gta6-layer-log", h);

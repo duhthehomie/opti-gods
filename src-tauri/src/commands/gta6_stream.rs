@@ -13,14 +13,17 @@ const LABEL: &str = "gta6-stream";
 const XBOX_URL: &str = "https://www.xbox.com/play/consoles/remote-play";
 const LAYER_JS: &str = include_str!("gta6_stream.js");
 static FULLSCREEN: AtomicBool = AtomicBool::new(false);
+static DENIED_RESETS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// In fullscreen the Xbox view leaves this strip at the top uncovered, so Opti Gods can always show an exit button.
+const FS_STRIP: f64 = 38.0;
 
 fn fit_to_window(app: &AppHandle) -> Result<(), String> {
     let window = app.get_window("main").ok_or("Main window not found")?;
     let scale = window.scale_factor().map_err(|e| e.to_string())?;
     let size = window.inner_size().map_err(|e| e.to_string())?;
     if let Some(v) = app.get_webview(LABEL) {
-        v.set_position(LogicalPosition::new(0.0, 0.0)).map_err(|e| e.to_string())?;
-        v.set_size(LogicalSize::new(size.width as f64 / scale, size.height as f64 / scale)).map_err(|e| e.to_string())?;
+        v.set_position(LogicalPosition::new(0.0, FS_STRIP)).map_err(|e| e.to_string())?;
+        v.set_size(LogicalSize::new(size.width as f64 / scale, (size.height as f64 / scale - FS_STRIP).max(1.0))).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -64,6 +67,14 @@ pub async fn gta6_stream_open(app: AppHandle, x: f64, y: f64, w: f64, h: f64) ->
                     "fs-on" => { let _ = set_fullscreen(&app, true); }
                     "fs-off" => { let _ = set_fullscreen(&app, false); }
                     "reload" => { if let Some(v) = app.get_webview(LABEL) { let _ = v.eval(&format!("location.href={:?};", XBOX_URL)); } }
+                    "denied" => {
+                        if DENIED_RESETS.fetch_add(1, Ordering::SeqCst) < 3 {
+                            if let Some(v) = app.get_webview(LABEL) {
+                                let _ = v.clear_all_browsing_data();
+                                let _ = v.eval(&format!("location.href={:?};", XBOX_URL));
+                            }
+                        }
+                    }
                     "user" => { let _ = app.emit("optigods:gta6-layer-user", msg); }
                     "err" => { let _ = app.emit("optigods:gta6-layer-error", msg); }
                     "log" => { let _ = app.emit("optigods:gta6-layer-log", msg); }
@@ -165,7 +176,7 @@ pub async fn gta6_stream_controller(app: AppHandle, on: bool) -> Result<(), Stri
 #[tauri::command]
 pub async fn gta6_stream_signin(app: AppHandle) -> Result<(), String> {
     let v = app.get_webview(LABEL).ok_or("The Xbox view is not open.")?;
-    v.eval(&format!("location.href={:?};", XBOX_URL)).map_err(|e| e.to_string())?;
+    v.eval("if(window.__ogGta6&&window.__ogGta6.signIn){window.__ogGta6.signIn();}else{location.href='https://www.xbox.com/auth/msa?action=logIn';}").map_err(|e| e.to_string())?;
     v.set_focus().map_err(|e| e.to_string())
 }
 

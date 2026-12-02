@@ -119,7 +119,7 @@
       const txt = b => ((b.textContent || '') + ' ' + (b.getAttribute('aria-label') || '')).replace(/\s+/g, ' ').trim();
       const pick = cands.find(b => /remote play on this device/i.test(txt(b))) || cands.find(b => /remote play/i.test(txt(b)) && !/learn|about|help/i.test(txt(b)));
       if (!pick && tries < 8) { setTimeout(() => S.startStream(tries + 1), 700); return; }
-      if (!pick) { fail('start streaming', 'Could not find the Remote play button. Sign in and pick your Xbox on the page first.'); return; }
+      if (!pick) { send('log', 'Start streaming: page ' + location.pathname + ' buttons: ' + cands.map(txt).filter(Boolean).slice(0, 25).join(' | ').slice(0, 600)); fail('start streaming', 'Log in first: sign in to Microsoft in the box, pick your Xbox in the list, then press Start streaming.'); return; }
       send('log', 'Start streaming: clicked "' + txt(pick).slice(0, 40) + '"'); pick.click();
     } catch (e) { fail('start streaming', e); }
   };
@@ -171,21 +171,36 @@
     } catch (e) { return null; }
   }
   setInterval(() => { const u = readUser(), j = u ? JSON.stringify(u) : ''; if (j !== lastUser) { lastUser = j; send('user', j); } }, 3000);
-  // Microsoft's page sometimes opens on "Access Denied" until it is reloaded once. Press its own
-  // Try Again / Reload button (at most 3 times, 4 s apart) so the first open works.
-  let deniedTries = 0, deniedAt = 0;
+  // Microsoft's page sometimes opens on "Access Denied". Press its own Try Again/Reload once; if it is
+  // still denied after that (the page restarts, so the count is kept in sessionStorage), ask Opti Gods to
+  // clear this view's saved cookies and reload, which fixes a stale cookie being refused.
   setInterval(() => {
     try {
       const txt = (document.body && document.body.innerText) || '';
-      if (!/Access Denied/i.test(txt)) { if (deniedTries && !/Access Denied/i.test(txt)) { deniedTries = 0; } return; }
-      const now = Date.now();
-      if (deniedTries >= 3 || now - deniedAt < 4000) return;
-      const b = Array.from(document.querySelectorAll('button,a,[role="button"]')).find(x => /^(try again|reload)$/i.test((x.textContent || '').trim()));
-      deniedTries++; deniedAt = now;
-      send('log', 'Access Denied page: pressing ' + (b ? '"' + b.textContent.trim() + '"' : 'reload') + ' (try ' + deniedTries + ')');
-      if (b) b.click(); else send('reload');
+      if (!/Access Denied/i.test(txt)) { sessionStorage.removeItem('ogDenied'); return; }
+      const n = parseInt(sessionStorage.getItem('ogDenied') || '0', 10);
+      if (Date.now() - (S._deniedAt || 0) < 4000) return;
+      S._deniedAt = Date.now();
+      sessionStorage.setItem('ogDenied', String(n + 1));
+      if (n < 1) {
+        const b = Array.from(document.querySelectorAll('button,a,[role="button"]')).find(x => /^(try again|reload)$/i.test((x.textContent || '').trim()));
+        send('log', 'Access Denied page: pressing ' + (b ? '"' + b.textContent.trim() + '"' : 'reload') + ' (try ' + (n + 1) + ')');
+        if (b) b.click(); else send('reload');
+      } else if (n < 3) {
+        send('log', 'Access Denied page again: clearing this view\'s saved cookies and reloading');
+        send('denied');
+      }
     } catch (e) { /* page not ready */ }
   }, 1500);
+  // Presses Microsoft's own Sign in button, or opens the sign-in address directly.
+  S.signIn = () => {
+    try {
+      const b = Array.from(document.querySelectorAll('button,a,[role="button"]')).find(x => x.offsetParent !== null && /^sign in$/i.test((x.textContent || '').trim()));
+      if (b) { send('log', 'Sign in: pressed the page Sign in button'); b.click(); return; }
+      send('log', 'Sign in: page button not found, opening sign-in address');
+      location.href = 'https://www.xbox.com/auth/msa?action=logIn';
+    } catch (e) { fail('sign in', e); }
+  };
   let lastPad = '';
   setInterval(() => { const st = padStatus(); if (st !== lastPad) { lastPad = st; send('log', 'Controller ' + st); } }, 2000);
   function findVideo() { return Array.from(document.querySelectorAll('video')).find(v => v.videoWidth > 0 && !v.paused) || null; }

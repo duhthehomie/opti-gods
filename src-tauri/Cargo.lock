@@ -2852,7 +2852,7 @@ dependencies = [
 
 [[package]]
 name = "opti-gods"
-version = "5.2.128"
+version = "5.2.129"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

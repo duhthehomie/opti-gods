@@ -158,6 +158,9 @@ pub fn run() {
             commands::sound::play_error_sound,
             commands::gta6_stream::gta6_save_log,
             commands::gta6_playstation::gta6_ps_search,
+            commands::gta6_xbox_auth::gta6_xbox_code_start,
+            commands::gta6_xbox_auth::gta6_xbox_status,
+            commands::gta6_xbox_auth::gta6_xbox_signout,
             commands::gta6_playstation::gta6_gaming_focus,
         ])
         .run(tauri::generate_context!())
