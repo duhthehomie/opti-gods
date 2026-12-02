@@ -171,7 +171,7 @@ pub struct XhomeResponse { pub status: u16, pub body: String }
 
 /// Swaps the saved refresh token for a new access token (and saves the new refresh token).
 async fn fresh_access(c: &reqwest::Client, scope: &str, url: &str) -> Result<(String, Saved), String> {
-    let mut saved = load().ok_or("Sign in with the code first (Show gamertag and picture).")?;
+    let mut saved = load().ok_or("Press Sign in to Xbox first.")?;
     let (status, v) = post_form(c, url, &[("client_id", CLIENT_ID), ("grant_type", "refresh_token"), ("refresh_token", &saved.refresh_token), ("scope", scope)]).await?;
     if status != 200 {
         return Err(format!("Your Xbox code sign-in has expired (HTTP {status}: {}). Press Forget, then sign in with the code again.", v.get("error").and_then(|x| x.as_str()).unwrap_or("no details")));

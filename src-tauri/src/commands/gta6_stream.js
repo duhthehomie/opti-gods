@@ -82,11 +82,11 @@
     hud = el('div', 'position:fixed;z-index:2147483645;font:700 13px Consolas,monospace;color:#fff;background:rgba(29,0,46,.75);padding:5px 10px;border-radius:8px;display:none;pointer-events:none;text-align:right;line-height:1.35;border:1px solid rgba(255,80,160,.5)');
     toast = el('div', 'position:fixed;left:50%;top:14px;transform:translateX(-50%);z-index:2147483647;background:#b00020;color:#fff;font:700 13px Segoe UI,sans-serif;padding:10px 16px;border-radius:10px;border:2px solid #ff4d6d;display:none;max-width:80vw');
     document.documentElement.append(hud, toast);
-    try { const hp = JSON.parse(localStorage.getItem('ogHudPos') || 'null'); if (hp && isFinite(hp.x) && isFinite(hp.y)) S.hudPos = hp; } catch (e) {}
+    try { const hp = JSON.parse(localStorage.getItem('ogHudPos2') || 'null'); if (hp && isFinite(hp.x) && isFinite(hp.y)) S.hudPos = hp; } catch (e) {}
     let drag = null;
     hud.addEventListener('mousedown', (ev) => { if (!S.hudMove) return; const r = hud.getBoundingClientRect(); drag = { dx: ev.clientX - r.left, dy: ev.clientY - r.top }; ev.preventDefault(); ev.stopPropagation(); }, true);
     window.addEventListener('mousemove', (ev) => { if (!drag) return; S.hudPos = { x: Math.max(0, Math.min(innerWidth - 60, ev.clientX - drag.dx)), y: Math.max(0, Math.min(innerHeight - 30, ev.clientY - drag.dy)) }; hud.style.right = ''; hud.style.left = S.hudPos.x + 'px'; hud.style.top = S.hudPos.y + 'px'; }, true);
-    window.addEventListener('mouseup', () => { if (drag) { drag = null; try { localStorage.setItem('ogHudPos', JSON.stringify(S.hudPos)); } catch (e) {} } }, true);
+    window.addEventListener('mouseup', () => { if (drag) { drag = null; try { localStorage.setItem('ogHudPos2', JSON.stringify(S.hudPos)); } catch (e) {} } }, true);
     buildBar();
     return true;
   }

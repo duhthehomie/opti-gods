@@ -192,7 +192,7 @@ export default function Gta6Page() {
           </div>
           {platform === "xbox" && (
             <div className="flex items-center gap-2 flex-wrap justify-end">
-              <button type="button" data-testid="button-gta6-signin-code" onClick={() => setCodeOpen(true)} className={cn(pill, "border border-white/25 hover:bg-white/10")}><LogIn className="w-4 h-4" />{xb ? "Xbox: " + xb.gamertag : "Show gamertag and picture"}</button>
+              <button type="button" data-testid="button-gta6-signin-code" onClick={() => setCodeOpen(true)} className={cn(pill, "border border-white/25 hover:bg-white/10")}><LogIn className="w-4 h-4" />{xb ? "Xbox: " + xb.gamertag : "Sign in to Xbox (shows gamertag and profile picture)"}</button>
               {xb && <button type="button" data-testid="button-gta6-code-signout" onClick={guard("remove Xbox code sign-in", async () => { await gta6XboxSignout(); setXb(null); })} className={cn(pill, "border border-white/25 hover:bg-white/10")}>Forget</button>}
               {usePage && (user ? (
                 <button type="button" data-testid="button-gta6-signout" onClick={guard("sign out", async () => { await gta6StreamSignOut(); setUser(null); playOptimizationActionSound(); })} className={pill} style={{ background: "#d4121f" }}><LogOut className="w-4 h-4" />Sign out</button>
@@ -236,7 +236,7 @@ export default function Gta6Page() {
         ) : (
           <>
             <p className="text-xs text-white/60 shrink-0 flex items-center gap-3 flex-wrap">
-              {ownMode ? "Turn your Xbox on, then press Start streaming. Double-click the picture for fullscreen; Esc exits." : xb ? "Microsoft page mode: sign in to Microsoft in the box, pick your Xbox, then press Start streaming." : "Press Show gamertag and picture to sign in with a code, then press Start streaming."}
+              {ownMode ? "Turn your Xbox on, then press Start streaming. Double-click the picture for fullscreen; Esc exits." : xb ? "Microsoft page mode: sign in to Microsoft in the box, pick your Xbox, then press Start streaming." : "Press Sign in to Xbox, enter the code, then press Start streaming."}
               {<button type="button" data-testid="button-gta6-mode" onClick={guard("switch player", async () => { if (ownMode) await own.current?.stop(); setPlaying(false); setUsePage(v => !v); })} className="underline text-white/70 hover:text-white">{usePage ? (xb ? "Use the Opti Gods player" : "Hide the Microsoft page") : "Use the Microsoft page instead"}</button>}
             </p>
             <div ref={area} className="flex-1 min-h-0 flex items-center justify-center">
