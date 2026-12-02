@@ -291,10 +291,11 @@
       let m = Math.max(1, S.mult | 0);
       const src = uniqFps || srcFps || 30;
       warn = '';
-      // Measured rates wobble (30 can read as 31, 60 Hz as 59), so allow 15% before lowering;
+      // Measured rates wobble (30 can read as 31), so snap to the console's real 30/60 first;
       // otherwise 2x would switch itself off on a 60 Hz monitor.
-      if (m > 1 && src * m > refreshHz * 1.15) {
-        const best = Math.max(1, Math.floor((refreshHz * 1.15) / src));
+      const srcN = Math.abs(src - 30) <= 3 ? 30 : Math.abs(src - 60) <= 4 ? 60 : src;
+      if (m > 1 && srcN * m > refreshHz * 1.02) {
+        const best = Math.max(1, Math.floor((refreshHz * 1.02) / srcN));
         warn = `Current frame rate ${Math.round(src * m)} fps exceeds the ${refreshHz} Hz refresh rate; lower it to ${best}x for lower latency.`;
         if (S.autoLimit) m = best;
       }
