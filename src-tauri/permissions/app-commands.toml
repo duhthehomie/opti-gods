@@ -332,3 +332,8 @@ commands.allow = ["play_success_sound"]
 identifier = "allow-fivem-reshade"
 description = "Admin: check, install or remove the Opti Gods ReShade preset and overlay in FiveM (FiveM must be closed)."
 commands.allow = ["fivem_reshade_status", "fivem_reshade_install", "fivem_reshade_remove"]
+
+[[permission]]
+identifier = "allow-gta6-stream"
+description = "Early-access GTA 6 tab: open, size, fullscreen and configure the in-app Xbox stream view."
+commands.allow = ["gta6_stream_open", "gta6_stream_close", "gta6_stream_bounds", "gta6_stream_fullscreen", "gta6_stream_settings"]

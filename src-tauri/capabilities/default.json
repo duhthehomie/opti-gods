@@ -73,6 +73,7 @@
     "allow-cancel-restart-to-bios",
     "allow-gaming-mode",
     "allow-success-sound",
-    "allow-fivem-reshade"
+    "allow-fivem-reshade",
+    "allow-gta6-stream"
   ]
 }
