@@ -11,6 +11,7 @@ import {
 } from "@/lib/gta6-errors";
 import { Zap, Lock, Maximize2, AlertTriangle, Download, X, Play, ArrowLeft, SlidersHorizontal, RefreshCw, Gamepad2, LogIn, LogOut, Eye, EyeOff } from "lucide-react";
 import { FrameGenPopup } from "@/components/gta6-framegen";
+import { isNvidiaRtx } from "@/lib/gta6-framegen";
 import { XboxCodePopup } from "@/components/gta6-xbox-code";
 import { XhomePlayer, type XhomePlayerHandle } from "@/components/gta6-xhome-player";
 import { PlayStationSetup } from "@/components/gta6-playstation";
@@ -30,8 +31,12 @@ const HEAD = { fontFamily: "'Bowlby One', 'DM Sans', sans-serif" } as const;
 const GRAD = "linear-gradient(90deg,#3ec6ff,#b45cff,#ff4fa3,#ff9a3d)";
 
 function loadSettings(): Gta6LayerSettings {
-  const d: Gta6LayerSettings = { enabled: true, mult: 2, method: 1, sharpen: 0.5, scale: 1, hud: true, autoLimit: true };
-  try { const v = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? ""); if (v && typeof v.mult === "number") return { ...d, ...v }; } catch { /* default */ }
+  const d: Gta6LayerSettings = { enabled: true, mult: 2, method: 2, sharpen: 0.5, scale: 1, hud: true, autoLimit: true, vsr: false, out: 0 };
+  try {
+    const v = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "");
+    // Motion tracking became the default frame generator in 5.2.131; switch saved settings over once.
+    if (v && typeof v.mult === "number") { const m = { ...d, ...v }; if (!v.mt1) { m.method = 2; m.mt1 = true; } return m; }
+  } catch { /* default */ }
   return d;
 }
 
@@ -80,6 +85,9 @@ export default function Gta6Page() {
   const [usePage, setUsePage] = useState(false);
   const [ownStatus, setOwnStatus] = useState("");
   const [starting, setStarting] = useState(false);
+  const [gpu, setGpu] = useState<{ name: string; motionOk: boolean } | null>(null);
+  const onGpu = useCallback((name: string, motionOk: boolean) => setGpu({ name, motionOk }), []);
+  const nativeH = Math.round(window.screen.height * (window.devicePixelRatio || 1));
   const own = useRef<XhomePlayerHandle>(null);
   const ownMode = !!xb && !usePage;
   useEffect(() => { if (native) void gta6XboxStatus().then(st => setXb(st.signed_in ? st : null)).catch(() => {}); }, [native]);
@@ -244,7 +252,7 @@ export default function Gta6Page() {
                 onMouseEnter={() => { if (!ownMode) void gta6StreamFocus().catch(() => {}); }}>
                 {ownMode ? (
                   <div className="relative h-full w-full">
-                    <XhomePlayer ref={own} settings={s} onPlaying={setPlaying} onStatus={setOwnStatus} onFullscreen={setFs} />
+                    <XhomePlayer ref={own} settings={s} onPlaying={setPlaying} onStatus={setOwnStatus} onFullscreen={setFs} onGpu={onGpu} />
                     {!playing && <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-white/60" data-testid="gta6-own-status">{ownStatus}</div>}
                   </div>
                 ) : !usePage ? null : blocked ? "Paused while a popup is open" : null}</div>
@@ -263,26 +271,39 @@ export default function Gta6Page() {
                   ))}
                 </div>
                 <div className="flex gap-1.5">
-                  {[{ v: 0, l: "Blend" }, { v: 1, l: "Motion-aware" }].map(o => (
+                  {[{ v: 2, l: "Motion tracking" }, { v: 1, l: "Motion-aware" }, { v: 0, l: "Blend" }].map(o => (
                     <button key={o.v} data-testid={`button-gta6-method-${o.v}`} onClick={guard(`method ${o.l}`, () => set({ method: o.v }))}
                       className={cn("px-3 py-1 text-xs font-bold rounded-full border text-white", s.method === o.v ? "border-transparent" : "border-white/20 hover:bg-white/10")}
                       style={s.method === o.v ? { backgroundImage: GRAD } : undefined}>{o.l}</button>
                   ))}
                 </div>
-                <p className="text-[11px] text-white/50">Above your monitor's refresh rate the stream view warns you and Auto-limit lowers it. Blending adds about one stream frame of delay. NVIDIA and AMD frame generation are not part of this version.</p>
+                <p className="text-[11px] text-white/50">Motion tracking (Opti Gods player) finds where each part of the picture moves between the Xbox's real frames and draws it at the in-between spot; where it can't tell, it shows the real frame instead of ghosting. Works on any graphics card{gpu && !gpu.motionOk ? " (not on this card: it uses Motion-aware instead)" : ""}. Motion-aware and Blend only crossfade. All three add about one stream frame of delay, and Auto-limit keeps it at your monitor's refresh rate.</p>
               </div>
               <div className="space-y-3">
                 <label className="block text-xs text-white/80">Sharpness {Math.round(s.sharpen * 100)}%
                   <input type="range" min={0} max={1} step={0.05} value={s.sharpen} onChange={e => set({ sharpen: Number(e.target.value) })} className="w-full accent-pink-500" />
                 </label>
-                <label className="block text-xs text-white/80">Render scale {s.scale.toFixed(2)}x
+                <div className="space-y-1">
+                  <div className="text-xs text-white/80">Output resolution</div>
+                  <div className="flex gap-1.5 flex-wrap">
+                    {[{ v: 0, l: "Fit screen" }, { v: 1080, l: "1080p" }, { v: 1440, l: "1440p" }, { v: 2160, l: "4K" }].filter(o => o.v === 0 || o.v <= nativeH + 8).map(o => (
+                      <button key={o.v} type="button" data-testid={`button-gta6-out-${o.v}`} onClick={guard(`output ${o.l}`, () => set({ out: o.v }))}
+                        className={cn("px-3 py-1 text-xs font-bold rounded-full border text-white", (s.out ?? 0) === o.v ? "border-transparent" : "border-white/20 hover:bg-white/10")}
+                        style={(s.out ?? 0) === o.v ? { backgroundImage: GRAD } : undefined}>{o.l}</button>
+                    ))}
+                  </div>
+                  <p className="text-[11px] text-white/50">The Xbox sends up to 1080p; Opti Gods upscales and sharpens it to this size. 4K shows when your monitor is 4K.</p>
+                </div>
+                {!s.out && <label className="block text-xs text-white/80">Render scale {s.scale.toFixed(2)}x
                   <input type="range" min={0.5} max={2} step={0.25} value={s.scale} onChange={e => set({ scale: Number(e.target.value) })} className="w-full accent-pink-500" />
-                </label>
+                </label>}
                 <div className="flex flex-wrap gap-x-5 gap-y-2">
                   <Toggle id="layer" on={s.enabled} label="Opti Gods layer" onChange={v => guard("toggle layer", () => set({ enabled: v }))()} />
                   <Toggle id="fps" on={s.hud} label="FPS counter" onChange={v => guard("toggle fps", () => set({ hud: v }))()} />
                   <Toggle id="autolimit" on={s.autoLimit} label="Auto-limit to refresh rate" onChange={v => guard("toggle auto-limit", () => set({ autoLimit: v }))()} />
+                  {(!gpu || isNvidiaRtx(gpu.name)) && <Toggle id="vsr" on={!!s.vsr} label="NVIDIA RTX upscaling" onChange={v => guard("toggle NVIDIA RTX upscaling", () => set({ vsr: v }))()} />}
                 </div>
+                {s.vsr && <p className="text-[11px] text-white/50">NVIDIA RTX upscaling (RTX 20 series or newer, Opti Gods player): the stream is shown directly so NVIDIA's RTX Video Super Resolution upscales it to your screen, up to 4K on a 4K monitor in fullscreen. Turn it on in NVIDIA Control Panel, Adjust video image settings, RTX video enhancement, Super resolution (quality 1 to 4); it says Active there while it works. Opti Gods frame generation, sharpening and output resolution are off while this is on.</p>}
               </div>
               <div className="sm:col-span-2 flex items-center justify-between gap-3">
                 <div className="flex gap-2 flex-wrap"><button type="button" data-testid="button-gta6-smooth-motion" onClick={guard("frame generation help", () => setFgOpen(true))} className="shrink-0 flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold text-white" style={{ backgroundImage: GRAD }}><Zap className="w-3.5 h-3.5" />NVIDIA Smooth Motion</button><button type="button" data-testid="button-gta6-fluid-motion" onClick={guard("frame generation help", () => setFgOpen(true))} className="shrink-0 flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold text-white" style={{ backgroundImage: GRAD }}><Zap className="w-3.5 h-3.5" />AMD Fluid Motion Frames</button></div>

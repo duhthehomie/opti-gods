@@ -2,6 +2,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import { Player, ApiClient, Gamepad } from "@/lib/xcloud-player.js";
 import { gta6XhomeLogin, gta6XhomeRequest, gta6XhomeTransferToken, type Gta6LayerSettings } from "@/lib/tauri-bridge";
 import { logGta6Action, reportGta6Error } from "@/lib/gta6-errors";
+import { FrameGen } from "@/lib/gta6-framegen";
 
 /**
  * Opti Gods' own Xbox Remote Play player. Signs in with the saved code sign-in (no Microsoft web
@@ -10,7 +11,7 @@ import { logGta6Action, reportGta6Error } from "@/lib/gta6-errors";
  * the MIT-licensed xbox-xcloud-player; every server call goes through the native app.
  */
 export type XhomePlayerHandle = { start: () => Promise<void>; stop: () => Promise<void>; unfreeze: () => void; fullscreen: (on: boolean) => void; controller: (on: boolean) => void };
-type Props = { settings: Gta6LayerSettings; onPlaying: (on: boolean) => void; onStatus: (text: string) => void; onFullscreen: (on: boolean) => void };
+type Props = { settings: Gta6LayerSettings; onPlaying: (on: boolean) => void; onStatus: (text: string) => void; onFullscreen: (on: boolean) => void; onGpu?: (gpu: string, motionOk: boolean) => void };
 
 type Json = Record<string, any>;
 const HOLDER_ID = "og-xhome-holder";
@@ -29,17 +30,7 @@ class NativeApiClient extends (ApiClient as any) {
   delete(url: string) { return this.call("DELETE", url, null); }
 }
 
-const VS = "attribute vec2 p;varying vec2 uv;void main(){uv=vec2(p.x*.5+.5,.5-p.y*.5);gl_Position=vec4(p,0.,1.);}";
-const FS = `precision highp float;varying vec2 uv;uniform sampler2D a,b;uniform float t,sh;uniform vec2 px;uniform int mo;
-vec3 smp(vec2 o){vec2 c=uv+o*px;vec3 A=texture2D(a,c).rgb,B=texture2D(b,c).rgb;float w=t;
-  if(mo==1){float d=length(A-B);w=mix(t,step(.5,t),smoothstep(.06,.28,d));}
-  return mix(A,B,w);}
-void main(){vec3 c=smp(vec2(0.)),n=smp(vec2(0.,-1.)),w=smp(vec2(-1.,0.)),e=smp(vec2(1.,0.)),so=smp(vec2(0.,1.));
-vec3 mn=min(c,min(min(n,w),min(e,so))),mx=max(c,max(max(n,w),max(e,so)));
-vec3 amp=sqrt(clamp(min(mn,1.-mx)/max(mx,vec3(.0001)),0.,1.));
-vec3 k=-amp*mix(.125,.2,sh);gl_FragColor=vec4(clamp((c+(n+w+e+so)*k)/(1.+4.*k),0.,1.),1.);}`;
-
-export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePlayer({ settings, onPlaying, onStatus, onFullscreen }, ref) {
+export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePlayer({ settings, onPlaying, onStatus, onFullscreen, onGpu }, ref) {
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const sRef = useRef(settings); sRef.current = settings;
@@ -137,33 +128,33 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     s.timers.push(poll);
   }, [cleanup, connectPlayer, onStatus]);
 
-  // The Opti Gods layer: draws the console video through the sharpen/interpolation shader.
+  // The Opti Gods layer: frame generation (Motion tracking / Motion-aware / Blend), sharpen and output size.
+  // NVIDIA RTX upscaling or layer off: the console video is shown directly instead.
   useEffect(() => {
     const cv = canvas.current; if (!cv) return;
-    const gl = cv.getContext("webgl", { alpha: false, antialias: false, powerPreference: "high-performance" });
-    if (!gl) { reportGta6Error("own player layer", "WebGL is not available"); return; }
-    const sh = (t: number, src: string) => { const o = gl.createShader(t)!; gl.shaderSource(o, src); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o) ?? "shader"); return o; };
-    const prog = gl.createProgram()!;
-    gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(prog); gl.useProgram(prog);
-    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-    const loc = gl.getAttribLocation(prog, "p"); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-    const tex = [0, 1].map(() => { const t = gl.createTexture()!; gl.bindTexture(gl.TEXTURE_2D, t); for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v); return t; });
-    gl.uniform1i(gl.getUniformLocation(prog, "a"), 0); gl.uniform1i(gl.getUniformLocation(prog, "b"), 1);
-    const U = { t: gl.getUniformLocation(prog, "t"), sh: gl.getUniformLocation(prog, "sh"), px: gl.getUniformLocation(prog, "px"), mo: gl.getUniformLocation(prog, "mo") };
+    let fg: FrameGen;
+    try { fg = new FrameGen(cv); } catch (e) { reportGta6Error("own player layer", e); return; }
+    log(`layer on ${fg.gpu}; motion tracking ${fg.motionOk ? "available" : "not available on this card"}`);
+    onGpu?.(fg.gpu, fg.motionOk);
     const sample = document.createElement("canvas"); sample.width = 32; sample.height = 18; const sctx = sample.getContext("2d", { willReadFrequently: true })!;
-    let video: HTMLVideoElement | null = null, cur = 0, frames = 0, lastU = 0, uMs = 33.3, uCount = 0, prev: Uint8ClampedArray | null = null, raf = 0, lastKey = "", rafLast = 0, hz = 60, tick = 0;
+    let video: HTMLVideoElement | null = null, lastU = 0, uMs = 33.3, uCount = 0, prev: Uint8ClampedArray | null = null, raf = 0, lastKey = "", rafLast = 0, hz = 60, tick = 0;
     const sent: number[] = [], uniq: number[] = [], out: number[] = [], dts: number[] = [];
     const recent = (a: number[], now: number) => { while (a.length && now - a[0] > 1000) a.shift(); return a.length; };
+    const direct = () => { const S = sRef.current; return !!S.vsr || !S.enabled; };
     const onFrame = () => {
       if (!video) return;
       const now = performance.now(); sent.push(now);
-      let dup = false;
-      try { sctx.drawImage(video, 0, 0, 32, 18); const d = sctx.getImageData(0, 0, 32, 18).data; if (prev) { let s = 0; for (let i = 0; i < d.length; i += 4) s += Math.abs(d[i] - prev[i]) + Math.abs(d[i + 1] - prev[i + 1]) + Math.abs(d[i + 2] - prev[i + 2]); dup = s / ((d.length / 4) * 3) < 0.35; } prev = d; } catch { /* first frames */ }
+      let dup = false, cut = false;
+      try {
+        sctx.drawImage(video, 0, 0, 32, 18); const d = sctx.getImageData(0, 0, 32, 18).data;
+        if (prev) { let s = 0; for (let i = 0; i < d.length; i += 4) s += Math.abs(d[i] - prev[i]) + Math.abs(d[i + 1] - prev[i + 1]) + Math.abs(d[i + 2] - prev[i + 2]); const m = s / ((d.length / 4) * 3); dup = m < 0.35; cut = m > 40; }
+        prev = d;
+      } catch { /* first frames */ }
       if (!dup) {
         if (lastU) { const du = now - lastU; if (du < 250) uMs = uMs * 0.85 + du * 0.15; }
         lastU = now; uCount++; uniq.push(now);
-        cur ^= 1; gl.activeTexture(gl.TEXTURE0 + cur); gl.bindTexture(gl.TEXTURE_2D, tex[cur]);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, video); frames = Math.min(2, frames + 1);
+        if (!direct()) { try { fg.push(video, cut, sRef.current.method === 2); } catch (e) { reportGta6Error("own player layer", e); } }
+        else fg.reset();
       }
       video.requestVideoFrameCallback(onFrame);
     };
@@ -171,30 +162,35 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       raf = requestAnimationFrame(draw);
       if (rafLast) { dts.push(now - rafLast); if (dts.length > 120) dts.shift(); if (dts.length >= 60) { const s = dts.slice().sort((x, y) => x - y); hz = Math.round(1000 / s[Math.floor(s.length / 2)]); } }
       rafLast = now;
+      if (now - tick > 300) { tick = now; setHud({ fps: recent(uniq, now), sent: recent(sent, now), out: direct() ? recent(uniq, now) : recent(out, now), hz }); }
       const v = sess.current.player?.getVideoElement?.() as HTMLVideoElement | undefined;
-      if (v && v !== video) { video = v; frames = 0; prev = null; v.style.opacity = "0.001"; v.requestVideoFrameCallback(onFrame); }
+      if (v && v !== video) { video = v; fg.reset(); prev = null; v.style.opacity = "0.001"; v.requestVideoFrameCallback(onFrame); }
       if (!v) video = null;
       const S = sRef.current;
-      if (!video || !S.enabled || frames < 2) { cv.style.display = "none"; if (video) video.style.opacity = S.enabled ? "0.001" : "1"; return; }
+      if (!video || direct() || fg.frames < 2) { cv.style.display = "none"; if (video) video.style.opacity = direct() ? "1" : "0.001"; return; }
       cv.style.display = "block"; video.style.opacity = "0.001";
-      const dpr = (window.devicePixelRatio || 1) * S.scale, r = cv.getBoundingClientRect();
-      const w = Math.round(r.width * dpr), h = Math.round(r.height * dpr);
-      if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; gl.viewport(0, 0, w, h); }
+      // Keep the console's picture shape (no stretching in fullscreen on 16:10 or ultrawide screens).
+      const bx = box.current?.getBoundingClientRect();
+      if (!bx || bx.width < 2 || bx.height < 2) return;
+      const va = (video.videoWidth || 16) / (video.videoHeight || 9);
+      const dw = Math.min(bx.width, bx.height * va), dh = dw / va;
+      const css = `${Math.round(dw)}px`;
+      if (cv.style.width !== css) { cv.style.width = css; cv.style.height = `${Math.round(dh)}px`; cv.style.left = `${Math.round((bx.width - dw) / 2)}px`; cv.style.top = `${Math.round((bx.height - dh) / 2)}px`; }
+      const r = { width: dw, height: dh };
+      let w: number, h: number;
+      if (S.out) { h = S.out; w = Math.round((h * r.width) / r.height); }
+      else { const dpr = (window.devicePixelRatio || 1) * S.scale; w = Math.round(r.width * dpr); h = Math.round(r.height * dpr); }
       let m = Math.max(1, S.mult | 0);
       const src = recent(uniq, now) || 30;
       if (S.autoLimit && m > 1 && src * m > hz * 1.02) m = Math.max(1, Math.floor(hz / src));
       let t = 1;
       if (m > 1) { t = Math.min(1, (now - lastU) / uMs); t = Math.min(1, Math.ceil(t * m - 1e-4) / m); }
-      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex[cur ^ 1]);
-      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tex[cur]);
-      gl.uniform1f(U.t, t); gl.uniform1f(U.sh, S.sharpen); gl.uniform1i(U.mo, S.method === 1 ? 1 : 0);
-      gl.uniform2f(U.px, 1 / (video.videoWidth || 1920), 1 / (video.videoHeight || 1080));
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      try { fg.render({ t, method: S.method, sharpen: S.sharpen, w, h, videoW: video.videoWidth, videoH: video.videoHeight }); }
+      catch (e) { reportGta6Error("own player layer", e); }
       const key = uCount + ":" + Math.round(t * m); if (key !== lastKey) { lastKey = key; out.push(now); }
-      if (now - tick > 300) { tick = now; setHud({ fps: recent(uniq, now), sent: recent(sent, now), out: recent(out, now), hz }); }
     };
     raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
+    return () => { cancelAnimationFrame(raf); fg.destroy(); };
   }, []);
 
   useEffect(() => {
@@ -215,11 +211,11 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     <div ref={box} tabIndex={-1} data-testid="gta6-own-player" className="relative h-full w-full overflow-hidden rounded-2xl bg-black outline-none"
       onDoubleClick={() => { if (document.fullscreenElement) void document.exitFullscreen(); else void box.current?.requestFullscreen().catch(() => {}); }}>
       <div id={HOLDER_ID} className="absolute inset-0" />
-      <canvas ref={canvas} className="pointer-events-none absolute inset-0 h-full w-full" style={{ display: "none" }} />
+      <canvas ref={canvas} className="pointer-events-none absolute left-0 top-0" style={{ display: "none" }} />
       {settings.hud && sess.current.player && (
         <div className="pointer-events-none absolute right-3 top-2 rounded bg-black/60 px-2 py-1 text-right font-mono text-[11px] text-white" data-testid="gta6-own-fps">
           <div className="text-[18px] text-[#ff9a3d]">FPS {hud.fps}</div>
-          <div className="opacity-80">Stream sends {hud.sent} · screen {hud.out} ({settings.mult}x) · {hud.hz} Hz</div>
+          <div className="opacity-80">Stream sends {hud.sent} · screen {hud.out} · {settings.vsr ? "NVIDIA RTX upscaling" : !settings.enabled ? "layer off" : `${settings.mult}x ${["blend", "motion-aware", "motion tracking"][settings.method] ?? ""}`} · {hud.hz} Hz</div>
         </div>
       )}
     </div>
