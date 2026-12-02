@@ -171,6 +171,17 @@
   window.addEventListener('mousemove', onMove, true); window.addEventListener('pointermove', onMove, true); document.addEventListener('mousemove', onMove, true);
   document.addEventListener('keydown', (ev) => { if (ev.key === 'F10' && isFs()) { ev.preventDefault(); pinned = !pinned; showBar(pinned); } }, true);
   document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && isFs()) send('fs-off'); }, true);
+  // Double-click the picture to enter or leave fullscreen (not on buttons, links or the Opti Gods bar).
+  document.addEventListener('dblclick', (ev) => {
+    try {
+      if (!video || !video.isConnected || video.videoWidth === 0) return;
+      const t = ev.target;
+      if (t && t.closest && (t.closest('button,a,input,select,textarea,[role="button"],[role="slider"]') || (bar && bar.contains(t)))) return;
+      const r = video.getBoundingClientRect();
+      if (ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom) return;
+      send(isFs() ? 'fs-off' : 'fs-on');
+    } catch (e) {}
+  }, true);
 
   function padStatus() {
     try {
@@ -299,7 +310,7 @@
         const shown = uniqFps;
         hud.style.cssText = hud.style.cssText.replace(/(top|left|right):[^;]*;/g, '');
         if (S.hudPos) { hud.style.left = S.hudPos.x + 'px'; hud.style.top = S.hudPos.y + 'px'; }
-        else { hud.style.top = '10px'; if (isFs()) hud.style.right = '12px'; else hud.style.left = '10px'; }
+        else { hud.style.top = '10px'; hud.style.right = '12px'; }
         hud.style.pointerEvents = S.hudMove ? 'auto' : 'none'; hud.style.cursor = S.hudMove ? 'move' : 'default';
         hud.style.outline = S.hudMove ? '2px dashed #ffd166' : 'none';
         hud.style.display = S.hud ? 'block' : 'none';
