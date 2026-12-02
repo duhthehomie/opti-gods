@@ -484,6 +484,16 @@ export const gamingModeGrants = pgTable("gaming_mode_grants", {
 });
 export type GamingModeGrant = typeof gamingModeGrants.$inferSelect;
 
+// GTA 6 tab early-access grants — Discord-ID-locked, granted manually by admin
+// until the tab is released to every Pro account.
+export const gta6Grants = pgTable("gta6_grants", {
+  discordUserId: text("discord_user_id").primaryKey(),
+  grantedAt: timestamp("granted_at").defaultNow(),
+  grantedBy: text("granted_by"),
+  notes: text("notes"),
+});
+export type Gta6Grant = typeof gta6Grants.$inferSelect;
+
 // FiveM community servers — every user's Tauri app upserts servers they connect to;
 // leaq assigns logos via the admin "FiveM Servers" tab.
 export const fivemServers = pgTable("fivem_servers", {

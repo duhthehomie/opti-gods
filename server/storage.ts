@@ -1,5 +1,5 @@
 import { db } from "./db";
-import { presets, startupApps, optimizations, proAccessCodes, proFriendTokens, siteVisits, marketingEvents, emailRequests, announcements, scriptDownloads, proSessions, manualPayments, proIpLogs, aiChatSessions, securityEvents, ipBans, customerHardware, userReports, adminSettings, discountCodes, autoResolveRuns, users, hardwareRigs, tweakSuggestions, nvidiaDrivers, proEntitlements, nativeTokensTable, graphicsStudioGrants, gamingModeGrants, fivemServers, performanceTweakAllowance, nativeTweakTickets, type InsertPreset, type Preset, type InsertStartupApp, type StartupApp, type InsertOptimization, type Optimization, type ProAccessCode, type ProFriendToken, type EmailRequest, type Announcement, type InsertAnnouncement, type ProSession, type ManualPayment, type ProIpLog, type AiChatSession, type AiChatMessage, type SecurityEvent, type SecurityEventType, type SecuritySeverity, type IpBan, type CustomerHardware, type UserReport, type ReportCategory, type ReportStatus, type AdminSettings, type DiscountCode, type AutoResolveRun, type User, type InsertUser, type HardwareRig, type HardwareScanPayload, type TweakSuggestion, type InsertTweakSuggestion, type NvidiaDriver, type InsertNvidiaDriver, type SuggestionStatus, type ProEntitlement, type GraphicsStudioGrant, type GamingModeGrant, type FivemServer } from "@shared/schema";
+import { presets, startupApps, optimizations, proAccessCodes, proFriendTokens, siteVisits, marketingEvents, emailRequests, announcements, scriptDownloads, proSessions, manualPayments, proIpLogs, aiChatSessions, securityEvents, ipBans, customerHardware, userReports, adminSettings, discountCodes, autoResolveRuns, users, hardwareRigs, tweakSuggestions, nvidiaDrivers, proEntitlements, nativeTokensTable, graphicsStudioGrants, gamingModeGrants, gta6Grants, fivemServers, performanceTweakAllowance, nativeTweakTickets, type InsertPreset, type Preset, type InsertStartupApp, type StartupApp, type InsertOptimization, type Optimization, type ProAccessCode, type ProFriendToken, type EmailRequest, type Announcement, type InsertAnnouncement, type ProSession, type ManualPayment, type ProIpLog, type AiChatSession, type AiChatMessage, type SecurityEvent, type SecurityEventType, type SecuritySeverity, type IpBan, type CustomerHardware, type UserReport, type ReportCategory, type ReportStatus, type AdminSettings, type DiscountCode, type AutoResolveRun, type User, type InsertUser, type HardwareRig, type HardwareScanPayload, type TweakSuggestion, type InsertTweakSuggestion, type NvidiaDriver, type InsertNvidiaDriver, type SuggestionStatus, type ProEntitlement, type GraphicsStudioGrant, type GamingModeGrant, type Gta6Grant, type FivemServer } from "@shared/schema";
 import { eq, and, isNotNull, isNull, gte, lt, inArray, sql, desc } from "drizzle-orm";
 import { randomBytes, createHash } from "crypto";
 import { FREE_NATIVE_TWEAK_LIMIT } from "@shared/native-tweak-ids";
@@ -160,6 +160,11 @@ export interface IStorage {
   revokeGamingMode(discordUserId: string): Promise<void>;
   hasGamingMode(discordUserId: string): Promise<boolean>;
   listGamingModeGrants(): Promise<GamingModeGrant[]>;
+  // GTA 6 tab early-access grants (Discord-ID-locked, admin-granted)
+  grantGta6(discordUserId: string, grantedBy?: string | null, notes?: string | null): Promise<void>;
+  revokeGta6(discordUserId: string): Promise<void>;
+  hasGta6(discordUserId: string): Promise<boolean>;
+  listGta6Grants(): Promise<Gta6Grant[]>;
   // FiveM community servers
   getAllFivemServers(): Promise<FivemServer[]>;
   upsertFivemServer(connectCode: string, name: string, logoUrl?: string | null): Promise<FivemServer>;
@@ -1336,6 +1341,26 @@ export class DatabaseStorage implements IStorage {
 
   async listGamingModeGrants(): Promise<GamingModeGrant[]> {
     return db.select().from(gamingModeGrants).orderBy(desc(gamingModeGrants.grantedAt));
+  }
+
+  async grantGta6(discordUserId: string, grantedBy?: string | null, notes?: string | null): Promise<void> {
+    await db.insert(gta6Grants)
+      .values({ discordUserId, grantedBy: grantedBy ?? null, notes: notes ?? null })
+      .onConflictDoNothing();
+  }
+
+  async revokeGta6(discordUserId: string): Promise<void> {
+    await db.delete(gta6Grants).where(eq(gta6Grants.discordUserId, discordUserId));
+  }
+
+  async hasGta6(discordUserId: string): Promise<boolean> {
+    const rows = await db.select({ d: gta6Grants.discordUserId })
+      .from(gta6Grants).where(eq(gta6Grants.discordUserId, discordUserId));
+    return rows.length > 0;
+  }
+
+  async listGta6Grants(): Promise<Gta6Grant[]> {
+    return db.select().from(gta6Grants).orderBy(desc(gta6Grants.grantedAt));
   }
 
   async getAllFivemServers(): Promise<FivemServer[]> {

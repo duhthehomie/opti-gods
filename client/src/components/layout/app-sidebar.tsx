@@ -17,6 +17,7 @@ import { useOptimizationStore } from "@/store/use-optimization-store";
 import { useOsDetection } from "@/hooks/use-os-detection";
 import { useProStatus } from "@/lib/pro-status";
 import { useAuth, useLogout, loginWithDiscord } from "@/hooks/use-auth";
+import { useGta6Access } from "@/hooks/use-gta6-access";
 import { useIsOwner } from "@/lib/owner";
 import { isNative, discordLogin } from "@/lib/tauri-bridge";
 import { apiUrl } from "@/lib/api-base";
@@ -50,7 +51,9 @@ type NavItem = {
 
 const ADMIN_NAV: NavItem = { title: "Admin", url: "/admin", icon: ShieldCheck, accent: "admin" };
 // Owner-only BIOS guide (my1ik or an unlocked admin session).
+const GTA6_NAV: NavItem = { title: "GTA 6", url: "/gta6", icon: Gamepad2, accent: "admin" };
 const BIOS_NAV: NavItem = { title: "BIOS Setup", url: "/bios", icon: Cpu, accent: "admin" };
+// Early-access GTA 6 tab (owner, or accounts unlocked in the admin panel).
 
 function isGuestMode(): boolean {
   try { return localStorage.getItem(GUEST_MODE_KEY) === "1"; } catch { return false; }
@@ -281,8 +284,9 @@ export function AppSidebar() {
     );
   };
 
+  const showGta6 = useGta6Access();
   const showBios = isOwner || adminUnlocked;
-  const navItems = [...PRIMARY, ...(showBios ? [BIOS_NAV] : []), ...(adminUnlocked ? [ADMIN_NAV] : [])];
+  const navItems = [...PRIMARY, ...(showGta6 ? [GTA6_NAV] : []), ...(showBios ? [BIOS_NAV] : []), ...(adminUnlocked ? [ADMIN_NAV] : [])];
 
   return (
     <>

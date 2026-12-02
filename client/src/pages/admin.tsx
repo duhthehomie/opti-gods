@@ -3935,6 +3935,33 @@ export default function Admin() {
     onError: (error) => toast({ title: "Gaming Mode access not changed", description: String(error instanceof Error ? error.message : error), variant: "destructive" }),
   });
 
+  // GTA 6 tab early-access grants (shows the owner-only GTA 6 tab for that Discord account)
+  const gta6GrantsQuery = useQuery<GraphicsGrant[]>({
+    queryKey: ["/api/admin/gta6/grants", key],
+    queryFn: async () => {
+      const r = await fetch(apiUrl("/api/admin/gta6/grants"), { headers });
+      if (!r.ok) throw new Error(`Could not load GTA 6 grants (HTTP ${r.status})`);
+      return r.json();
+    },
+    enabled: authed,
+  });
+  const gta6GrantedIds = new Set((gta6GrantsQuery.data ?? []).map(g => g.discordUserId));
+
+  const setGta6Grant = useMutation({
+    mutationFn: async ({ discordId, grant }: { discordId: string; name: string; grant: boolean }) => {
+      const r = await fetch(apiUrl(grant ? "/api/admin/gta6/grant" : `/api/admin/gta6/revoke/${encodeURIComponent(discordId)}`), grant
+        ? { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ discordId }) }
+        : { method: "DELETE", headers });
+      if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? `HTTP ${r.status}`);
+      return r.json();
+    },
+    onSuccess: (_data, { name, grant }) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/gta6/grants", key] });
+      toast({ title: grant ? "GTA 6 tab unlocked" : "GTA 6 tab removed", description: grant ? `${name} now sees the GTA 6 tab.` : `${name} no longer sees the GTA 6 tab.` });
+    },
+    onError: (error) => toast({ title: "GTA 6 tab access not changed", description: String(error instanceof Error ? error.message : error), variant: "destructive" }),
+  });
+
   // System status (auto-send)
   const systemStatusQuery = useQuery<{
     autoSend: {
@@ -5146,6 +5173,29 @@ export default function Admin() {
                           >
                             <Zap className="w-3 h-3" />
                             <span className="hidden sm:inline">{hasGaming ? "Gaming ✓" : "Gaming"}</span>
+                          </button>
+                        );
+                      })()}
+                      {(c as any).discordLinked && (c as any).discordUserId && (() => {
+                        const did: string = (c as any).discordUserId;
+                        const name: string = (c as any).discordUsername || did;
+                        const hasGta6 = gta6GrantedIds.has(did);
+                        return (
+                          <button
+                            data-testid={`button-gta6-code-${c.id}`}
+                            onClick={() => {
+                              if (confirm(hasGta6 ? `Remove the GTA 6 tab from ${name}?` : `Unlock the GTA 6 tab for ${name}?`))
+                                setGta6Grant.mutate({ discordId: did, name, grant: !hasGta6 });
+                            }}
+                            disabled={setGta6Grant.isPending}
+                            className={cn(
+                              "flex items-center gap-1 px-2 py-1 rounded text-xs transition-colors",
+                              hasGta6 ? "text-red-400 hover:bg-red-500/10 hover:text-red-300" : "text-zinc-600 hover:bg-zinc-700/30 hover:text-zinc-400"
+                            )}
+                            title={hasGta6 ? "Remove GTA 6 tab" : "Unlock GTA 6 tab"}
+                          >
+                            <Zap className="w-3 h-3" />
+                            <span className="hidden sm:inline">{hasGta6 ? "GTA 6 ✓" : "GTA 6"}</span>
                           </button>
                         );
                       })()}

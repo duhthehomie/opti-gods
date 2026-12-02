@@ -5,6 +5,7 @@ pub mod discord;
 pub mod env;
 pub mod frame_metrics;
 pub mod game_detection;
+pub mod gta6_stream;
 pub mod gaming_mode;
 pub mod now_playing;
 pub mod stream_watch;

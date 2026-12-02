@@ -1,6 +1,6 @@
 [package]
 name = "opti-gods"
-version = "5.2.125"
+version = "5.2.126"
 description = "Opti Gods — Windows PC optimizer (Tauri shell)"
 authors = ["leaq"]
 license = "Proprietary"
@@ -19,7 +19,7 @@ sha2 = "0.10"
 # Tauri core — all pinned below 2.10 to match the v2.3.1 working build.
 # tauri-runtime-wry v2.9.3 is incompatible with tauri-runtime v2.11.2 (missing
 # eval_script_with_callback), so we force the whole stack to stay at 2.9.x / wry 0.53.x.
-tauri = { version = ">=2.0.0, <2.10.0", features = ["protocol-asset"] }
+tauri = { version = ">=2.0.0, <2.10.0", features = ["protocol-asset", "unstable"] }
 tauri-runtime = { version = ">=2.0.0, <2.10.0" }
 tauri-runtime-wry = { version = ">=2.0.0, <2.10.0" }
 wry = { version = ">=0.0.0, <0.55.0" }

@@ -2002,6 +2002,48 @@ export async function registerRoutes(
     return res.json({ ok: true });
   });
 
+  // GTA 6 tab access (early access): the admin key or a Discord account the admin unlocked.
+  // Fails closed. Opening it to every Pro account later is a one-line change here.
+  app.get("/api/gta6/access", async (req, res) => {
+    const adminKey = process.env.ADMIN_KEY;
+    const providedAdminKey = req.headers["x-admin-key"];
+    if (adminKey && typeof providedAdminKey === "string" && providedAdminKey === adminKey) {
+      return res.json({ allowed: true, reason: "admin" });
+    }
+    let userId: string | null = null;
+    const nativeToken = req.headers["x-native-auth"];
+    if (typeof nativeToken === "string") userId = await validateNativeToken(nativeToken);
+    if (!userId && typeof req.session?.userId === "string") userId = req.session.userId;
+    if (!userId) return res.status(401).json({ allowed: false, reason: "signed_out" });
+    const allowed = await storage.hasGta6(userId);
+    return res.json({ allowed, reason: allowed ? "invited" : "not_released" });
+  });
+
+  app.get("/api/admin/gta6/grants", async (req, res) => {
+    if (!checkAdminKey(req, res)) return;
+    return res.json(await storage.listGta6Grants());
+  });
+
+  app.post("/api/admin/gta6/grant", async (req, res) => {
+    if (!checkAdminKey(req, res)) return;
+    const { discordId, notes } = req.body ?? {};
+    if (!discordId || typeof discordId !== "string" || discordId.length < 4) {
+      return res.status(400).json({ error: "discordId required" });
+    }
+    await storage.grantGta6(discordId, "admin", typeof notes === "string" ? notes : null);
+    log(`[admin] Granted GTA 6 tab to Discord user ${discordId}`, "admin");
+    return res.json({ ok: true });
+  });
+
+  app.delete("/api/admin/gta6/revoke/:discordId", async (req, res) => {
+    if (!checkAdminKey(req, res)) return;
+    const { discordId } = req.params;
+    if (!discordId || discordId.length < 4) return res.status(400).json({ error: "discordId required" });
+    await storage.revokeGta6(discordId);
+    log(`[admin] Revoked GTA 6 tab from Discord user ${discordId}`, "admin");
+    return res.json({ ok: true });
+  });
+
   app.get("/api/performance-allowance", async (req, res) => {
     const userId = await allowanceAuth(req);
     if (!userId) return res.status(401).json({ error: "Open this page in the Opti Gods Windows app.", code: "OG-AUTH-001" });

@@ -1057,3 +1057,14 @@ export async function disableStartupApp(startupKey: string): Promise<NativeActio
 export async function getStartupValue(startupKey: string): Promise<string | null> {
   return invoke<string | null>("get_startup_value", { args: { startup_key: startupKey } });
 }
+
+// ── GTA 6 stream view (embedded Xbox web player + Opti Gods layer) ──────────
+export interface Gta6Bounds { x: number; y: number; w: number; h: number }
+export const gta6StreamOpen = (b: Gta6Bounds) => invoke<void>("gta6_stream_open", { ...b });
+export const gta6StreamBounds = (b: Gta6Bounds) => invoke<void>("gta6_stream_bounds", { ...b });
+export const gta6StreamClose = () => invoke<void>("gta6_stream_close");
+export interface Gta6LayerSettings { enabled: boolean; mult: number; method: number; sharpen: number; scale: number; hud: boolean; autoLimit: boolean }
+export const gta6StreamSettings = (s: Gta6LayerSettings) => invoke<void>("gta6_stream_settings", { ...s });
+export const gta6StreamFullscreen = (on: boolean) => invoke<void>("gta6_stream_fullscreen", { on });
+export const listenGta6Fullscreen = (h: (on: boolean) => void) => tauriListen<boolean>("optigods:gta6-fullscreen", h);
+export const listenGta6LayerError = (h: (msg: string) => void) => tauriListen<string>("optigods:gta6-layer-error", h);
