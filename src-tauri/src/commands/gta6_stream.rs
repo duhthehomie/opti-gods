@@ -199,3 +199,10 @@ pub async fn gta6_stream_unfreeze(app: AppHandle) -> Result<(), String> {
     v.show().map_err(|e| e.to_string())?;
     v.set_focus().map_err(|e| e.to_string())
 }
+
+/// Lets the FPS counter be dragged (on) or locks it where it is (off).
+#[tauri::command]
+pub async fn gta6_stream_hud_move(app: AppHandle, on: bool) -> Result<(), String> {
+    let v = app.get_webview(LABEL).ok_or("The Xbox view is not open.")?;
+    v.eval(&format!("window.__ogGta6&&(window.__ogGta6.hudMove={on});")).map_err(|e| e.to_string())
+}

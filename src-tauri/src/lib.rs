@@ -116,6 +116,7 @@ pub fn run() {
             commands::gta6_stream::gta6_stream_start,
             commands::gta6_stream::gta6_stream_focus,
             commands::gta6_stream::gta6_stream_unfreeze,
+            commands::gta6_stream::gta6_stream_hud_move,
             commands::gta6_stream::gta6_stream_reload,
             commands::gta6_stream::gta6_stream_signin,
             commands::gta6_stream::gta6_stream_signout,

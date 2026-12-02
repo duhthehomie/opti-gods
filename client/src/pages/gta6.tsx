@@ -3,13 +3,13 @@ import { AppLayout } from "@/components/layout/app-layout";
 import { useAuth } from "@/hooks/use-auth";
 import { useGta6Access } from "@/hooks/use-gta6-access";
 import {
-  isNative, gta6StreamBounds, gta6StreamClose, gta6StreamFullscreen, gta6StreamOpen, gta6StreamSettings, gta6StreamStart, gta6StreamFocus, gta6StreamReload, gta6StreamController, gta6StreamSignIn, gta6StreamSignOut, gta6GamingFocus, gta6StreamUnfreeze, gta6XboxStatus, gta6XboxSignout, type XboxAuthState, gamingModeStatus, enableGamingMode, disableGamingMode,
+  isNative, gta6StreamBounds, gta6StreamClose, gta6StreamFullscreen, gta6StreamOpen, gta6StreamSettings, gta6StreamStart, gta6StreamFocus, gta6StreamReload, gta6StreamController, gta6StreamSignIn, gta6StreamSignOut, gta6GamingFocus, gta6StreamUnfreeze, gta6StreamHudMove, gta6XboxStatus, gta6XboxSignout, type XboxAuthState, gamingModeStatus, enableGamingMode, disableGamingMode,
   listenGta6Fullscreen, listenGta6LayerError, listenGta6LayerLog, listenGta6LayerUser, type Gta6LayerSettings,
 } from "@/lib/tauri-bridge";
 import {
   clearGta6LastError, downloadGta6Log, logGta6Action, getGta6LastError, guard, reportGta6Error, subscribeGta6Errors,
 } from "@/lib/gta6-errors";
-import { Zap, Lock, Maximize2, AlertTriangle, Download, X, Play, ArrowLeft, SlidersHorizontal, RefreshCw, Gamepad2, LogIn, LogOut } from "lucide-react";
+import { Zap, Lock, Maximize2, AlertTriangle, Download, X, Play, ArrowLeft, SlidersHorizontal, RefreshCw, Gamepad2, LogIn, LogOut, Eye, EyeOff } from "lucide-react";
 import { XboxCodePopup } from "@/components/gta6-xbox-code";
 import { PlayStationSetup } from "@/components/gta6-playstation";
 import { playOptimizationActionSound } from "@/lib/action-sound";
@@ -71,6 +71,8 @@ export default function Gta6Page() {
   const { user: account } = useAuth();
   const [xb, setXb] = useState<XboxAuthState | null>(null);
   const [codeOpen, setCodeOpen] = useState(false);
+  const [moveHud, setMoveHud] = useState(false);
+  const [playing, setPlaying] = useState(false);
   useEffect(() => { if (native) void gta6XboxStatus().then(st => setXb(st.signed_in ? st : null)).catch(() => {}); }, [native]);
   const [gm, setGm] = useState(false);
   const [gmBusy, setGmBusy] = useState(false);
@@ -123,7 +125,7 @@ export default function Gta6Page() {
     const timers = [2500, 6000, 12000].map(ms => window.setTimeout(() => { void gta6StreamSettings(sRef.current).catch(() => {}); }, ms));
     let u1: (() => Promise<void>) | null = null, u2: (() => Promise<void>) | null = null, u3: (() => Promise<void>) | null = null, u4: (() => Promise<void>) | null = null;
     void listenGta6LayerUser(j => { try { setUser(j ? JSON.parse(j) : null); } catch { setUser(null); } }).then(u => { u4 = u; });
-    void listenGta6LayerLog(m => { logGta6Action(`stream view: ${m}`); if (m.startsWith("Start streaming: clicked")) playOptimizationActionSound(); }).then(u => { u3 = u; });
+    void listenGta6LayerLog(m => { logGta6Action(`stream view: ${m}`); if (m.startsWith("Start streaming: clicked")) { playOptimizationActionSound(); setPlaying(true); } }).then(u => { u3 = u; });
     void listenGta6Fullscreen(setFs).then(u => { u1 = u; });
     void listenGta6LayerError(m => reportGta6Error("stream layer", m)).then(u => { u2 = u; });
     return () => {
@@ -169,8 +171,8 @@ export default function Gta6Page() {
           </button></div>
         {(user || xb || account) && (
                 <span data-testid="gta6-profile" className="absolute top-2 right-3 z-10 flex items-center gap-2 text-xs font-bold text-white" title={user ? "Xbox profile" : "Opti Gods account (Xbox profile not detected)"}>
-                  <img src={user?.i ?? (xb?.picture || account?.avatarUrl) ?? ""} alt="" className="h-8 w-8 rounded-full border-2 border-white/60 object-cover" referrerPolicy="no-referrer" />
-                  <span className="max-w-[120px] truncate">{user?.n || xb?.gamertag || account?.globalName || account?.username || ""}</span>
+                  <img src={user?.i || xb?.picture || account?.avatarUrl || ""} alt="" className="h-8 w-8 rounded-full border-2 border-white/60 object-cover" referrerPolicy="no-referrer" />
+                  <span className="max-w-[120px] truncate">{xb?.gamertag || user?.n || account?.globalName || account?.username || ""}</span>
                 </span>
               )}
         <div className="flex items-end justify-between shrink-0">
@@ -185,12 +187,20 @@ export default function Gta6Page() {
               {user ? (
                 <button type="button" data-testid="button-gta6-signout" onClick={guard("sign out", async () => { await gta6StreamSignOut(); setUser(null); playOptimizationActionSound(); })} className={pill} style={{ background: "#d4121f" }}><LogOut className="w-4 h-4" />Sign out</button>
               ) : (
-                <button type="button" data-testid="button-gta6-signin" onClick={guard("sign in", () => gta6StreamSignIn())} className={pill} style={{ background: "#d4121f" }}><LogIn className="w-4 h-4" />Sign in</button>
+                <button type="button" data-testid="button-gta6-signin" onClick={guard("sign in", () => gta6StreamSignIn())} className={pill} style={{ background: "#d4121f" }}><LogIn className="w-4 h-4" />Sign in to Microsoft page</button>
               )}
-              <button type="button" data-testid="button-gta6-back" onClick={() => { setShowSettings(false); setPlatform(null); }} className={cn(pill, "border border-white/25 hover:bg-white/10")}><ArrowLeft className="w-4 h-4" />Consoles</button>
-              <button type="button" data-testid="button-gta6-start" onClick={guard("start streaming", () => gta6StreamStart())} className={pill} style={{ backgroundImage: GRAD }}><Play className="w-4 h-4" />Start streaming</button>
+              <button type="button" data-testid="button-gta6-back" onClick={() => { setShowSettings(false); setPlaying(false); setPlatform(null); }} className={cn(pill, "border border-white/25 hover:bg-white/10")}><ArrowLeft className="w-4 h-4" />Consoles</button>
+              {playing ? (
+                <button type="button" data-testid="button-gta6-stop" onClick={guard("stop streaming", async () => { await gta6StreamReload(); setPlaying(false); })} className={pill} style={{ background: "#d4121f" }}><X className="w-4 h-4" />Stop streaming</button>
+              ) : (
+                <button type="button" data-testid="button-gta6-start" onClick={guard("start streaming", () => gta6StreamStart())} className={pill} style={{ backgroundImage: GRAD }}><Play className="w-4 h-4" />Start streaming</button>
+              )}
+              <span className={cn(pill, "gap-1.5 !pr-2", s.hud ? "" : "border border-white/25")} style={s.hud ? { backgroundImage: GRAD } : undefined}>
+                <button type="button" data-testid="button-gta6-fps" aria-pressed={s.hud} onClick={guard("toggle fps counter", () => { if (s.hud && moveHud) { setMoveHud(false); void gta6StreamHudMove(false); } set({ hud: !s.hud }); })} className="flex items-center gap-2">FPS {s.hud ? "ON" : "OFF"}</button>
+                <button type="button" data-testid="button-gta6-fps-move" title={moveHud ? "Locked in place when you click again" : "Click to move the FPS counter, click again to lock it"} disabled={!s.hud} aria-pressed={moveHud} onClick={guard("move fps counter", async () => { const n = !moveHud; await gta6StreamHudMove(n); setMoveHud(n); })} className={cn("rounded-full p-1 disabled:opacity-40", moveHud ? "bg-white text-black" : "bg-black/30 hover:bg-black/50")}>{moveHud ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}</button>
+              </span>
               <button type="button" data-testid="button-gta6-unfreeze" onClick={guard("unfreeze", () => gta6StreamUnfreeze())} className={pill} style={{ background: "#0e7a3a" }}><Zap className="w-4 h-4" />Unfreeze</button>
-              <button type="button" data-testid="button-gta6-refresh" onClick={guard("refresh stream page", () => gta6StreamReload())} className={cn(pill, "border border-white/25 hover:bg-white/10")}><RefreshCw className="w-4 h-4" />Refresh</button>
+              <button type="button" data-testid="button-gta6-refresh" onClick={guard("refresh stream page", async () => { setPlaying(false); await gta6StreamReload(); })} className={cn(pill, "border border-white/25 hover:bg-white/10")}><RefreshCw className="w-4 h-4" />Refresh</button>
               <button type="button" data-testid="button-gta6-controller" aria-pressed={pad} onClick={guard("controller switch", async () => { const next = !pad; await gta6StreamController(next); setPad(next); })} className={cn(pill, pad ? "" : "border border-white/25 hover:bg-white/10")} style={pad ? { backgroundImage: GRAD } : undefined}><Gamepad2 className="w-4 h-4" />Controller {pad ? "ON" : "OFF"}</button>
               <button type="button" data-testid="button-gta6-fullscreen" onClick={guard("fullscreen", () => gta6StreamFullscreen(true))} className={cn(pill, "border border-white/25 hover:bg-white/10")}><Maximize2 className="w-4 h-4" />Fullscreen</button>
               <button type="button" data-testid="button-gta6-settings" onClick={() => setShowSettings(v => !v)} className={cn(pill, "border border-white/25 hover:bg-white/10")}><SlidersHorizontal className="w-4 h-4" />Settings</button>

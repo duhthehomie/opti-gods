@@ -81,6 +81,11 @@
     hud = el('div', 'position:fixed;z-index:2147483645;font:700 13px Consolas,monospace;color:#fff;background:rgba(29,0,46,.75);padding:5px 10px;border-radius:8px;display:none;pointer-events:none;text-align:right;line-height:1.35;border:1px solid rgba(255,80,160,.5)');
     toast = el('div', 'position:fixed;left:50%;top:14px;transform:translateX(-50%);z-index:2147483647;background:#b00020;color:#fff;font:700 13px Segoe UI,sans-serif;padding:10px 16px;border-radius:10px;border:2px solid #ff4d6d;display:none;max-width:80vw');
     document.documentElement.append(hud, toast);
+    try { const hp = JSON.parse(localStorage.getItem('ogHudPos') || 'null'); if (hp && isFinite(hp.x) && isFinite(hp.y)) S.hudPos = hp; } catch (e) {}
+    let drag = null;
+    hud.addEventListener('mousedown', (ev) => { if (!S.hudMove) return; const r = hud.getBoundingClientRect(); drag = { dx: ev.clientX - r.left, dy: ev.clientY - r.top }; ev.preventDefault(); ev.stopPropagation(); }, true);
+    window.addEventListener('mousemove', (ev) => { if (!drag) return; S.hudPos = { x: Math.max(0, Math.min(innerWidth - 60, ev.clientX - drag.dx)), y: Math.max(0, Math.min(innerHeight - 30, ev.clientY - drag.dy)) }; hud.style.right = ''; hud.style.left = S.hudPos.x + 'px'; hud.style.top = S.hudPos.y + 'px'; }, true);
+    window.addEventListener('mouseup', () => { if (drag) { drag = null; try { localStorage.setItem('ogHudPos', JSON.stringify(S.hudPos)); } catch (e) {} } }, true);
     buildBar();
     return true;
   }
@@ -107,27 +112,40 @@
     bar.append(btn(S.hud ? 'FPS ON' : 'FPS OFF', S.hud, () => { S.hud = !S.hud; }));
     bar.append(btn(S.pad ? 'Controller ON' : 'Controller OFF', S.pad, () => { S.setPad && S.setPad(!S.pad); }));
     bar.append(btn('Refresh', false, () => { send('reload'); }));
+    if (isFs()) bar.append(btn('Hide bar', false, () => { pinned = false; barHover = false; showBar(false); }));
     bar.append(btn(isFs() ? 'Exit fullscreen' : 'Fullscreen', false, () => { send(isFs() ? 'fs-off' : 'fs-on'); }));
     if (warn) bar.append(el('div', 'flex-basis:100%;text-align:center;color:#ffd166;font-weight:600', warn));
   }
 
   // Clicks Microsoft's own Remote play button for the selected console.
-  S.startStream = (tries) => {
+  S.startStream = (tries, tileClicked) => {
     tries = tries || 0;
     try {
-      const cands = Array.from(document.querySelectorAll('button,a,[role="button"]')).filter(b => b.offsetParent !== null);
+      const vis = e => e.offsetParent !== null || e.getClientRects().length > 0;
+      const cands = Array.from(document.querySelectorAll('button,a,[role="button"],[tabindex]')).filter(vis);
       const txt = b => ((b.textContent || '') + ' ' + (b.getAttribute('aria-label') || '')).replace(/\s+/g, ' ').trim();
-      const pick = cands.find(b => /remote play on this device/i.test(txt(b))) || cands.find(b => /remote play/i.test(txt(b)) && !/learn|about|help/i.test(txt(b)));
-      if (!pick && tries < 8) { setTimeout(() => S.startStream(tries + 1), 700); return; }
-      if (!pick) { send('log', 'Start streaming: page ' + location.pathname + ' buttons: ' + cands.map(txt).filter(Boolean).slice(0, 25).join(' | ').slice(0, 600)); fail('start streaming', 'Log in first: sign in to Microsoft in the box, pick your Xbox in the list, then press Start streaming.'); return; }
-      send('log', 'Start streaming: clicked "' + txt(pick).slice(0, 40) + '"'); pick.click();
+      const pick = cands.find(b => /remote play on this device/i.test(txt(b))) || cands.find(b => /remote play/i.test(txt(b)) && !/learn|about|help|play your console|connect a console/i.test(txt(b)) && txt(b).length < 60);
+      if (pick) { send('log', 'Start streaming: clicked "' + txt(pick).slice(0, 40) + '"'); pick.click(); return; }
+      // The console list: click the first console that says Available (Microsoft's own tile), then wait for Remote play.
+      if (!tileClicked) {
+        const leaf = Array.from(document.querySelectorAll('*')).filter(vis).find(e => e.children.length === 0 && /^available\b/i.test((e.textContent || '').trim()));
+        if (leaf) {
+          const tile = leaf.closest('a,button,[role="button"],[tabindex]') || leaf.parentElement;
+          send('log', 'Start streaming: opening console tile "' + txt(tile).slice(0, 50) + '"');
+          tile.click(); setTimeout(() => S.startStream(tries + 1, true), 1200); return;
+        }
+      }
+      if (tries < 20) { setTimeout(() => S.startStream(tries + 1, tileClicked), 800); return; }
+      send('log', 'Start streaming: page ' + location.pathname + ' buttons: ' + cands.map(txt).filter(Boolean).slice(0, 25).join(' | ').slice(0, 600));
+      fail('start streaming', tileClicked ? 'Opened your console, but Remote play did not appear. Press Start streaming again, or press Remote play on the page.' : 'Log in first: sign in to Microsoft in the box, make sure your Xbox shows Available, then press Start streaming.');
     } catch (e) { fail('start streaming', e); }
   };
 
   // Fullscreen overlay: a small always-visible handle at the top centre, and the full bar on hover, click or F10.
   let barHover = false, pinned = false, handle;
   const isFs = () => S.fs || (innerWidth >= screen.width - 2 && innerHeight >= screen.height - 2);
-  function showBar(on) { if (!bar) return; bar.style.transform = on ? 'translate(-50%,0)' : 'translate(-50%,-110%)'; if (handle) handle.style.opacity = on ? '0' : '0.55'; }
+  let hideTimer = 0;
+  function showBar(on) { if (!bar) return; clearTimeout(hideTimer); if (on) hideTimer = setTimeout(function again() { if (bar.matches(':hover')) { hideTimer = setTimeout(again, 3000); return; } pinned = false; barHover = false; showBar(false); }, 10000); bar.style.transform = on ? 'translate(-50%,0)' : 'translate(-50%,-110%)'; if (handle) handle.style.opacity = on ? '0' : '0.55'; }
   function buildHandle() {
     handle = el('div', 'position:fixed;left:50%;top:0;transform:translateX(-50%);z-index:2147483646;padding:3px 16px 5px;border-radius:0 0 12px 12px;background:rgba(29,0,46,.85);border:1px solid rgba(255,90,170,.5);border-top:0;color:#fff;font:700 11px Segoe UI,sans-serif;letter-spacing:.12em;cursor:pointer;opacity:0;transition:opacity .2s;display:none', 'OPTI GODS  ▾');
     handle.onclick = (ev) => { ev.stopPropagation(); pinned = !pinned; showBar(pinned); };
@@ -165,7 +183,11 @@
     try {
       const imgs = Array.from(document.querySelectorAll('header img, nav img, [role="banner"] img, button img, a img'));
       const img = imgs.find(i => i.src && /gamerpic|xboxlive|images-eds|profile|avatar|account/i.test(i.src + ' ' + (i.alt || '') + ' ' + (i.closest('[aria-label]') ? i.closest('[aria-label]').getAttribute('aria-label') : '')) && i.naturalWidth > 0 && !/logo|xbox-logo/i.test(i.src));
-      if (!img) return null;
+      if (!img) {
+        const signedOut = Array.from(document.querySelectorAll('button,a,[role="button"]')).some(b => b.offsetParent !== null && /^sign in$/i.test((b.textContent || '').trim()));
+        const inApp = document.querySelector('video') || /Play your console remotely|Search for games/i.test((document.body && document.body.innerText) || '');
+        return (!signedOut && inApp) ? { n: '', i: '' } : null;
+      }
       const lab = img.closest('[aria-label]');
       return { n: String((lab && lab.getAttribute('aria-label')) || img.alt || '').slice(0, 40), i: img.src };
     } catch (e) { return null; }
@@ -182,11 +204,11 @@
       if (Date.now() - (S._deniedAt || 0) < 4000) return;
       S._deniedAt = Date.now();
       sessionStorage.setItem('ogDenied', String(n + 1));
-      if (n < 1) {
+      if (n < 3) {
         const b = Array.from(document.querySelectorAll('button,a,[role="button"]')).find(x => /^(try again|reload)$/i.test((x.textContent || '').trim()));
         send('log', 'Access Denied page: pressing ' + (b ? '"' + b.textContent.trim() + '"' : 'reload') + ' (try ' + (n + 1) + ')');
         if (b) b.click(); else send('reload');
-      } else if (n < 3) {
+      } else if (n < 5) {
         send('log', 'Access Denied page again: clearing this view\'s saved cookies and reloading');
         send('denied');
       }
@@ -258,7 +280,10 @@
         const low1 = worst.length ? 1000 / (worst.reduce((a, b) => a + b, 0) / worst.length) : 0;
         const shown = outFps;
         hud.style.cssText = hud.style.cssText.replace(/(top|left|right):[^;]*;/g, '');
-        hud.style.top = '10px'; if (isFs()) hud.style.right = '12px'; else hud.style.left = '10px';
+        if (S.hudPos) { hud.style.left = S.hudPos.x + 'px'; hud.style.top = S.hudPos.y + 'px'; }
+        else { hud.style.top = '10px'; if (isFs()) hud.style.right = '12px'; else hud.style.left = '10px'; }
+        hud.style.pointerEvents = S.hudMove ? 'auto' : 'none'; hud.style.cursor = S.hudMove ? 'move' : 'default';
+        hud.style.outline = S.hudMove ? '2px dashed #ffd166' : 'none';
         hud.style.display = S.hud ? 'block' : 'none';
         hud.innerHTML = '';
         hud.append(el('div', 'font-size:18px;color:#ff9a3d', 'FPS ' + shown.toFixed(1)), el('div', '', '1% LOW ' + (low1 * m).toFixed(1) + ' · REAL ' + srcFps.toFixed(0)),

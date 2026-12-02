@@ -9,7 +9,7 @@ const DISMISS_KEY = "optigods_scangates_dismissed";
 
 const SKIP_ROUTES = new Set([
   "/", "/admin", "/ai", "/get-code", "/pro", "/welcome",
-  "/account", "/payment-success", "/payment-cancel", "/scan",
+  "/account", "/payment-success", "/payment-cancel", "/scan", "/gta6",
 ]);
 
 function isDismissed(): boolean {
