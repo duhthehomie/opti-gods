@@ -136,7 +136,12 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     try { fg = new FrameGen(cv); } catch (e) { reportGta6Error("own player layer", e); return; }
     log(`layer on ${fg.gpu}; motion tracking ${fg.motionOk ? "available" : "not available on this card"}`);
     onGpu?.(fg.gpu, fg.motionOk);
-    const sample = document.createElement("canvas"); sample.width = 32; sample.height = 18; const sctx = sample.getContext("2d", { willReadFrequently: true })!;
+    // 96x54 sample split into 12x6 areas: a frame counts as new when any one area changed, so small
+    // movement (a walking character far away) is not mistaken for a repeated frame.
+    const SW = 96, SH = 54, GX = 12, GY = 6;
+    const sample = document.createElement("canvas"); sample.width = SW; sample.height = SH; const sctx = sample.getContext("2d", { willReadFrequently: true })!;
+    const cell = new Float32Array(GX * GY);
+    let diagAt = 0, diagMax = 0, diagDup = 0, diagNew = 0;
     let video: HTMLVideoElement | null = null, lastU = 0, uMs = 33.3, uCount = 0, prev: Uint8ClampedArray | null = null, raf = 0, lastKey = "", rafLast = 0, hz = 60, tick = 0;
     const sent: number[] = [], uniq: number[] = [], out: number[] = [], dts: number[] = [];
     const recent = (a: number[], now: number) => { while (a.length && now - a[0] > 1000) a.shift(); return a.length; };
@@ -146,8 +151,20 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       const now = performance.now(); sent.push(now);
       let dup = false, cut = false;
       try {
-        sctx.drawImage(video, 0, 0, 32, 18); const d = sctx.getImageData(0, 0, 32, 18).data;
-        if (prev) { let s = 0; for (let i = 0; i < d.length; i += 4) s += Math.abs(d[i] - prev[i]) + Math.abs(d[i + 1] - prev[i + 1]) + Math.abs(d[i + 2] - prev[i + 2]); const m = s / ((d.length / 4) * 3); dup = m < 0.35; cut = m > 40; }
+        sctx.drawImage(video, 0, 0, SW, SH); const d = sctx.getImageData(0, 0, SW, SH).data;
+        if (prev) {
+          cell.fill(0); let s = 0;
+          for (let y = 0; y < SH; y++) for (let x = 0; x < SW; x++) {
+            const i = (y * SW + x) * 4;
+            const v = Math.abs(d[i] - prev[i]) + Math.abs(d[i + 1] - prev[i + 1]) + Math.abs(d[i + 2] - prev[i + 2]);
+            s += v; cell[((y * GY) / SH | 0) * GX + ((x * GX) / SW | 0)] += v;
+          }
+          const per = (SW / GX) * (SH / GY) * 3;
+          let mx = 0; for (let k = 0; k < cell.length; k++) mx = Math.max(mx, cell[k] / per);
+          const m = s / (SW * SH * 3);
+          dup = mx < 1.2; cut = m > 40;
+          diagMax = Math.max(diagMax, mx); if (dup) diagDup++; else diagNew++;
+        }
         prev = d;
       } catch { /* first frames */ }
       if (!dup) {
@@ -162,6 +179,10 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       raf = requestAnimationFrame(draw);
       if (rafLast) { dts.push(now - rafLast); if (dts.length > 120) dts.shift(); if (dts.length >= 60) { const s = dts.slice().sort((x, y) => x - y); hz = Math.round(1000 / s[Math.floor(s.length / 2)]); } }
       rafLast = now;
+      if (now - diagAt > 10000 && video) {
+        if (diagAt) log(`frames last 10 s: ${diagNew} new, ${diagDup} repeated, biggest change ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}`);
+        diagAt = now; diagMax = 0; diagDup = 0; diagNew = 0;
+      }
       if (now - tick > 300) { tick = now; setHud({ fps: recent(uniq, now), sent: recent(sent, now), out: direct() ? recent(uniq, now) : recent(out, now), hz }); }
       const v = sess.current.player?.getVideoElement?.() as HTMLVideoElement | undefined;
       if (v && v !== video) { video = v; fg.reset(); prev = null; v.style.opacity = "0.001"; v.requestVideoFrameCallback(onFrame); }
@@ -217,7 +238,8 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       <canvas ref={canvas} className="pointer-events-none absolute left-0 top-0" style={{ display: "none" }} />
       {settings.hud && sess.current.player && (
         <div className="pointer-events-none absolute right-3 top-2 rounded bg-black/60 px-2 py-1 text-right font-mono text-[11px] text-white" data-testid="gta6-own-fps">
-          <div className="text-[18px] text-[#ff9a3d]">FPS {hud.fps}</div>
+          <div className="text-[18px] text-[#ff9a3d]">{hud.fps === 0 && hud.sent > 0 ? "Still picture" : `FPS ${hud.fps}`}</div>
+          {hud.fps === 0 && hud.sent > 0 && <div className="opacity-80">Nothing is moving (menu or paused), so there are no new frames to multiply</div>}
           <div className="opacity-80">Stream sends {hud.sent} · screen {hud.out} · {settings.vsr ? "NVIDIA RTX upscaling" : !settings.enabled ? "layer off" : `${settings.mult}x ${["blend", "motion-aware", "motion tracking"][settings.method] ?? ""}`} · {hud.hz} Hz</div>
         </div>
       )}
