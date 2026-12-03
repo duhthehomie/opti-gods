@@ -288,6 +288,19 @@ float matchErr(vec2 p, vec2 a, vec2 b) {
   return e * 0.2;
 }
 
+// Fade / UI check with no motion: how much the picture's shape differs once an even brightness change is
+// taken out (menus fading in, the phone screen dimming, the pause blur). Small = "same place, only faded".
+float fadeErr(vec2 p) {
+  vec2 px = 2.0 / u_videoPx;
+  float d0 = luma(texture(u_A, p).rgb) - luma(texture(u_B, p).rgb);
+  float d1 = luma(texture(u_A, p + vec2(px.x, 0.0)).rgb) - luma(texture(u_B, p + vec2(px.x, 0.0)).rgb);
+  float d2 = luma(texture(u_A, p - vec2(px.x, 0.0)).rgb) - luma(texture(u_B, p - vec2(px.x, 0.0)).rgb);
+  float d3 = luma(texture(u_A, p + vec2(0.0, px.y)).rgb) - luma(texture(u_B, p + vec2(0.0, px.y)).rgb);
+  float d4 = luma(texture(u_A, p - vec2(0.0, px.y)).rgb) - luma(texture(u_B, p - vec2(0.0, px.y)).rgb);
+  float m = (d0 + d1 + d2 + d3 + d4) * 0.2;
+  return (abs(d0 - m) + abs(d1 - m) + abs(d2 - m) + abs(d3 - m) + abs(d4 - m)) * 0.2;
+}
+
 // 1 = pixel at qa in frame A is visible in B too (A→B then B→A returns home).
 float visA(vec2 qa) {
   vec2 f = texture(u_fwd, qa).xy;
@@ -352,12 +365,14 @@ void main() {
   vec2 fb[10];
   float mot[10];
   float bestE = 1e9;
+  vec2 vSum = vec2(0.0), vSq = vec2(0.0);
   for (int k = 0; k < 10; k++) {
     vec2 f01 = vec2(0.0), f10 = vec2(0.0);
     if (k < 9) {
       vec2 q = uv + OFFS[k] * u_flowTexel;
       f01 = texture(u_fwd, q).xy;
       f10 = texture(u_bwd, q).xy;
+      vec2 vp = f01 * u_videoPx; vSum += vp; vSq += vp * vp;
     }
     vec2 a = -(1.0 - t) * t * f01 + t * t * f10;           // flow t → A
     vec2 b = (1.0 - t) * (1.0 - t) * f01 - t * (1.0 - t) * f10; // flow t → B
@@ -373,6 +388,16 @@ void main() {
     if (errs[k] <= bestE + u_tieTol && mot[k] < pickMot) { pick = k; pickMot = mot[k]; }
   }
 
+  // Menus, the phone and pause-menu fades: when the spot only faded or stayed put, use no motion at all
+  // (a clean cross-fade) instead of a guessed motion that makes the picture ripple like water.
+  float ez = fadeErr(uv);
+  if (pick != 9 && ez < 0.02 && ez <= errs[pick] + 0.01) { pick = 9; errs[9] = ez; }
+  // Ripple guard: neighbouring motion that disagrees a lot (sliding phone, scrolling menu, flat panels)
+  // is not trusted; the spot leans to the nearer real frame instead of being warped.
+  vec2 vMean = vSum / 9.0;
+  float vSpread = sqrt(max(vSq.x / 9.0 - vMean.x * vMean.x, 0.0) + max(vSq.y / 9.0 - vMean.y * vMean.y, 0.0));
+  float incoherent = pick < 9 ? smoothstep(3.0 + 0.2 * length(vMean), 10.0 + 0.4 * length(vMean), vSpread) : 0.0;
+
   vec2 a = fa[pick], b = fb[pick];
   float err = errs[pick];
   float vA = 1.0, vB = 1.0;
@@ -383,7 +408,7 @@ void main() {
 
   // Occlusion-aware weights; poor matches collapse toward the nearer frame instead of ghosting.
   // u_strength < 1 on hard scenes (whole-frame confidence low): collapse harder to the nearer frame.
-  float conf = (1.0 - smoothstep(0.03, 0.12, err)) * u_strength;
+  float conf = (1.0 - smoothstep(0.03, 0.12, err)) * u_strength * (1.0 - 0.8 * incoherent);
   float kexp = mix(u_ghost, 1.0, conf);
   float wA = pow((1.0 - t) * vA + 1e-3, kexp);
   float wB = pow(t * vB + 1e-3, kexp);
