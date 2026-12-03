@@ -336,7 +336,7 @@ commands.allow = ["fivem_reshade_status", "fivem_reshade_install", "fivem_reshad
 [[permission]]
 identifier = "allow-gta6-stream"
 description = "Early-access GTA 6 tab: open, size, fullscreen and configure the in-app Xbox stream view."
-commands.allow = ["gta6_stream_open", "gta6_stream_close", "gta6_stream_bounds", "gta6_stream_fullscreen", "gta6_stream_settings", "gta6_stream_start", "gta6_stream_focus", "gta6_stream_unfreeze", "gta6_stream_hud_move", "gta6_stream_reload", "gta6_stream_signin", "gta6_stream_signout", "gta6_stream_controller", "gta6_save_log", "gta6_ps_search", "gta6_xbox_code_start", "gta6_xbox_status", "gta6_xbox_signout", "gta6_xhome_login", "gta6_xhome_transfer_token", "gta6_xhome_request", "gta6_gaming_focus", "play_error_sound", "nvidia_smooth_motion", "nvidia_smooth_motion_restore", "gta6_uncapped_status", "gta6_uncapped_restart"]
+commands.allow = ["gta6_stream_open", "gta6_stream_close", "gta6_stream_bounds", "gta6_stream_fullscreen", "gta6_stream_settings", "gta6_stream_start", "gta6_stream_focus", "gta6_stream_unfreeze", "gta6_stream_hud_move", "gta6_stream_reload", "gta6_stream_signin", "gta6_stream_signout", "gta6_stream_controller", "gta6_save_log", "gta6_ps_search", "gta6_xbox_code_start", "gta6_xbox_status", "gta6_xbox_signout", "gta6_xhome_login", "gta6_xhome_transfer_token", "gta6_xhome_request", "gta6_gaming_focus", "play_error_sound", "nvidia_smooth_motion", "nvidia_smooth_motion_restore", "amd_afmf_off_for_stream", "amd_afmf_restore", "gta6_uncapped_status", "gta6_uncapped_restart"]
 
 [[permission]]
 identifier = "allow-og-state"
