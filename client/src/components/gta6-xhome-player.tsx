@@ -38,7 +38,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
   const canvas = useRef<HTMLCanvasElement>(null);
   const sRef = useRef(settings); sRef.current = settings;
   const sess = useRef<{ api?: any; stream?: any; player?: any; pad?: any; timers: number[]; stopped: boolean }>({ timers: [], stopped: true });
-  const [hud, setHud] = useState({ fps: 0, sent: 0, out: 0, hz: 60 });
+  const [hud, setHud] = useState({ fps: 0, sent: 0, out: 0, hz: 60, eff: 1 });
   const log = (m: string) => logGta6Action(`own player: ${m}`);
 
   const cleanup = useCallback(async (endSession: boolean) => {
@@ -147,6 +147,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     const sorted = new Float32Array(GX * GY);
     let diagAt = 0, diagMax = 0, diagDup = 0, diagNew = 0, diagEarly = 0;
     const diagMotion: number[] = [];
+    let effM = 1;
     let video: HTMLVideoElement | null = null, lastU = 0, uMs = 33.3, uCount = 0, prev: Uint8ClampedArray | null = null, raf = 0, lastKey = "", rafLast = 0, hz = 60, tick = 0;
     const sent: number[] = [], uniq: number[] = [], out: number[] = [], dts: number[] = [];
     const recent = (a: number[], now: number) => { while (a.length && now - a[0] > 1000) a.shift(); return a.length; };
@@ -199,7 +200,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         }
         diagAt = now; diagMax = 0; diagDup = 0; diagNew = 0; diagEarly = 0; diagMotion.length = 0;
       }
-      if (now - tick > 300) { tick = now; setHud({ fps: recent(uniq, now), sent: recent(sent, now), out: direct() ? recent(uniq, now) : recent(out, now), hz }); }
+      if (now - tick > 300) { tick = now; setHud({ fps: recent(uniq, now), sent: recent(sent, now), out: direct() ? recent(uniq, now) : recent(out, now), hz, eff: direct() ? 1 : effM }); }
       const v = sess.current.player?.getVideoElement?.() as HTMLVideoElement | undefined;
       if (v && v !== video) { video = v; fg.reset(); prev = null; v.style.opacity = "0.001"; v.requestVideoFrameCallback(onFrame); }
       if (!v) video = null;
@@ -223,6 +224,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       // otherwise 2x would switch itself off on a 60 Hz monitor.
       const srcN = Math.abs(src - 30) <= 3 ? 30 : Math.abs(src - 60) <= 4 ? 60 : src;
       if (S.autoLimit && m > 1 && srcN * m > hz * 1.02) m = Math.max(1, Math.floor((hz * 1.02) / srcN));
+      effM = m;
       let t = 1;
       if (m > 1) { t = Math.min(1, (now - lastU) / uMs); t = Math.min(1, Math.ceil(t * m - 1e-4) / m); }
       try { fg.render({ t, method: S.method, sharpen: S.sharpen, w, h, videoW: video.videoWidth, videoH: video.videoHeight }); }
@@ -271,9 +273,10 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       <canvas ref={canvas} className="pointer-events-none absolute left-0 top-0" style={{ display: "none" }} />
       {settings.hud && sess.current.player && (
         <div className="pointer-events-none absolute right-3 top-2 rounded bg-black/60 px-2 py-1 text-right font-mono text-[11px] text-white" data-testid="gta6-own-fps">
-          <div className="text-[18px] text-[#ff9a3d]">{hud.fps === 0 && hud.sent > 0 ? "Still picture" : `FPS ${hud.fps}`}</div>
+          {/* Big number = frames you actually see (game frames + generated ones); small line = the game's own FPS. */}
+          <div className="text-[18px] text-[#ff9a3d]">{hud.fps === 0 && hud.sent > 0 ? "Still picture" : `FPS ${hud.out}`}</div>
           {hud.fps === 0 && hud.sent > 0 && <div className="opacity-80">Nothing is moving (menu or paused), so there are no new frames to multiply</div>}
-          <div className="opacity-80">Stream sends {hud.sent} · screen {hud.out} · {settings.vsr ? "NVIDIA RTX upscaling" : !settings.enabled ? "layer off" : `${settings.mult}x ${["blend", "motion-aware", "motion tracking"][settings.method] ?? ""}`} · {hud.hz} Hz</div>
+          <div className="opacity-80">Game {hud.fps} · {settings.vsr ? "NVIDIA RTX upscaling (frame gen off)" : !settings.enabled ? "layer off" : `${hud.eff}x ${["blend", "motion-aware", "motion tracking"][settings.method] ?? ""}${hud.eff < settings.mult ? ` (${settings.mult}x capped to your ${hud.hz} Hz)` : ""}`} · stream {hud.sent}</div>
         </div>
       )}
     </div>
