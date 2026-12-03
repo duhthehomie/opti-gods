@@ -106,6 +106,8 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       const real = pad.getGamepadState.bind(pad);
       pad.getGamepadState = () => {
         if (padOn.current) return real();
+        // OFF: buttons, sticks and triggers all at rest, and nothing queued from before (held buttons are released).
+        pad._gamepadOverride = { buttons: {} };
         const idle = pad.getDefaultFamepadFrame(); idle.GamepadIndex = 0; return idle;
       };
       s.pad = pad; pad.attach(s.player); log(`controller attached (${padOn.current ? "ON" : "OFF: nothing is sent"})`);
@@ -310,9 +312,14 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     // change-only check missed many of them there: game FPS read 15-25, 2x fell under 60, 1% low under 30).
     const chg = [0, 0], cnt = [0, 0];
     let par = -1, flipVotes = 0, all60 = false, v60 = 0, lastSlot = -1, slotSrc = "none", resyncs = 0;
+    let lastArrive = 0;
     const onFrame = (_t: number, meta?: any) => {
       if (!video) return;
       const now = performance.now(); sent.push(now); diagSent++;
+      // Freeze recorder: a gap in the video from the Xbox (network or console) is logged with its length,
+      // so a short freeze can be told apart from the PC pausing the picture (logged in draw()).
+      if (lastArrive > 0 && now - lastArrive > 350 && now - connectedAt.current > 5000) log(`freeze: no video from the Xbox for ${Math.round(now - lastArrive)} ms (stream or network, not this PC)`);
+      lastArrive = now;
       let dup = false, cut = false;
       const rtp = meta?.rtpTimestamp, pf = meta?.presentedFrames;
       const slot = typeof rtp === "number" ? Math.round(rtp / 1500) : typeof pf === "number" ? pf : -1;
@@ -385,6 +392,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     };
     const draw = (now: number) => {
       raf = requestAnimationFrame(draw);
+      if (rafLast > 0 && now - rafLast > 300 && document.visibilityState === "visible" && now - connectedAt.current > 5000) log(`freeze: this PC paused the picture for ${Math.round(now - rafLast)} ms (video from the Xbox ${now - lastArrive < 300 ? "kept coming" : "also stopped"})`);
       if (uncappedRun) hz = savedHz() || 60;
       else if (rafLast) { dts.push(now - rafLast); if (dts.length > 120) dts.shift(); if (dts.length >= 60) {
         // Monitor refresh = the fastest steady gaps (when the PC is busy some frames are late, so the median would read too low).

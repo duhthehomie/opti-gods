@@ -389,20 +389,20 @@ void main() {
   float wB = pow(t * vB + 1e-3, kexp);
   vec4 col = (catmull(u_A, uv + a) * wA + catmull(u_B, uv + b) * wB) / (wA + wB);
 
-  // Motion blur along the motion (like RSMB): 5 samples over a window of blurAmt * 0.5 game frames
-  // around t, each placed and weighted the same way as the main sample.
+  // Motion blur along the motion (like RSMB): 9 samples over a window of blurAmt * 1.0 game frames
+  // around t (a 180-degree shutter at 50%), each placed and weighted the same way as the main sample.
   if (blurAmt > 0.001 && pick < 9) {
     vec2 q = uv + OFFS[pick] * u_flowTexel;
     vec2 f01 = texture(u_fwd, q).xy, f10 = texture(u_bwd, q).xy;
     vec4 acc = vec4(0.0);
-    for (int k = 0; k < 5; k++) {
-      float tk = clamp(t + (float(k) - 2.0) * 0.125 * blurAmt, 0.0, 1.0);
+    for (int k = 0; k < 9; k++) {
+      float tk = clamp(t + (float(k) - 4.0) * 0.125 * blurAmt, 0.0, 1.0);
       vec2 ak = -(1.0 - tk) * tk * f01 + tk * tk * f10;
       vec2 bk = (1.0 - tk) * (1.0 - tk) * f01 - tk * (1.0 - tk) * f10;
       float ka = pow((1.0 - tk) * vA + 1e-3, kexp), kb = pow(tk * vB + 1e-3, kexp);
       acc += (texture(u_A, uv + ak) * ka + texture(u_B, uv + bk) * kb) / (ka + kb);
     }
-    col = mix(col, acc * 0.2, clamp(blurAmt * 1.5, 0.0, 1.0));
+    col = mix(col, acc / 9.0, clamp(blurAmt * 1.5, 0.0, 1.0));
   }
 
   if (hud > 0.0) {
@@ -416,6 +416,8 @@ void main() {
 const FS_CAS = `#version 300 es
 precision highp float;
 uniform sampler2D u_src;
+uniform sampler2D u_fwd;
+uniform vec2 u_videoPx;
 uniform vec2 u_texel;
 uniform float u_sharp;
 uniform int u_flip;
@@ -431,7 +433,12 @@ void main() {
   vec3 mn = min(e, min(min(b, d), min(f, h)));
   vec3 mx = max(e, max(max(b, d), max(f, h)));
   vec3 amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, vec3(1e-4)), 0.0, 1.0));
-  vec3 w = amp * (-1.0 / mix(8.0, 5.0, clamp(u_sharp, 0.0, 1.0))) * step(0.001, u_sharp);
+  // Grain guard: flat, low-contrast detail (asphalt, sky, video-compression noise) is sharpened less,
+  // and so is fast motion (driving), where sharpening only brings out grain. Edges keep full sharpness.
+  float contrast = max(max(mx.r - mn.r, mx.g - mn.g), mx.b - mn.b);
+  float motionPx = length(texture(u_fwd, uv).xy * u_videoPx);
+  float guard = smoothstep(0.02, 0.09, contrast) * (1.0 - 0.65 * smoothstep(6.0, 30.0, motionPx));
+  vec3 w = amp * guard * (-1.0 / mix(8.0, 5.0, clamp(u_sharp, 0.0, 1.0))) * step(0.001, u_sharp);
   o = vec4(clamp((b * w + d * w + f * w + h * w + e) / (1.0 + 4.0 * w), 0.0, 1.0), 1.0);
 }`;
 
@@ -713,6 +720,8 @@ export class FramegenV2 {
 
     p = this.use('cas');
     this.bind(p, 'u_src', 0, this.mid!.tex);
+    this.bind(p, 'u_fwd', 1, this.refined[0][this.cur].tex);
+    gl.uniform2f(this.u(p, 'u_videoPx'), this.vw, this.vh);
     gl.uniform2f(this.u(p, 'u_texel'), 1 / this.mid!.w, 1 / this.mid!.h);
     gl.uniform1f(this.u(p, 'u_sharp'), s.debugView ? 0 : s.sharpen);
     gl.uniform1i(this.u(p, 'u_flip'), out.flipY ? 1 : 0);
