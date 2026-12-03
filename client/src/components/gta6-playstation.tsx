@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ArrowLeft, ExternalLink, HelpCircle, Search, X } from "lucide-react";
 import { gta6PsSearch, openExternal, type PsHost } from "@/lib/tauri-bridge";
-import { guard, logGta6Action, downloadGta6Log, subscribeGta6Errors, getGta6LastError } from "@/lib/gta6-errors";
+import { guard, logGta6Action, downloadGta6Log, subscribeGta6Errors, getGta6LastError, reportGta6Error } from "@/lib/gta6-errors";
 import { playOptimizationActionSound } from "@/lib/action-sound";
 import { cn } from "@/lib/utils";
 
@@ -78,8 +78,11 @@ export function PlayStationSetup({ onBack, fullscreen }: { onBack: () => void; f
       const list = await gta6PsSearch(host);
       logGta6Action(`PlayStation search finished: ${list.length} found ${list.map(h => `${h.address} ${h.kind} ${h.state}`).join("; ")}`);
       setFound(list);
-      if (list.length) { setHost(list[0].address); playOptimizationActionSound(); }
-      else setPopup("nohost");
+      const awake = list.filter(h => h.state === "ready");
+      if (list.length) { setHost((awake[0] ?? list[0]).address); }
+      if (awake.length) playOptimizationActionSound();
+      else if (list.length) reportGta6Error("search for PlayStation", `${list[0].name || list[0].kind} is in rest mode. Turn it on with the PS button on the controller or console, wait for the home screen, then press Search again.`);
+      else { reportGta6Error("search for PlayStation", "No PlayStation answered. It is probably turned off: turn it on with the PS button, wait for the home screen, then press Search again. If it is already on, see the steps in the popup."); setPopup("nohost"); }
     } finally { setSearching(false); }
   });
 

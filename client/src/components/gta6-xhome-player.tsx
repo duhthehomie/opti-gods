@@ -5,6 +5,9 @@ import { logGta6Action, reportGta6Error } from "@/lib/gta6-errors";
 import { FrameGen, mixOf, MIX_TRACK } from "@/lib/gta6-framegen";
 import { FramegenV2, DisplayPacer, RtpClock, AutoTuner, DEFAULT_FG2, GTA_HUD_ZONES, type FramegenV2Settings, type HudZone } from "@/lib/framegen-v2";
 
+/** Red error when the Xbox is off, unplugged or asleep and could not be woken. */
+const XBOX_OFF = (name: string) => `${name || "Your Xbox"} is turned off or asleep and did not wake up. Turn it on with the Xbox button (or the Xbox app on your phone), wait for the home screen, then press Start streaming again. Tip: Xbox Settings > General > Power options > Sleep lets it wake up by itself next time.`;
+
 /**
  * Opti Gods' own Xbox Remote Play player. Signs in with the saved code sign-in (no Microsoft web
  * page), finds the console, opens the session and plays the WebRTC stream in this tab. The video is
@@ -146,8 +149,10 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     log(`consoles: ${consoles.map(c => `${c.deviceName} (${c.consoleType}, ${c.powerState}, remote play ${c.playPath ? "yes" : "?"})`).join(" | ") || "none"}`);
     if (!consoles.length) throw new Error("No Xbox found on this account. On the Xbox: Settings > Devices & connections > Remote features > Enable remote features, and sign in with the same account.");
     const pick = consoles.find(c => /^(On|ConnectedStandby)$/i.test(c.powerState)) ?? consoles[0];
-    if (!/^(On|ConnectedStandby)$/i.test(pick.powerState)) throw new Error(`${pick.deviceName} is ${pick.powerState}. Turn the Xbox on (or set Power to Sleep) and press Start streaming again.`);
-    onStatus(`Starting ${pick.deviceName}…`);
+    if (!/^(On|ConnectedStandby)$/i.test(pick.powerState)) { log(`${pick.deviceName} power state: ${pick.powerState}`); throw new Error(XBOX_OFF(pick.deviceName)); }
+    // Asleep: Microsoft has to wake it first. If that fails the console is really off, unplugged or offline.
+    const asleep = !/^On$/i.test(pick.powerState);
+    onStatus(asleep ? `Waking ${pick.deviceName}…` : `Starting ${pick.deviceName}…`);
     const stream = await api.startStream("home", pick.serverId);
     s.stream = stream;
     log(`session ${stream.getSessionId()} requested on ${pick.deviceName}`);
@@ -169,9 +174,12 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         } else if (state === "Failed") {
           window.clearInterval(poll);
           const why = st.errorDetails ? `${st.errorDetails.code ?? ""} ${st.errorDetails.message ?? ""}`.trim() : "no details";
-          reportGta6Error("start streaming", `Xbox could not start the session: ${why}`); onStatus(""); await cleanup(false);
+          log(`session failed: ${why}`);
+          const unreachable = asleep || /WNS|WaitingForServerToRegister|Offline|NotReachable|Unreachable/i.test(why);
+          reportGta6Error("start streaming", unreachable ? XBOX_OFF(pick.deviceName) : `Xbox could not start the session: ${why}`); onStatus(""); await cleanup(false);
         } else if (Date.now() - started > 90000) {
-          window.clearInterval(poll); reportGta6Error("start streaming", `Your Xbox did not answer within 90 seconds (last state: ${state || "unknown"}).`); onStatus(""); await cleanup(true);
+          window.clearInterval(poll); log(`no answer within 90 s (last state: ${state || "unknown"})`);
+          reportGta6Error("start streaming", asleep ? XBOX_OFF(pick.deviceName) : `Your Xbox did not answer within 90 seconds (last state: ${state || "unknown"}).`); onStatus(""); await cleanup(true);
         }
       } catch (e) { window.clearInterval(poll); reportGta6Error("start streaming", e); onStatus(""); await cleanup(true); }
     }, 1000);
