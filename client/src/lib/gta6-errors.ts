@@ -6,8 +6,27 @@ import { playOptimizationActionSound } from "@/lib/action-sound";
 
 export interface Gta6LogEntry { time: string; kind: "action" | "error"; action: string; message?: string; stack?: string }
 
-const MAX = 200;
+const MAX = 600;
 const entries: Gta6LogEntry[] = [];
+// Restarts for Uncapped / Capped mode: the log is kept across the restart, so one downloaded log shows what
+// happened before and after it.
+const CARRY_KEY = "og-gta6-log-carry";
+try {
+  const raw = localStorage.getItem(CARRY_KEY);
+  if (raw) {
+    localStorage.removeItem(CARRY_KEY);
+    const c = JSON.parse(raw) as { at: number; reason: string; entries: Gta6LogEntry[] };
+    if (Date.now() - c.at < 30 * 60 * 1000 && Array.isArray(c.entries)) {
+      entries.push(...c.entries.slice(-MAX));
+      entries.push({ time: new Date().toISOString(), kind: "action", action: `---- Opti Gods restarted (${c.reason}), ${((Date.now() - c.at) / 1000).toFixed(1)} s after the restart was asked; everything above is from before the restart ----` });
+    }
+  }
+} catch { /* nothing carried over */ }
+
+/** Call right before Opti Gods restarts itself: the next start adds this log in front of its own. */
+export function carryGta6LogOverRestart(reason: string) {
+  try { localStorage.setItem(CARRY_KEY, JSON.stringify({ at: Date.now(), reason, entries: entries.slice(-MAX) })); } catch { /* storage full */ }
+}
 let lastError: Gta6LogEntry | null = null;
 const subs = new Set<() => void>();
 const notify = () => subs.forEach(f => f());

@@ -8,8 +8,7 @@ import {
   listenGta6Fullscreen, listenGta6LayerError, listenGta6LayerLog, listenGta6LayerUser, type Gta6LayerSettings,
 } from "@/lib/tauri-bridge";
 import {
-  clearGta6LastError, downloadGta6Log, logGta6Action, getGta6LastError, guard, reportGta6Error, subscribeGta6Errors,
-} from "@/lib/gta6-errors";
+  clearGta6LastError, downloadGta6Log, logGta6Action, getGta6LastError, guard, reportGta6Error, subscribeGta6Errors, carryGta6LogOverRestart } from "@/lib/gta6-errors";
 import { Zap, Lock, Maximize2, AlertTriangle, Download, X, Play, ArrowLeft, SlidersHorizontal, RefreshCw, Gamepad2, LogIn, LogOut, Eye, EyeOff } from "lucide-react";
 import { FrameGenPopup } from "@/components/gta6-framegen";
 import { isNvidiaRtx, mixOf, mixName, methodOf, MIX_ALL, MIX_TRACK, MIX_AWARE, MIX_BLEND } from "@/lib/gta6-framegen";
@@ -295,6 +294,7 @@ export default function Gta6Page() {
     setRsAsk(null); set(p, true); setRestarting(true);
     try { localStorage.setItem("og-return-route", JSON.stringify({ path: "/gta6", at: Date.now() })); } catch { /* storage full */ }
     await new Promise(r => window.setTimeout(r, 700));
+    carryGta6LogOverRestart(on ? "into Uncapped mode" : "back to Capped mode");
     try { await gta6UncappedRestart(on); } catch (e) { setRestarting(false); reportGta6Error("restart for Uncapped mode", e); }
   };
   // Other presets never restart the app: Capped/Uncapped is its own button. Max FPS = 8x (capped to the screen while Capped).

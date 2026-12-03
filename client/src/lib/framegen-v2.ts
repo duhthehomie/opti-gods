@@ -386,11 +386,21 @@ void main() {
     mot[k] = length(f01 * u_videoPx);
     bestE = min(bestE, e);
   }
-  // Among near-best candidates, least motion wins (keeps the centred character pinned).
+  // Among near-best close candidates (centre, 2-texel ring, no motion), least motion wins (keeps the centred
+  // character pinned).
+  float bestNear = 1e9;
+  for (int k = 0; k < 10; k++) { if (k < 5 || k == 9) bestNear = min(bestNear, errs[k]); }
   int pick = 0;
   float pickMot = 1e9;
   for (int k = 0; k < 10; k++) {
-    if (errs[k] <= bestE + u_tieTol && mot[k] < pickMot) { pick = k; pickMot = mot[k]; }
+    if ((k < 5 || k == 9) && errs[k] <= bestNear + u_tieTol && mot[k] < pickMot) { pick = k; pickMot = mot[k]; }
+  }
+  // Far ring (6 texels, off with Low-end GPU): only when it matches clearly better, never on "least motion".
+  // 5.2.156 log: artifacts came back with Low-end GPU off; motion borrowed from 6 texels away (often the still
+  // background) won near-ties at the edges of moving cars and people and smeared them.
+  float farE = errs[pick] - u_tieTol - 0.01;
+  for (int k = 5; k < 9; k++) {
+    if (errs[k] < farE) { pick = k; farE = errs[k]; }
   }
 
   // Menus, the phone and pause-menu fades: when the spot only faded or stayed put, use no motion at all
@@ -923,6 +933,16 @@ export class DisplayPacer {
   private deltas: number[] = [];
   /** Smoothest ≈ 10, Balanced ≈ 6, Lowest delay ≈ 2. */
   jitterBufferMs = 6;
+  /** How late each real frame arrived compared with the fastest one (ms, newest 90). */
+  private lateness: number[] = [];
+  private autoMs = 0;
+  /** Times the newest real frame was used up before the next one arrived (the picture waited for the Xbox). */
+  starved = 0;
+  private starving = false;
+  /** Buffer actually used: the chosen one, raised to cover how late frames really arrive (at most 12 ms more).
+   *  5.2.156 log: with a 4 ms buffer, 5x capped made ~120 a second instead of 150 and 3x ~84 instead of 90,
+   *  because frames arriving a few ms late used up the newest frame and the next steps were skipped. */
+  get bufferMs() { return Math.max(this.jitterBufferMs, Math.min(this.jitterBufferMs + 12, this.autoMs)); }
   /** 0 = every refresh gets a unique frame; 2..8 = cap generated frames per real frame; 1 = real frames only. */
   multiplierCap = 0;
   /** Uncapped mode (screen sync off): there is no refresh to wait for, so use this frame time instead (0 = measure). */
@@ -943,6 +963,9 @@ export class DisplayPacer {
     const off = arrivalMs - ms;
     // Track the fastest arrival; relax slowly upward so a lasting network delay change is absorbed.
     this.offset = this.offset === null ? off : Math.min(off, this.offset + 0.05);
+    this.lateness.push(off - this.offset);
+    if (this.lateness.length > 90) this.lateness.shift();
+    if (this.lateness.length >= 30) { const s = [...this.lateness].sort((a, b) => a - b); this.autoMs = s[Math.floor(s.length * 0.95)] + 1; }
     const last = this.frames[this.frames.length - 1];
     if (last && ms - last.ms > 250) this.frames = []; // stall/scene jump: restart cleanly
     this.frames.push({ slot, ms, id: this.nextId++, cut });
@@ -981,7 +1004,7 @@ export class DisplayPacer {
     const f = this.frames, M = this.multiplierCap;
     if (f.length < 2 || this.offset === null || M < 2) return 2;
     const vs = this.fixedVsyncMs || this.vsync;
-    const target = now + vs - this.offset - this.frameMs - this.jitterBufferMs;
+    const target = now + vs - this.offset - this.frameMs - this.bufferMs;
     for (let i = f.length - 2; i >= 0; i--) {
       if (target >= f[i].ms || i === 0) {
         const A = f[i], B = f[i + 1], span = Math.max(1, B.ms - A.ms);
@@ -1000,10 +1023,13 @@ export class DisplayPacer {
     const f = this.frames;
     if (!f.length || this.offset === null) return null;
     const vs = this.fixedVsyncMs || this.vsync;
-    const latencyMs = vs + this.frameMs + this.jitterBufferMs;
+    const latencyMs = vs + this.frameMs + this.bufferMs;
     if (f.length === 1) return { a: f[0].slot, b: f[0].slot, t: 0, key: `${f[0].id}`, cut: false, latencyMs };
     const display = now + vs;
-    const target = display - this.offset - this.frameMs - this.jitterBufferMs;
+    const target = display - this.offset - this.frameMs - this.bufferMs;
+    const over = target > f[f.length - 1].ms;
+    if (over && !this.starving) this.starved++;
+    this.starving = over;
     for (let i = f.length - 2; i >= 0; i--) {
       if (target >= f[i].ms || i === 0) {
         const A = f[i], B = f[i + 1];
