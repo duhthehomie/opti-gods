@@ -218,7 +218,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     let tuner = new AutoTuner();
     let lastRaf2 = 0, cutAt = 0, cuts = 0, tunerLevelWas = 0, statCutKey = "";
     // Uncapped: extra frames between screen refreshes on a fast timer (the screen still shows up to its refresh rate).
-    let uncTimer = 0, uncOn = false, uncLast = 0, hzSavedAt = 0, lastR = 0;
+    let uncTimer = 0, uncOn = false, hzSavedAt = 0, lastR = 0;
     // GPU time per made frame (WebGL timer queries; not every PC has them).
     const gpuTimer = gl2?.getExtension("EXT_disjoint_timer_query_webgl2") as { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null;
     let gpuQ: WebGLQuery | null = null;
@@ -558,7 +558,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       // Uncapped: keep making frames between refreshes (stops by itself when Uncapped is turned off).
       // Uncapped mode run (5.2.152 log: the page only drew 60-113 times a second there, in uneven bursts, so 4x showed
       // ~60): every frame gen multiplier makes its frames on this even clock instead of waiting for page draws.
-      if ((uncappedRun ? mult !== 1 : mult === UNCAPPED) && !uncOn && !document.hidden) { uncOn = true; uncLast = 0; uncCh.port2.postMessage(0); }
+      if ((uncappedRun ? mult !== 1 : mult === UNCAPPED) && !uncOn && !document.hidden) { uncOn = true; uncCh.port2.postMessage(0); }
     };
     // One frame for this exact moment. Called every screen refresh, and in Uncapped also between refreshes.
     const render2 = (now: number) => {
@@ -609,15 +609,16 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         }
       } catch (e) { reportGta6Error("frame gen v2", e); }
     };
-    // Uncapped loop: a message-channel loop (timers are clamped to 4 ms) that makes a frame every 1/8 game frame.
+    // Uncapped loop: a message-channel loop (timers are clamped to 4 ms) that makes each frame gen step when it is due.
     // It sleeps with a short timer while the next frame is more than 2 ms away, so it does not spin a CPU core.
     uncCh.port1.onmessage = () => {
       const S = sRef.current;
       const m = S.mult | 0;
       if (!(uncappedRun ? m !== 1 : m === UNCAPPED) || !v2() || direct() || document.hidden || !raf) { uncOn = false; return; }
-      const now = performance.now(), every = 1000 / (Math.max(24, srcN) * (uncappedRun ? runMult(m) : 8));
-      if (now - uncLast >= every - 0.25) { uncLast = now; render2(now); }
-      const wait = every - (performance.now() - uncLast);
+      // render2 only draws when the step changed; then sleep until the pacer's next step (+0.3 ms so it has
+      // really moved), so every step is made exactly once at its own moment: 2x = a steady 60 from a 30 FPS game.
+      render2(performance.now());
+      const wait = Math.min(20, pacer.msToNextStep(performance.now()) + 0.3);
       if (wait > 2) uncTimer = window.setTimeout(() => uncCh.port2.postMessage(0), Math.max(0, wait - 1.5)); else uncCh.port2.postMessage(0);
     };
     const paint = (now: number) => {

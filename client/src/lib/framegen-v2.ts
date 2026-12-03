@@ -974,6 +974,26 @@ export class DisplayPacer {
     return Math.min(100, Math.max(8, d[d.length >> 1]));
   }
 
+  /** Uncapped mode: ms until sample() moves to its next step (with multiplierCap 2..8). The frame loop wakes
+   *  exactly then, so it makes every step once, evenly. A loop on its own fixed timer drifts against the
+   *  game's frames and doubles or drops steps (5.2.154 log: 2x made 52 a second, 8x made ~170, not 60 / 240). */
+  msToNextStep(now: number): number {
+    const f = this.frames, M = this.multiplierCap;
+    if (f.length < 2 || this.offset === null || M < 2) return 2;
+    const vs = this.fixedVsyncMs || this.vsync;
+    const target = now + vs - this.offset - this.frameMs - this.jitterBufferMs;
+    for (let i = f.length - 2; i >= 0; i--) {
+      if (target >= f[i].ms || i === 0) {
+        const A = f[i], B = f[i + 1], span = Math.max(1, B.ms - A.ms);
+        const raw = (target - A.ms) / span;
+        if (raw >= 1) return 2; // at the newest real frame: wait for the next one to arrive
+        const next = (Math.floor(Math.max(0, raw) * M + 1e-6) + 1) / M;
+        return Math.max(0, A.ms + next * span - target);
+      }
+    }
+    return 2;
+  }
+
   /** Which pair to show at the next vblank, and t. Same a/b ⇒ just show a. key changes with every new pair
    *  (slots are reused, ids are not); cut = B starts a new scene (show the real frames only). */
   sample(now: number): { a: number; b: number; t: number; key: string; cut: boolean; latencyMs: number } | null {
