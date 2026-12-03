@@ -269,6 +269,9 @@ export default function Gta6Page() {
       jitterMs: f & 1 && f & 4 ? 4 : f & 1 ? 10 : f & 4 ? 2 : 6, blur: f & 1 ? 0.15 : 0, ...(f & 1 ? { ghost: 5, sharpen: 0.35 } : {}), ...gpuPart };
   };
   const togglePreset = (bit: number) => set(presetSettings(pre ^ bit));
+  // Multiplier pill / list: only the multiplier changes. Smoothest, Lowest delay and Low-end GPU stay lit;
+  // Max FPS (uncapped) is lit exactly while the multiplier is on Uncapped.
+  const pickMult = (m: number) => set({ mult: m, presets: m === UNCAPPED ? pre | 2 : pre & ~2, ...(fgOn(m) ? { enabled: true } : {}) });
   const modeBits = pre & 5, modeIdx = modeBits === 1 ? 0 : modeBits === 0 ? 1 : modeBits === 4 ? 2 : -1;
   const pickMode = (bits: number) => { const nb = (pre & ~5) | bits; set({ ...presetSettings(nb), ...(nb & 2 ? {} : { mult: 0, enabled: true }) }); };
   // Multiplier labels with the result on this screen (165 Hz from 30: 5x = 150 fps, may judder).
@@ -291,7 +294,7 @@ export default function Gta6Page() {
   const rtxOk = ownMode && (!gpu || isNvidiaRtx(gpu.name));
   const quick = (
     <span className="flex items-center gap-1 rounded-full border border-white/25 p-1" data-testid="gta6-quick">
-                  <button type="button" data-testid="button-gta6-quick-mult" title={s.mult === UNCAPPED ? `Uncapped: 8 new frames per game frame. ${uncappedTip(hzL)}` : "Frame multiplier (click for the next one). Max FPS = one new frame for every screen refresh; 2x-8x cap it (may judder = does not divide evenly into your refresh rate); Uncapped = 8 per game frame, above your refresh rate"} onClick={guard("quick multiplier", () => set({ mult: next(MULTS, s.mult) }))} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white disabled:opacity-40", fgOn(s.mult) ? "" : "bg-white/10")} style={fgOn(s.mult) ? { backgroundImage: GRAD } : undefined}>{multLabel(s.mult)}</button>
+                  <button type="button" data-testid="button-gta6-quick-mult" title={s.mult === UNCAPPED ? `Uncapped: 8 new frames per game frame. ${uncappedTip(hzL)}` : "Frame multiplier (click for the next one). Max FPS = one new frame for every screen refresh; 2x-8x cap it (may judder = does not divide evenly into your refresh rate); Uncapped = 8 per game frame, above your refresh rate"} onClick={guard("quick multiplier", () => pickMult(next(MULTS, s.mult)))} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white disabled:opacity-40", fgOn(s.mult) ? "" : "bg-white/10")} style={fgOn(s.mult) ? { backgroundImage: GRAD } : undefined}>{multLabel(s.mult)}</button>
                 {ownMode && <button type="button" data-testid="button-gta6-quick-out" title={s.vsr ? "Output resolution (not used while RTX is on: NVIDIA upscales to your screen size)" : "Output resolution (click for the next one)"} onClick={guard("quick output", () => set({ out: next(outs, outs.includes(s.out ?? 0) ? (s.out ?? 0) : 0) }))} className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20 disabled:opacity-40">{outName(s.out ?? 0)}</button>}
                 {rtxOk && <button type="button" data-testid="button-gta6-quick-rtx" aria-pressed={!!s.vsr} title={RTX_TIP} onClick={guard("quick NVIDIA RTX upscaling", () => set({ vsr: !s.vsr }))} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white", s.vsr ? "" : "bg-white/10 hover:bg-white/20")} style={s.vsr ? { background: "#76b900" } : undefined}>RTX {s.vsr ? "ON" : "OFF"}</button>}
                 {ownMode && <button type="button" data-testid="button-gta6-preset-smooth" aria-pressed={smoothOn} title="Smoothest: one new frame per screen refresh, a 10 ms pacing buffer so every frame lands evenly, and light 15% motion blur. Works together with the other presets. RTX stays as it is." onClick={guard("preset smoothest", () => togglePreset(1))} className={presetCls(smoothOn)} style={presetStyle(smoothOn)}>Smoothest</button>}
@@ -427,7 +430,7 @@ export default function Gta6Page() {
                 <div className="text-sm text-white" style={HEAD}>Frame multiplier · {multLabel(s.mult)}</div>
                 <div className="flex gap-1.5 flex-wrap">
                   {MULTS.map(m => (
-                    <button key={m} data-testid={`button-gta6-mult-${m}`} title={m === UNCAPPED ? uncappedTip(hzL) : undefined} onClick={guard(`multiplier ${multName(m)}`, () => set({ mult: m, ...(fgOn(m) ? { enabled: true } : {}) }))}
+                    <button key={m} data-testid={`button-gta6-mult-${m}`} title={m === UNCAPPED ? uncappedTip(hzL) : undefined} onClick={guard(`multiplier ${multName(m)}`, () => pickMult(m))}
                       className={cn("px-3 py-1 text-xs font-bold rounded-full border text-white", s.mult === m ? "border-transparent" : "border-white/20 hover:bg-white/10")}
                       style={s.mult === m ? { backgroundImage: GRAD } : undefined}>
                       {multLabel(m)}
