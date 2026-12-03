@@ -427,8 +427,8 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           const q = diagMotion.slice().sort((x, y) => x - y), at = (f: number) => q.length ? q[Math.min(q.length - 1, Math.floor(q.length * f))] : 0;
           if (v2() && glErrs < 5) { const er = gl2.getError(); if (er) { glErrs++; log(`frame gen v2 WebGL error ${er}`); } }
           const ls = fg2?.lastStats;
-          log(`frames last 10 s: engine ${v2() ? `v2 (delay about ${Math.round(latMs)} ms, jitter buffer ${sRef.current.jitterMs ?? 6} ms, quality ${(sRef.current.autoQ ?? true) ? `L${tuner.level}` : "manual"}, scene cuts ${cuts}${ls ? `, motion ${Math.round(ls.motionPx)} px, strength ${Math.round(ls.strength * 100)}%, bad match ${Math.round(ls.badFraction * 100)}%` : ""})` : "v1"}${glLost ? ", WebGL context LOST (picture shown directly)" : ""}, Xbox sent ${diagSent}, shown ${recent(out, now)} FPS (made ${Math.round((madeTot - madeD) / 10)}/s)${sRef.current.pace ? `, pacing moved ${paced} frames, ${lateN} late` : ""}, ${diagNew} new (${diagEarly} right after another), ${diagDup} repeated, cadence ${slotSrc} slot ${par} ${all60 ? "60" : "30"} change ${chg[0].toFixed(1)}/${chg[1].toFixed(1)} resyncs ${resyncs}, change p25 ${at(0.25)} p50 ${at(0.5)} p75 ${at(0.75)} max ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}, ${rtxFg() ? `RTX + ${sRef.current.mult}x mix${mixOf(sRef.current)}, RTX video showed ${rtxFrames}` : sRef.current.vsr ? "RTX" : `${sRef.current.mult === 0 ? "match screen" : `${sRef.current.mult}x`} ${v2() ? "v2" : `mix${mixOf(sRef.current)}`}`}`);
-          madeD = madeTot;
+          log(`frames last 10 s: engine ${v2() ? `v2 (delay about ${Math.round(latMs)} ms, jitter buffer ${sRef.current.jitterMs ?? 6} ms, quality ${(sRef.current.autoQ ?? true) ? `L${tuner.level}` : "manual"}, scene cuts ${cuts}${ls ? `, motion ${Math.round(ls.motionPx)} px, strength ${Math.round(ls.strength * 100)}%, bad match ${Math.round(ls.badFraction * 100)}%` : ""})` : "v1"}${glLost ? ", WebGL context LOST (picture shown directly)" : ""}, Xbox sent ${diagSent}, shown ${recent(out, now)} FPS (made ${Math.round((madeTot - madeD) / 10)}/s)${(() => { const o = outMs + (outAt ? now - Math.max(outAt, diagAt) : 0); return o > 200 ? `, tabbed out ${(o / 1000).toFixed(1)} s of these 10 s` : ""; })()}${sRef.current.pace ? `, pacing moved ${paced} frames, ${lateN} late` : ""}, ${diagNew} new (${diagEarly} right after another), ${diagDup} repeated, cadence ${slotSrc} slot ${par} ${all60 ? "60" : "30"} change ${chg[0].toFixed(1)}/${chg[1].toFixed(1)} resyncs ${resyncs}, change p25 ${at(0.25)} p50 ${at(0.5)} p75 ${at(0.75)} max ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}, ${rtxFg() ? `RTX + ${sRef.current.mult}x mix${mixOf(sRef.current)}, RTX video showed ${rtxFrames}` : sRef.current.vsr ? "RTX" : `${sRef.current.mult === 0 ? "match screen" : `${sRef.current.mult}x`} ${v2() ? "v2" : `mix${mixOf(sRef.current)}`}`}`);
+          madeD = madeTot; outMs = 0;
         }
         if (diagAt) { const av = (a: number, n: number) => (n ? (a / n).toFixed(1) : "-");
           log(`timing last 10 s: page draws ${Math.round(perf.rafs / 10)}/s (${perf.miss} late for the screen), frame work avg ${av(perf.cpu, perf.cpuN)} ms max ${perf.cpuMax.toFixed(1)}, Xbox frame check avg ${av(perf.chk, perf.chkN)} ms max ${perf.chkMax.toFixed(1)} (${perf.chkN}x), upload avg ${av(perf.up, perf.upN)} ms, graphics card per made frame ${gpuTimer ? `${av(perf.gpu, perf.gpuN)} ms` : "not measurable"}, output ${curW}x${curH}`); }
@@ -668,6 +668,11 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       } catch (e) { glDead = true; reportGta6Error("restore frame generation after a graphics reset (the Xbox picture stays shown directly)", e); }
     };
     // Window/tab hidden: stop drawing. On return, start the pacer fresh so it does not try to catch up.
+    // Tab-out recorder: alt-tab / clicking another window (not only minimizing) is logged with its length, and
+    // each 10 s frames line says how much of it was spent tabbed out, so a low window can be explained.
+    let outAt = 0, outMs = 0;
+    const onBlur = () => { if (!outAt) { outAt = performance.now(); log("tabbed out: Opti Gods lost focus"); } };
+    const onFocus = () => { if (!outAt) return; const now = performance.now(); outMs += now - Math.max(outAt, diagAt); log(`tabbed back in after ${((now - outAt) / 1000).toFixed(1)} s`); outAt = 0; };
     const onVis = () => {
       if (document.hidden) { cancelAnimationFrame(raf); raf = 0; log("hidden: drawing paused"); return; }
       if (raf) return;
@@ -678,11 +683,13 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     cv.addEventListener("webglcontextlost", onLost);
     cv.addEventListener("webglcontextrestored", onRestored);
     document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("blur", onBlur); window.addEventListener("focus", onFocus);
     layerReset.current = () => { fg.reset(); pacer.reset(); fg2?.reset(); pairKey2 = ""; statCutKey = ""; v2Ready = false; prev = null; lastKey = ""; log("unfreeze: frame generation and pacing reset"); };
     raf = requestAnimationFrame(draw);
     return () => {
       layerReset.current = null; window.clearTimeout(uncTimer); uncCh.port1.onmessage = null; uncCh.port1.close();
       cv.removeEventListener("webglcontextlost", onLost); cv.removeEventListener("webglcontextrestored", onRestored); document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("blur", onBlur); window.removeEventListener("focus", onFocus);
       cancelAnimationFrame(raf); fg.destroy(); try { fg2?.dispose(); ftex.forEach(t => gl2.deleteTexture(t)); } catch { /* context gone */ }
       try { genW?.close?.(); gen?.stop?.(); capTrack?.stop?.(); } catch { /* already stopped */ }
       if (rv) rv.srcObject = null;
