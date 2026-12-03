@@ -930,13 +930,75 @@ pub async fn open_msi_utility(app: tauri::AppHandle, args: ProToolArgs) -> Resul
 /// "Smooth Motion - Enable" from NVIDIA Profile Inspector's Reference.xml: 0 off, 1 on.
 const SMOOTH_MOTION_ID: u32 = 0xB0D3_84C0;
 
+/// Smooth Motion is a global NVIDIA setting (it affects every game), so Opti Gods saves the value it had
+/// before turning it on, to disk at the moment of the change, and puts it back when streaming stops, the
+/// GTA 6 tab is left, the app exits, or (after a crash) the next launch. "none" = the setting was not set.
+#[cfg(windows)]
+fn smooth_motion_saved_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("gg.optigods.desktop").join("smooth-motion-restore.txt"))
+}
+
+/// Puts back the saved pre-Opti Gods Smooth Motion value, then deletes the saved value.
+/// Ok(None) = nothing was saved (nothing to restore).
+#[cfg(windows)]
+pub fn smooth_motion_restore_blocking() -> Result<Option<bool>, String> {
+    let Some(path) = smooth_motion_saved_path() else { return Ok(None) };
+    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(None) };
+    let before = text.trim().parse::<u32>().unwrap_or(0); // "none" (not set) = the driver default, off
+    let _busy = acquire_nvidia_mutation()?;
+    let got = nvidia_profile::global_dword(SMOOTH_MOTION_ID, Some(before))
+        .map_err(|e| format!("Could not put NVIDIA Smooth Motion back to how it was ({e}). Set it in the NVIDIA app: Graphics, Global settings, Smooth Motion."))?;
+    if got.map(|v| (v != 0) != (before != 0)).unwrap_or(false) {
+        return Err("The NVIDIA driver did not keep the Smooth Motion restore. Set it in the NVIDIA app: Graphics, Global settings, Smooth Motion.".into());
+    }
+    let _ = std::fs::remove_file(&path);
+    Ok(Some(before != 0))
+}
+
+/// Restores the global Smooth Motion value Opti Gods changed (stream ended, tab left, or a crash last time).
+#[tauri::command]
+pub async fn nvidia_smooth_motion_restore() -> Result<Option<bool>, String> {
+    #[cfg(windows)]
+    {
+        tokio::task::spawn_blocking(smooth_motion_restore_blocking).await.map_err(|error| format!("Smooth Motion restore failed: {error}"))?
+    }
+    #[cfg(not(windows))]
+    { Ok(None) }
+}
+
 /// on = None reads the current state. Returns None when the driver has no Smooth Motion setting.
+/// Turning it on first saves the previous global value to disk; turning it off puts that value back.
 #[tauri::command]
 pub async fn nvidia_smooth_motion(on: Option<bool>) -> Result<Option<bool>, String> {
     #[cfg(windows)]
     {
+        if on == Some(false) {
+            if let Some(path) = smooth_motion_saved_path() {
+                if path.exists() {
+                    return tokio::task::spawn_blocking(move || {
+                        let before = smooth_motion_restore_blocking()?;
+                        // The value from before was also on: turn it off as asked (nothing left to restore).
+                        if before == Some(true) {
+                            let _busy = acquire_nvidia_mutation()?;
+                            return nvidia_profile::global_dword(SMOOTH_MOTION_ID, Some(0)).map(|g| g.map(|v| v != 0));
+                        }
+                        Ok(Some(false))
+                    }).await.map_err(|error| format!("Smooth Motion task failed: {error}"))?;
+                }
+            }
+        }
         tokio::task::spawn_blocking(move || {
             let _busy = match on { Some(_) => Some(acquire_nvidia_mutation()?), None => None };
+            if on == Some(true) {
+                if let Some(path) = smooth_motion_saved_path() {
+                    if !path.exists() {
+                        let before = nvidia_profile::global_dword(SMOOTH_MOTION_ID, None)?;
+                        if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
+                        std::fs::write(&path, before.map(|v| v.to_string()).unwrap_or_else(|| "none".into()))
+                            .map_err(|e| format!("Could not save the current Smooth Motion value, so it was not changed: {e}"))?;
+                    }
+                }
+            }
             let got = nvidia_profile::global_dword(SMOOTH_MOTION_ID, on.map(u32::from))?;
             if let (Some(want), Some(value)) = (on, got) {
                 if (value != 0) != want {

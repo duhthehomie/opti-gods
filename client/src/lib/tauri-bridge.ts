@@ -1070,9 +1070,13 @@ export const gta6StreamClose = () => invoke<void>("gta6_stream_close");
 export interface Gta6LayerSettings { enabled: boolean; mult: number; method: number; sharpen: number; scale: number; hud: boolean; autoLimit: boolean; vsr?: boolean; out?: number; pace?: boolean; mix?: number; blur?: number; lowDelay?: boolean; presets?: number;
   /** Frame generation engine (Opti Gods player): v2 is the default, v1 the older one. */ engine?: "v1" | "v2";
   /** v2 settings: pacing buffer (ms), occlusion strictness, ghost suppression, character lock, search range, temporal predictor, flow smoothing, HUD protection, HUD zones (0..1, top-left), debug view. */
-  jitterMs?: number; occl?: number; ghost?: number; charLock?: number; searchRange?: number; temporal?: boolean; flowSmooth?: boolean; hudAuto?: boolean; hudZones?: [number, number, number, number][]; debugView?: number }
+  jitterMs?: number; occl?: number; ghost?: number; charLock?: number; searchRange?: number; temporal?: boolean; flowSmooth?: boolean; hudAuto?: boolean; hudZones?: [number, number, number, number][]; debugView?: number;
+  /** Auto quality (steps the motion search down when the screen misses refreshes), adaptive anti-smear (scene cuts, hard scenes), settings version. */
+  autoQ?: boolean; antiSmear?: boolean; fgv?: number }
 /** NVIDIA Smooth Motion on the global NVIDIA profile. on = undefined reads it; null = this driver has no Smooth Motion. */
 export const nvidiaSmoothMotion = (on?: boolean) => invoke<boolean | null>("nvidia_smooth_motion", { on: on ?? null });
+/** Puts back the global Smooth Motion value Opti Gods changed. null = nothing to restore. */
+export const nvidiaSmoothMotionRestore = () => invoke<boolean | null>("nvidia_smooth_motion_restore");
 export const gta6StreamSettings = (s: Gta6LayerSettings) => invoke<void>("gta6_stream_settings", { enabled: s.enabled, mult: s.mult === 0 ? 8 : s.mult, method: Math.min(1, s.method), sharpen: s.sharpen, scale: s.scale, hud: s.hud, autoLimit: s.autoLimit });
 export const gta6StreamStart = () => invoke<void>("gta6_stream_start");
 export const gta6StreamUnfreeze = () => invoke<void>("gta6_stream_unfreeze");

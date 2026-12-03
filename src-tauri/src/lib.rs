@@ -46,6 +46,12 @@ pub fn run() {
                 if commands::gaming_mode::data_dir().join("enabled").exists() {
                     commands::now_playing::ensure_started();
                 }
+                // NVIDIA Smooth Motion left on by a crash or a killed app last time: put the user's value back.
+                std::thread::spawn(|| match commands::misc::smooth_motion_restore_blocking() {
+                    Ok(Some(v)) => log::info!("[smooth_motion] restored the saved global value ({}) after an unclean exit", if v { "on" } else { "off" }),
+                    Ok(None) => {}
+                    Err(err) => log::error!("[smooth_motion] startup restore failed: {err}"),
+                });
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     if let Err(err) = commands::process_lasso::run_forever(handle).await {
@@ -62,6 +68,8 @@ pub fn run() {
                 match event {
                     WindowEvent::Focused(focused) => commands::performance::set_monitoring_focus(*focused),
                     WindowEvent::Destroyed => {
+                        // App exit: put the global NVIDIA Smooth Motion value back if Opti Gods changed it.
+                        if let Err(err) = commands::misc::smooth_motion_restore_blocking() { log::error!("[smooth_motion] exit restore failed: {err}"); }
                         commands::performance::shutdown_diagnostics();
                         commands::performance::set_monitoring_focus(false);
                     }
@@ -114,6 +122,7 @@ pub fn run() {
             commands::gta6_stream::gta6_stream_close,
             commands::gta6_stream::gta6_stream_settings,
             commands::misc::nvidia_smooth_motion,
+            commands::misc::nvidia_smooth_motion_restore,
             commands::gta6_stream::gta6_stream_start,
             commands::gta6_stream::gta6_stream_focus,
             commands::gta6_stream::gta6_stream_unfreeze,

@@ -5,6 +5,9 @@
 // Opti Gods changes to the original: output-size changes no longer throw away the motion data,
 // reset() for a new stream, motion blur (RSMB style) along the chosen motion, and the pacer keeps a
 // frame id (slots are reused) and a scene-cut flag per frame.
+// Polish pass (Claude prompt 2): pollStats() async per-pair stats (scene cuts / menus / loading screens
+// are shown without interpolation and reset the motion history; hard pairs get less interpolation to cut
+// smearing), AutoTuner (steps quality down on missed vsyncs), adaptiveStrength setting.
 //
 // What changes vs v1:
 //  1. Two flow fields (A→B and B→A) instead of one symmetric field, so every generated pixel can be
@@ -244,6 +247,7 @@ uniform int u_zoneCount;
 uniform int u_uploadFlipY;
 uniform int u_debug;
 uniform float u_blur;
+uniform float u_strength;
 in vec2 v_uv;
 out vec4 o;
 
@@ -326,6 +330,8 @@ void main() {
   }
 
   if (u_debug == 4) { o = vec4(mix(catmull(u_A, uv).rgb * 0.5, vec3(1.0, 0.2, 0.8), hud), 1.0); return; }
+  // Motion blur follows the anti-smear strength (none on a scene cut, less in hard scenes) and never touches the HUD.
+  float blurAmt = u_blur * u_strength * (1.0 - hud);
   if (u_debug == 1) {
     vec2 f = texture(u_fwd, uv).xy * u_videoPx / 40.0;
     o = vec4(0.5 + 0.5 * clamp(f.x, -1.0, 1.0), 0.5 + 0.5 * clamp(f.y, -1.0, 1.0),
@@ -335,7 +341,7 @@ void main() {
 
   // Real frames take the same resample path as generated ones → no sharpness pulse.
   // (With motion blur on they go through the blur too, so every frame has the same blur.)
-  if (u_blur <= 0.001) {
+  if (blurAmt <= 0.001) {
     if (u_t <= 0.0001) { o = catmull(u_A, uv); return; }
     if (u_t >= 0.9999) { o = catmull(u_B, uv); return; }
   }
@@ -376,26 +382,27 @@ void main() {
   if (u_debug == 3) { o = vec4(1.0 - vA, 1.0 - vB, 0.0, 1.0); return; }
 
   // Occlusion-aware weights; poor matches collapse toward the nearer frame instead of ghosting.
-  float conf = 1.0 - smoothstep(0.03, 0.12, err);
+  // u_strength < 1 on hard scenes (whole-frame confidence low): collapse harder to the nearer frame.
+  float conf = (1.0 - smoothstep(0.03, 0.12, err)) * u_strength;
   float kexp = mix(u_ghost, 1.0, conf);
   float wA = pow((1.0 - t) * vA + 1e-3, kexp);
   float wB = pow(t * vB + 1e-3, kexp);
   vec4 col = (catmull(u_A, uv + a) * wA + catmull(u_B, uv + b) * wB) / (wA + wB);
 
-  // Motion blur along the motion (like RSMB): 5 samples over a window of u_blur * 0.5 game frames
+  // Motion blur along the motion (like RSMB): 5 samples over a window of blurAmt * 0.5 game frames
   // around t, each placed and weighted the same way as the main sample.
-  if (u_blur > 0.001 && pick < 9) {
+  if (blurAmt > 0.001 && pick < 9) {
     vec2 q = uv + OFFS[pick] * u_flowTexel;
     vec2 f01 = texture(u_fwd, q).xy, f10 = texture(u_bwd, q).xy;
     vec4 acc = vec4(0.0);
     for (int k = 0; k < 5; k++) {
-      float tk = clamp(t + (float(k) - 2.0) * 0.125 * u_blur, 0.0, 1.0);
+      float tk = clamp(t + (float(k) - 2.0) * 0.125 * blurAmt, 0.0, 1.0);
       vec2 ak = -(1.0 - tk) * tk * f01 + tk * tk * f10;
       vec2 bk = (1.0 - tk) * (1.0 - tk) * f01 - tk * (1.0 - tk) * f10;
       float ka = pow((1.0 - tk) * vA + 1e-3, kexp), kb = pow(tk * vB + 1e-3, kexp);
       acc += (texture(u_A, uv + ak) * ka + texture(u_B, uv + bk) * kb) / (ka + kb);
     }
-    col = mix(col, acc * 0.2, clamp(u_blur * 1.5, 0.0, 1.0));
+    col = mix(col, acc * 0.2, clamp(blurAmt * 1.5, 0.0, 1.0));
   }
 
   if (hud > 0.0) {
@@ -453,6 +460,21 @@ export interface FramegenV2Settings {
   debugView: 0 | 1 | 2 | 3 | 4;
   /** 0..1 — motion blur along the motion (RSMB style); 0 = off. */
   blur: number;
+  /** Scene-cut detection + whole-frame anti-smear (reads back a tiny stats texture asynchronously). */
+  adaptiveStrength?: boolean;
+}
+
+export interface FramegenStats {
+  /** Mean block-match error of the pair (0..1). */
+  meanError: number;
+  /** Share of textured blocks with a poor match (0..1). */
+  badFraction: number;
+  /** Median camera/scene motion in video pixels per game frame. */
+  motionPx: number;
+  /** 0..1 interpolation strength used for this pair. */
+  strength: number;
+  /** True when the pair was a cut/menu/loading switch — shown without interpolation. */
+  sceneCut: boolean;
 }
 
 /** Starting guesses for a GTA-style HUD (minimap bottom-left, money/wanted top-right). Tune in the UI. */
@@ -474,6 +496,7 @@ export const DEFAULT_FG2: FramegenV2Settings = {
   uploadFlipY: false,
   debugView: 0,
   blur: 0,
+  adaptiveStrength: true,
 };
 
 // ───────────────────────────────── engine ─────────────────────────────────
@@ -496,6 +519,12 @@ export class FramegenV2 {
   private mid: Tex | null = null;
   private hasPrevFlow = false;
   private vw = 0; private vh = 0; private ow = 0; private oh = 0;
+  private pbo: WebGLBuffer;
+  private fence: WebGLSync | null = null;
+  private statsW = 0; private statsH = 0;
+  private strength = 1;
+  /** Latest pair statistics (null until the first readback completes). */
+  lastStats: FramegenStats | null = null;
 
   constructor(gl: WebGL2RenderingContext, private slotCount = 4) {
     this.gl = gl;
@@ -508,6 +537,46 @@ export class FramegenV2 {
     this.program('cas', FS_CAS);
     this.vao = gl.createVertexArray()!;
     this.zero = this.makeTex(1, 1, gl.RGBA16F);
+    this.pbo = gl.createBuffer()!;
+  }
+
+  /**
+   * Call once per animation frame (cheap, never blocks). When the async readback for the current
+   * pair is ready, it updates strength / scene-cut state and returns the new stats.
+   */
+  pollStats(): FramegenStats | null {
+    const gl = this.gl;
+    if (!this.fence) return null;
+    const st = gl.clientWaitSync(this.fence, 0, 0);
+    if (st === gl.TIMEOUT_EXPIRED) return null;
+    gl.deleteSync(this.fence);
+    this.fence = null;
+    if (st === gl.WAIT_FAILED) return null;
+    const n = this.statsW * this.statsH;
+    if (!n) return null;
+    const data = new Float32Array(n * 4);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.pbo);
+    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, data);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    let sum = 0, bad = 0, textured = 0;
+    const mot: number[] = [];
+    for (let i = 0; i < n; i++) {
+      const fx = data[i * 4] * this.vw, fy = data[i * 4 + 1] * this.vh;
+      const sad = data[i * 4 + 2], flat = data[i * 4 + 3];
+      sum += sad;
+      mot.push(Math.hypot(fx, fy));
+      if (flat < 0.5) { textured++; if (sad > 0.08) bad++; }
+    }
+    mot.sort((a, b) => a - b);
+    const meanError = sum / n;
+    const badFraction = textured ? bad / textured : 0;
+    const sceneCut = meanError > 0.16 || badFraction > 0.7;
+    const strength = sceneCut ? 0 : 1 - 0.75 * smooth(0.2, 0.55, badFraction);
+    this.strength = strength;
+    // A cut invalidates the motion history and shows the pair without interpolation.
+    if (sceneCut) this.hasPrevFlow = false;
+    this.lastStats = { meanError, badFraction, motionPx: mot[mot.length >> 1] ?? 0, strength, sceneCut };
+    return this.lastStats;
   }
 
   /** Call whenever video or output size changes (cheap no-op otherwise). */
@@ -536,7 +605,7 @@ export class FramegenV2 {
   }
 
   /** A new stream (or engine switch): the next pair starts without last pair's motion. */
-  reset() { this.hasPrevFlow = false; }
+  reset() { this.hasPrevFlow = false; this.strength = 1; if (this.fence) { this.gl.deleteSync(this.fence); this.fence = null; } }
 
   /** Call once per NEW real game frame, right after uploading it into frameTex[slot]. */
   buildPyramid(slot: number, frameTex: WebGLTexture) {
@@ -583,6 +652,21 @@ export class FramegenV2 {
     this.cur = next;
     this.hasPrevFlow = true;
 
+    // Async stats readback of the coarsest A→B level (≈60×34 texels, no pipeline stall).
+    if (s.adaptiveStrength !== false && !this.fence) {
+      const c = this.flow[0][LEVELS - 1];
+      gl.bindFramebuffer(gl.FRAMEBUFFER, c.fbo);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.pbo);
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, c.w * c.h * 16, gl.STREAM_READ);
+      gl.readPixels(0, 0, c.w, c.h, gl.RGBA, gl.FLOAT, 0);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      this.fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      this.statsW = c.w; this.statsH = c.h;
+    } else if (s.adaptiveStrength === false) {
+      this.strength = 1;
+    }
+
     if (s.hudAuto) {
       const p = this.use('hud');
       const dst = this.hud[1 - this.hudIdx];
@@ -624,6 +708,7 @@ export class FramegenV2 {
     gl.uniform1i(this.u(p, 'u_uploadFlipY'), s.uploadFlipY ? 1 : 0);
     gl.uniform1i(this.u(p, 'u_debug'), s.debugView);
     gl.uniform1f(this.u(p, 'u_blur'), s.debugView ? 0 : Math.max(0, Math.min(1, s.blur)));
+    gl.uniform1f(this.u(p, 'u_strength'), s.adaptiveStrength === false ? 1 : this.strength);
     this.draw(this.mid!);
 
     p = this.use('cas');
@@ -641,6 +726,8 @@ export class FramegenV2 {
     this.freeSized();
     const gl = this.gl;
     this.freeTex(this.zero);
+    if (this.fence) gl.deleteSync(this.fence);
+    gl.deleteBuffer(this.pbo);
     Object.values(this.progs).forEach((p) => gl.deleteProgram(p));
     gl.deleteVertexArray(this.vao);
   }
@@ -709,6 +796,56 @@ export class FramegenV2 {
     this.hud.forEach((t) => this.freeTex(t));
     if (this.mid) this.freeTex(this.mid);
     this.pyr = []; this.flow = [[], []]; this.refined = [[], []]; this.hud = []; this.mid = null;
+  }
+}
+
+function smooth(a: number, b: number, x: number) {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
+
+// ───────────────────────────────── auto quality ─────────────────────────────────
+
+export interface TuneLevel { searchRange: number; flowSmoothing: boolean }
+
+/**
+ * Keeps output perfectly smooth on any GPU without user tweaking. Watches for missed vsyncs:
+ * >3% missed over 2 s → one step cheaper; clean for 15 s → one step better.
+ */
+export class AutoTuner {
+  level = 0;
+  /** Lowest level auto quality may use (Low-end GPU preset = 2): the level never goes below this. */
+  minLevel = 0;
+  private missed = 0;
+  private total = 0;
+  private windowStart = 0;
+  private goodSince = 0;
+  constructor(public levels: TuneLevel[] = [
+    { searchRange: 10, flowSmoothing: true },
+    { searchRange: 8, flowSmoothing: true },
+    { searchRange: 7, flowSmoothing: true },
+    { searchRange: 6, flowSmoothing: false },
+  ]) {}
+
+  /** Call every animation frame. Returns true when the level changed. */
+  onFrame(now: number, deltaMs: number, vsyncMs: number): boolean {
+    if (!this.windowStart) { this.windowStart = now; this.goodSince = now; }
+    const floor = Math.min(this.minLevel, this.levels.length - 1);
+    if (this.level < floor) { this.level = floor; this.goodSince = now; return true; }
+    if (document.hidden || deltaMs > 250) { this.windowStart = now; this.missed = this.total = 0; return false; }
+    this.total++;
+    if (deltaMs > vsyncMs * 1.5) this.missed++;
+    if (now - this.windowStart < 2000) return false;
+    const rate = this.total ? this.missed / this.total : 0;
+    this.windowStart = now; this.missed = 0; this.total = 0;
+    if (rate > 0.03 && this.level < this.levels.length - 1) { this.level++; this.goodSince = now; return true; }
+    if (rate > 0.005) { this.goodSince = now; return false; }
+    if (now - this.goodSince > 15000 && this.level > floor) { this.level--; this.goodSince = now; return true; }
+    return false;
+  }
+
+  apply(s: FramegenV2Settings): FramegenV2Settings {
+    return { ...s, ...this.levels[this.level] };
   }
 }
 

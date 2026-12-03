@@ -9,6 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::webview::{PageLoadEvent, WebviewBuilder};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl};
 
+/// Same as the main window's additionalBrowserArgs in tauri.conf.json (keep the two in step).
+const WEBVIEW2_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --force_high_performance_gpu";
+
 const LABEL: &str = "gta6-stream";
 const XBOX_URL: &str = "https://www.xbox.com/play/consoles/remote-play";
 const LAYER_JS: &str = include_str!("gta6_stream.js");
@@ -56,6 +59,9 @@ pub async fn gta6_stream_open(app: AppHandle, x: f64, y: f64, w: f64, h: f64) ->
     let url = XBOX_URL.parse().map_err(|e| format!("bad url: {e}"))?;
     let app_nav = app.clone();
     let builder = WebviewBuilder::new(LABEL, WebviewUrl::External(url))
+        // Must match the main window's additionalBrowserArgs (tauri.conf.json): WebView2 refuses to open a
+        // second view on the same profile with different browser arguments.
+        .additional_browser_args(WEBVIEW2_ARGS)
         .initialization_script(LAYER_JS)
         .on_navigation(move |u| {
             if u.host_str() != Some("og-cmd.invalid") { return true; }
