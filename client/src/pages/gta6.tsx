@@ -295,8 +295,9 @@ export default function Gta6Page() {
     await new Promise(r => window.setTimeout(r, 700));
     try { await gta6UncappedRestart(on); } catch (e) { setRestarting(false); reportGta6Error("restart for Uncapped mode", e); }
   };
-  // Presets never restart the app: Capped/Uncapped is its own button. Max FPS = 8x (capped to the screen while Capped).
-  const togglePreset = (bit: number) => set(presetSettings(pre ^ bit));
+  // Other presets never restart the app: Capped/Uncapped is its own button. Max FPS = 8x (capped to the screen while Capped).
+  // Turning Max FPS on while Capped asks to restart into Uncapped (8x is above the screen); "Not now" keeps 8x capped to the screen.
+  const togglePreset = (bit: number) => (bit === 2 && !(pre & 2) ? withMode : set)(presetSettings(pre ^ bit));
   // Capped / Uncapped button: shows the mode the app is really running in; a click asks to restart into the other one.
   const uncActive = !!unc?.active;
   const toggleUnc = () => { if (unc) setRsAsk({ on: !uncActive, p: {} }); };

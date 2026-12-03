@@ -261,7 +261,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     // 1% low: the slowest 1% of frame-to-frame gaps on screen over the last few seconds.
     // Timing for the error log (every 10 s): where each frame's time goes, to find what holds the FPS down.
     const perf = { chk: 0, chkMax: 0, chkN: 0, up: 0, upN: 0, cpu: 0, cpuMax: 0, cpuN: 0, rafs: 0, miss: 0, gpu: 0, gpuN: 0 };
-    let shownTot = 0;
+    let shownTot = 0, madeTot = 0, madeT0 = 0, madeD = 0, picDirty = false;
     const shown = (now: number) => { shownTot++; if (lastOut && now - lastOut < 500) { gaps.push(now - lastOut); if (gaps.length > 600) gaps.shift(); } lastOut = now; out.push(now); };
     const low1 = () => { if (gaps.length < 20) return 0; const q = gaps.slice().sort((x, y) => y - x); return 1000 / q[Math.floor(q.length / 100)]; };
     const RATES = [60, 75, 90, 100, 120, 144, 165, 170, 175, 180, 200, 240, 280, 300, 360];
@@ -407,7 +407,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       raf = requestAnimationFrame(draw);
       // Uncapped mode check: how often the page may draw. Above the screen's Hz = screen sync is really off.
       perf.rafs++; if (!uncappedRun && rafLast && hz && now - rafLast > 1.5 * (1000 / hz) && now - rafLast < 300) perf.miss++;
-      if (uncappedRun) { rafN++; if (!rafT0) { rafT0 = now; shownT0 = shownTot; } else if (now - rafT0 >= 5000) { const outN = shownTot - shownT0; shownT0 = shownTot; log(`uncapped check: page draws ${Math.round(rafN * 1000 / (now - rafT0))}/s, new frames shown ${Math.round(outN * 1000 / (now - rafT0))}/s (screen ${savedHz() || "?"} Hz)`); rafN = 0; rafT0 = now; } }
+      if (uncappedRun) { rafN++; if (!rafT0) { rafT0 = now; shownT0 = shownTot; madeT0 = madeTot; } else if (now - rafT0 >= 5000) { const outN = shownTot - shownT0, madeN = madeTot - madeT0; shownT0 = shownTot; madeT0 = madeTot; log(`uncapped check: page draws ${Math.round(rafN * 1000 / (now - rafT0))}/s, frames made ${Math.round(madeN * 1000 / (now - rafT0))}/s, new frames on screen ${Math.round(outN * 1000 / (now - rafT0))}/s (screen ${savedHz() || "?"} Hz)`); rafN = 0; rafT0 = now; } }
       if (rafLast > 0 && now - rafLast > 300 && document.visibilityState === "visible" && now - connectedAt.current > 5000) log(`freeze: this PC paused the picture for ${Math.round(now - rafLast)} ms (video from the Xbox ${now - lastArrive < 300 ? "kept coming" : "also stopped"})`);
       if (uncappedRun) hz = savedHz() || 60;
       else if (rafLast) { dts.push(now - rafLast); if (dts.length > 120) dts.shift(); if (dts.length >= 60) {
@@ -419,12 +419,16 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       } }
       raf1.push(now);
       rafLast = now;
+      // FPS counter = frames that reach the screen: a new picture counts once at the next page draw, so frames
+      // made between page draws (Uncapped) and overwritten before the screen picks them up are not counted.
+      if (picDirty) { picDirty = false; shown(now); }
       if (now - diagAt > 10000 && video) {
         if (diagAt) {
           const q = diagMotion.slice().sort((x, y) => x - y), at = (f: number) => q.length ? q[Math.min(q.length - 1, Math.floor(q.length * f))] : 0;
           if (v2() && glErrs < 5) { const er = gl2.getError(); if (er) { glErrs++; log(`frame gen v2 WebGL error ${er}`); } }
           const ls = fg2?.lastStats;
-          log(`frames last 10 s: engine ${v2() ? `v2 (delay about ${Math.round(latMs)} ms, jitter buffer ${sRef.current.jitterMs ?? 6} ms, quality ${(sRef.current.autoQ ?? true) ? `L${tuner.level}` : "manual"}, scene cuts ${cuts}${ls ? `, motion ${Math.round(ls.motionPx)} px, strength ${Math.round(ls.strength * 100)}%, bad match ${Math.round(ls.badFraction * 100)}%` : ""})` : "v1"}${glLost ? ", WebGL context LOST (picture shown directly)" : ""}, Xbox sent ${diagSent}, shown ${recent(out, now)} FPS${sRef.current.pace ? `, pacing moved ${paced} frames, ${lateN} late` : ""}, ${diagNew} new (${diagEarly} right after another), ${diagDup} repeated, cadence ${slotSrc} slot ${par} ${all60 ? "60" : "30"} change ${chg[0].toFixed(1)}/${chg[1].toFixed(1)} resyncs ${resyncs}, change p25 ${at(0.25)} p50 ${at(0.5)} p75 ${at(0.75)} max ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}, ${rtxFg() ? `RTX + ${sRef.current.mult}x mix${mixOf(sRef.current)}, RTX video showed ${rtxFrames}` : sRef.current.vsr ? "RTX" : `${sRef.current.mult === 0 ? "match screen" : `${sRef.current.mult}x`} ${v2() ? "v2" : `mix${mixOf(sRef.current)}`}`}`);
+          log(`frames last 10 s: engine ${v2() ? `v2 (delay about ${Math.round(latMs)} ms, jitter buffer ${sRef.current.jitterMs ?? 6} ms, quality ${(sRef.current.autoQ ?? true) ? `L${tuner.level}` : "manual"}, scene cuts ${cuts}${ls ? `, motion ${Math.round(ls.motionPx)} px, strength ${Math.round(ls.strength * 100)}%, bad match ${Math.round(ls.badFraction * 100)}%` : ""})` : "v1"}${glLost ? ", WebGL context LOST (picture shown directly)" : ""}, Xbox sent ${diagSent}, shown ${recent(out, now)} FPS (made ${Math.round((madeTot - madeD) / 10)}/s)${sRef.current.pace ? `, pacing moved ${paced} frames, ${lateN} late` : ""}, ${diagNew} new (${diagEarly} right after another), ${diagDup} repeated, cadence ${slotSrc} slot ${par} ${all60 ? "60" : "30"} change ${chg[0].toFixed(1)}/${chg[1].toFixed(1)} resyncs ${resyncs}, change p25 ${at(0.25)} p50 ${at(0.5)} p75 ${at(0.75)} max ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}, ${rtxFg() ? `RTX + ${sRef.current.mult}x mix${mixOf(sRef.current)}, RTX video showed ${rtxFrames}` : sRef.current.vsr ? "RTX" : `${sRef.current.mult === 0 ? "match screen" : `${sRef.current.mult}x`} ${v2() ? "v2" : `mix${mixOf(sRef.current)}`}`}`);
+          madeD = madeTot;
         }
         if (diagAt) { const av = (a: number, n: number) => (n ? (a / n).toFixed(1) : "-");
           log(`timing last 10 s: page draws ${Math.round(perf.rafs / 10)}/s (${perf.miss} late for the screen), frame work avg ${av(perf.cpu, perf.cpuN)} ms max ${perf.cpuMax.toFixed(1)}, Xbox frame check avg ${av(perf.chk, perf.chkN)} ms max ${perf.chkMax.toFixed(1)} (${perf.chkN}x), upload avg ${av(perf.up, perf.upN)} ms, graphics card per made frame ${gpuTimer ? `${av(perf.gpu, perf.gpuN)} ms` : "not measurable"}, output ${curW}x${curH}`); }
@@ -552,7 +556,9 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       try { const ps = fg2.pollStats(); if (ps?.sceneCut) { cutAt = now; cuts++; statCutKey = pairKey2; } } catch (e) { log(`frame gen v2 stats: ${String(e)}`); }
       render2(now);
       // Uncapped: keep making frames between refreshes (stops by itself when Uncapped is turned off).
-      if (mult === UNCAPPED && !uncappedRun && !uncOn && !document.hidden) { uncOn = true; uncLast = 0; uncCh.port2.postMessage(0); }
+      // Uncapped mode run (5.2.152 log: the page only drew 60-113 times a second there, in uneven bursts, so 4x showed
+      // ~60): every frame gen multiplier makes its frames on this even clock instead of waiting for page draws.
+      if ((uncappedRun ? mult !== 1 : mult === UNCAPPED) && !uncOn && !document.hidden) { uncOn = true; uncLast = 0; uncCh.port2.postMessage(0); }
     };
     // One frame for this exact moment. Called every screen refresh, and in Uncapped also between refreshes.
     const render2 = (now: number) => {
@@ -598,7 +604,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         v2Ready = true; latMs = smp.latencyMs;
         effM = mult === 1 ? 1 : uncappedRun ? runMult(mult) : mult === UNCAPPED ? 8 : mult === 0 ? Math.round((hz / srcN) * 10) / 10 : Math.min(mult, Math.round((hz / srcN) * 10) / 10);
         if (pic !== lastKey) {
-          lastKey = pic; shown(now);
+          lastKey = pic; madeTot++; picDirty = true;
           if (rtxWas) { try { feed(now); } catch (e) { rtxFail = true; log(`RTX + frame gen feed: ${String(e)}`); } }
         }
       } catch (e) { reportGta6Error("frame gen v2", e); }
@@ -607,8 +613,9 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     // It sleeps with a short timer while the next frame is more than 2 ms away, so it does not spin a CPU core.
     uncCh.port1.onmessage = () => {
       const S = sRef.current;
-      if ((S.mult | 0) !== UNCAPPED || !v2() || direct() || document.hidden || !raf) { uncOn = false; return; }
-      const now = performance.now(), every = 1000 / (Math.max(24, srcN) * 8);
+      const m = S.mult | 0;
+      if (!(uncappedRun ? m !== 1 : m === UNCAPPED) || !v2() || direct() || document.hidden || !raf) { uncOn = false; return; }
+      const now = performance.now(), every = 1000 / (Math.max(24, srcN) * (uncappedRun ? runMult(m) : 8));
       if (now - uncLast >= every - 0.25) { uncLast = now; render2(now); }
       const wait = every - (performance.now() - uncLast);
       if (wait > 2) uncTimer = window.setTimeout(() => uncCh.port2.postMessage(0), Math.max(0, wait - 1.5)); else uncCh.port2.postMessage(0);
