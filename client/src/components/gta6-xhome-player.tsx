@@ -1,4 +1,4 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from "react";
 import { Player, ApiClient, Gamepad } from "@/lib/xcloud-player.js";
 import { gta6XhomeLogin, gta6XhomeRequest, gta6XhomeTransferToken, type Gta6LayerSettings } from "@/lib/tauri-bridge";
 import { logGta6Action, reportGta6Error } from "@/lib/gta6-errors";
@@ -11,7 +11,7 @@ import { FrameGen } from "@/lib/gta6-framegen";
  * the MIT-licensed xbox-xcloud-player; every server call goes through the native app.
  */
 export type XhomePlayerHandle = { start: () => Promise<void>; stop: () => Promise<void>; unfreeze: () => void; fullscreen: (on: boolean) => void; controller: (on: boolean) => void };
-type Props = { settings: Gta6LayerSettings; onPlaying: (on: boolean) => void; onStatus: (text: string) => void; onFullscreen: (on: boolean) => void; onGpu?: (gpu: string, motionOk: boolean) => void };
+type Props = { settings: Gta6LayerSettings; onPlaying: (on: boolean) => void; onStatus: (text: string) => void; onFullscreen: (on: boolean) => void; onGpu?: (gpu: string, motionOk: boolean) => void; bar?: ReactNode };
 
 type Json = Record<string, any>;
 const HOLDER_ID = "og-xhome-holder";
@@ -30,7 +30,10 @@ class NativeApiClient extends (ApiClient as any) {
   delete(url: string) { return this.call("DELETE", url, null); }
 }
 
-export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePlayer({ settings, onPlaying, onStatus, onFullscreen, onGpu }, ref) {
+export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePlayer({ settings, onPlaying, onStatus, onFullscreen, onGpu, bar }, ref) {
+  const [isFs, setIsFs] = useState(false);
+  const [showBar, setShowBar] = useState(false);
+  const barHide = useRef(0);
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const sRef = useRef(settings); sRef.current = settings;
@@ -141,7 +144,9 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     const SW = 96, SH = 54, GX = 12, GY = 6;
     const sample = document.createElement("canvas"); sample.width = SW; sample.height = SH; const sctx = sample.getContext("2d", { willReadFrequently: true })!;
     const cell = new Float32Array(GX * GY);
-    let diagAt = 0, diagMax = 0, diagDup = 0, diagNew = 0;
+    const sorted = new Float32Array(GX * GY);
+    let diagAt = 0, diagMax = 0, diagDup = 0, diagNew = 0, diagEarly = 0;
+    const diagMotion: number[] = [];
     let video: HTMLVideoElement | null = null, lastU = 0, uMs = 33.3, uCount = 0, prev: Uint8ClampedArray | null = null, raf = 0, lastKey = "", rafLast = 0, hz = 60, tick = 0;
     const sent: number[] = [], uniq: number[] = [], out: number[] = [], dts: number[] = [];
     const recent = (a: number[], now: number) => { while (a.length && now - a[0] > 1000) a.shift(); return a.length; };
@@ -160,10 +165,18 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
             s += v; cell[((y * GY) / SH | 0) * GX + ((x * GX) / SW | 0)] += v;
           }
           const per = (SW / GX) * (SH / GY) * 3;
-          let mx = 0; for (let k = 0; k < cell.length; k++) mx = Math.max(mx, cell[k] / per);
+          let mx = 0; for (let k = 0; k < cell.length; k++) { sorted[k] = cell[k] / per; mx = Math.max(mx, sorted[k]); }
+          sorted.sort(); const md = sorted[sorted.length >> 1];
+          const motion = mx - md; // change in one area above the even, whole-picture encoder noise
           const m = s / (SW * SH * 3);
-          dup = mx < 1.2; cut = m > 40;
-          diagMax = Math.max(diagMax, mx); if (dup) diagDup++; else diagNew++;
+          // The Xbox streams 60 frames a second; at 30 FPS every other frame repeats the last one with
+          // a little extra detail from the encoder. A frame 1 stream frame after a new one must
+          // change clearly to count, so that encoder detail is not taken for game movement.
+          const early = lastU > 0 && now - lastU < 25;
+          dup = early ? !(motion > 6 || md > 6) : !(motion > 1.2 || md > 2.5);
+          cut = m > 40;
+          diagMax = Math.max(diagMax, mx); if (dup) diagDup++; else { diagNew++; if (early) diagEarly++; }
+          if (diagMotion.length < 1200) diagMotion.push(Math.round(motion * 10) / 10);
         }
         prev = d;
       } catch { /* first frames */ }
@@ -180,8 +193,11 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       if (rafLast) { dts.push(now - rafLast); if (dts.length > 120) dts.shift(); if (dts.length >= 60) { const s = dts.slice().sort((x, y) => x - y); hz = Math.round(1000 / s[Math.floor(s.length / 2)]); } }
       rafLast = now;
       if (now - diagAt > 10000 && video) {
-        if (diagAt) log(`frames last 10 s: ${diagNew} new, ${diagDup} repeated, biggest change ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}`);
-        diagAt = now; diagMax = 0; diagDup = 0; diagNew = 0;
+        if (diagAt) {
+          const q = diagMotion.slice().sort((x, y) => x - y), at = (f: number) => q.length ? q[Math.min(q.length - 1, Math.floor(q.length * f))] : 0;
+          log(`frames last 10 s: ${diagNew} new (${diagEarly} right after another), ${diagDup} repeated, change p25 ${at(0.25)} p50 ${at(0.5)} p75 ${at(0.75)} max ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}, ${sRef.current.vsr ? "RTX" : `${sRef.current.mult}x m${sRef.current.method}`}`);
+        }
+        diagAt = now; diagMax = 0; diagDup = 0; diagNew = 0; diagEarly = 0; diagMotion.length = 0;
       }
       if (now - tick > 300) { tick = now; setHud({ fps: recent(uniq, now), sent: recent(sent, now), out: direct() ? recent(uniq, now) : recent(out, now), hz }); }
       const v = sess.current.player?.getVideoElement?.() as HTMLVideoElement | undefined;
@@ -218,7 +234,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
   }, []);
 
   useEffect(() => {
-    const f = () => onFullscreen(document.fullscreenElement === box.current);
+    const f = () => { const on = document.fullscreenElement === box.current; setIsFs(on); setShowBar(false); onFullscreen(on); };
     document.addEventListener("fullscreenchange", f);
     return () => document.removeEventListener("fullscreenchange", f);
   }, [onFullscreen]);
@@ -233,8 +249,25 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
 
   return (
     <div ref={box} tabIndex={-1} data-testid="gta6-own-player" className="relative h-full w-full overflow-hidden rounded-2xl bg-black outline-none"
-      onDoubleClick={() => { if (document.fullscreenElement) void document.exitFullscreen(); else void box.current?.requestFullscreen().catch(() => {}); }}>
+      onMouseMove={e => {
+        if (!isFs) return;
+        const r = box.current!.getBoundingClientRect();
+        // Fullscreen: move the mouse to the top middle of the screen to show the Opti Gods bar.
+        const near = e.clientY - r.top < 90 && Math.abs(e.clientX - (r.left + r.width / 2)) < r.width * 0.3;
+        if (near) { window.clearTimeout(barHide.current); setShowBar(true); }
+        else if (showBar && e.clientY - r.top > 140) { window.clearTimeout(barHide.current); barHide.current = window.setTimeout(() => setShowBar(false), 700); }
+      }}
+      onDoubleClick={e => { if ((e.target as HTMLElement).closest("[data-og-bar]")) return; if (document.fullscreenElement) void document.exitFullscreen(); else void box.current?.requestFullscreen().catch(() => {}); }}>
       <div id={HOLDER_ID} className="absolute inset-0" />
+      {isFs && bar && (
+        <div data-og-bar="true" data-testid="gta6-fs-bar" onMouseEnter={() => window.clearTimeout(barHide.current)}
+          className={"absolute left-1/2 top-0 z-20 -translate-x-1/2 transition-all duration-200 " + (showBar ? "translate-y-0 opacity-100" : "pointer-events-none -translate-y-full opacity-0")}>
+          <div className="mt-2 flex items-center gap-2 rounded-full px-2 py-1.5" style={{ background: "rgba(29,0,46,.92)", border: "1px solid rgba(255,90,170,.5)" }}>
+            {bar}
+            <button type="button" data-testid="button-gta6-fs-exit" onClick={() => { if (document.fullscreenElement) void document.exitFullscreen(); }} className="rounded-full px-3 py-1 text-xs font-bold text-white" style={{ background: "#d4121f" }}>Exit fullscreen</button>
+          </div>
+        </div>
+      )}
       <canvas ref={canvas} className="pointer-events-none absolute left-0 top-0" style={{ display: "none" }} />
       {settings.hud && sess.current.player && (
         <div className="pointer-events-none absolute right-3 top-2 rounded bg-black/60 px-2 py-1 text-right font-mono text-[11px] text-white" data-testid="gta6-own-fps">
