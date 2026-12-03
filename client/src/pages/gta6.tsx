@@ -187,14 +187,21 @@ export default function Gta6Page() {
     );
   }
   // The Microsoft page only knows one method, so it follows the strongest mode turned on.
-  const set = (p: Partial<Gta6LayerSettings>) => setS(prev => ({ ...prev, ...p, ...(p.mix !== undefined ? { method: methodOf(p.mix) } : {}) }));
+  // Changing one of the settings a preset controls by hand turns the presets off (their buttons go dark).
+  const set = (p: Partial<Gta6LayerSettings>) => setS(prev => ({ ...prev, ...p, ...(p.mix !== undefined ? { method: methodOf(p.mix) } : {}),
+    ...(p.presets === undefined && ["mult", "pace", "autoLimit", "mix", "blur", "lowDelay"].some(k => k in p) ? { presets: 0 } : {}) }));
   const mix = mixOf(s);
   const MIXES = [MIX_ALL, MIX_TRACK, MIX_AWARE, MIX_BLEND];
   const shortMix = (m: number) => (m === MIX_ALL ? "All 3 modes" : mixName(m));
-  // Presets light up red while the current settings match them.
-  const smoothOn = s.enabled && s.mult === 8 && !!s.pace && s.autoLimit && mix === MIX_ALL;
-  const maxOn = s.enabled && s.mult === 8 && !!s.pace && !s.autoLimit && mix === MIX_ALL;
-  const fastOn = s.enabled && s.mult === 2 && !s.pace && s.autoLimit && mix === MIX_ALL;
+  // Presets are separate switches that work together; each lights up red while it is on.
+  //  Smoothest: 8x, frame pacing, motion blur (RSMB style).   Max FPS: 8x Uncapped (game FPS x 8).
+  //  Lowest delay: light pacing (only bunched-up frames are held, briefly); alone it is 2x without pacing.
+  const pre = s.presets ?? 0;
+  const smoothOn = !!(pre & 1), maxOn = !!(pre & 2), fastOn = !!(pre & 4);
+  const presetSettings = (f: number): Partial<Gta6LayerSettings> => !f ? { presets: 0, blur: 0, lowDelay: false } : {
+    presets: f, enabled: true, mix: MIX_ALL, mult: f & 3 ? 8 : 2, autoLimit: !(f & 2), pace: !!(f & 3), lowDelay: !!(f & 4), blur: f & 1 ? 0.6 : 0,
+  };
+  const togglePreset = (bit: number) => set(presetSettings(pre ^ bit));
   const presetCls = (on: boolean) => cn("rounded-full px-3 py-1 text-xs font-bold text-white", on ? "" : "bg-white/10 hover:bg-white/20");
   const presetStyle = (on: boolean) => (on ? { background: "#d4121f", boxShadow: "0 0 12px rgba(255,30,50,.6)" } : undefined);
   // Quick buttons in the top row: each click moves to the next choice (same settings as the Settings panel).
@@ -220,9 +227,9 @@ export default function Gta6Page() {
                 {rtxOk && <button type="button" data-testid="button-gta6-quick-rtx" aria-pressed={!!s.vsr} title="NVIDIA RTX upscaling (works together with frame generation, pacing and the multiplier)" onClick={guard("quick NVIDIA RTX upscaling", () => set({ vsr: !s.vsr }))} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white", s.vsr ? "" : "bg-white/10 hover:bg-white/20")} style={s.vsr ? { background: "#76b900" } : undefined}>RTX {s.vsr ? "ON" : "OFF"}</button>}
                 {ownMode && <button type="button" data-testid="button-gta6-quick-pace" aria-pressed={!!s.pace} title="Frame pacing: shows the Xbox's real frames on an even clock before making the in-between frames (adds about one game frame of delay)" onClick={guard("quick frame pacing", () => set({ pace: !s.pace }))} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white", s.pace ? "" : "bg-white/10 hover:bg-white/20")} style={s.pace ? { backgroundImage: GRAD } : undefined}>Pacing {s.pace ? "ON" : "OFF"}</button>}
                 {ownMode && <button type="button" data-testid="button-gta6-quick-cap" aria-pressed={!s.autoLimit} title={s.autoLimit ? "Capped to your monitor's refresh rate. Click for Uncapped (game FPS x multiplier, can go above your refresh rate)" : "Uncapped: makes game FPS x multiplier frames. Click to cap to your monitor's refresh rate"} onClick={guard("quick cap", () => set({ autoLimit: !s.autoLimit }))} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white", s.autoLimit ? "bg-white/10 hover:bg-white/20" : "")} style={s.autoLimit ? undefined : { backgroundImage: GRAD }}>{s.autoLimit ? "Capped" : "Uncapped"}</button>}
-                {ownMode && <button type="button" data-testid="button-gta6-preset-smooth" aria-pressed={smoothOn} title="Smoothest: all 3 modes, 8x (capped to your monitor), Frame pacing ON. RTX stays as it is." onClick={guard("preset smoothest", () => set({ enabled: true, mix: MIX_ALL, mult: 8, pace: true, autoLimit: true }))} className={presetCls(smoothOn)} style={presetStyle(smoothOn)}>Smoothest</button>}
-                {ownMode && <button type="button" data-testid="button-gta6-preset-max" aria-pressed={maxOn} title="Max FPS: all 3 modes, 8x, Uncapped, pacing ON. Makes game FPS x 8 frames (240 from a 30 FPS game); your monitor still shows up to its refresh rate." onClick={guard("preset max fps", () => set({ enabled: true, mix: MIX_ALL, mult: 8, pace: true, autoLimit: false }))} className={presetCls(maxOn)} style={presetStyle(maxOn)}>Max FPS</button>}
-                {ownMode && <button type="button" data-testid="button-gta6-preset-fast" aria-pressed={fastOn} title="Lowest delay: all 3 modes, 2x (60 FPS), Frame pacing OFF. RTX stays as it is." onClick={guard("preset lowest delay", () => set({ enabled: true, mix: MIX_ALL, mult: 2, pace: false, autoLimit: true }))} className={presetCls(fastOn)} style={presetStyle(fastOn)}>Lowest delay</button>}
+                {ownMode && <button type="button" data-testid="button-gta6-preset-smooth" aria-pressed={smoothOn} title="Smoothest: all 3 modes, 8x, Frame pacing ON and motion blur (like RSMB) so fast camera turns smear smoothly instead of tearing. Works together with Max FPS and Lowest delay. RTX stays as it is." onClick={guard("preset smoothest", () => togglePreset(1))} className={presetCls(smoothOn)} style={presetStyle(smoothOn)}>Smoothest</button>}
+                {ownMode && <button type="button" data-testid="button-gta6-preset-max" aria-pressed={maxOn} title="Max FPS: all 3 modes, 8x Uncapped. Makes game FPS x 8 frames (240 from a 30 FPS game); your monitor still shows up to its refresh rate, without tearing. Works together with Smoothest and Lowest delay." onClick={guard("preset max fps", () => togglePreset(2))} className={presetCls(maxOn)} style={presetStyle(maxOn)}>Max FPS</button>}
+                {ownMode && <button type="button" data-testid="button-gta6-preset-fast" aria-pressed={fastOn} title="Lowest delay: light frame pacing (only bunched-up frames are held, briefly). Alone: all 3 modes, 2x (60 FPS), pacing OFF. Works together with Smoothest and Max FPS. RTX stays as it is." onClick={guard("preset lowest delay", () => togglePreset(4))} className={presetCls(fastOn)} style={presetStyle(fastOn)}>Lowest delay</button>}
                 <button type="button" data-testid="button-gta6-framegen" title="Frame generation help" onClick={guard("frame generation help", () => setFgOpen(true))} className="rounded-full p-1.5 text-white hover:bg-white/10"><Zap className="w-4 h-4" /></button>
     </span>
   );
@@ -355,7 +362,7 @@ export default function Gta6Page() {
                       style={on ? { backgroundImage: GRAD } : undefined}>{o.l}</button>;
                   })}
                 </div>
-                <p className="text-[11px] text-white/50">Turn on any mix of the three (all three is the default and works on NVIDIA, AMD and Intel): still parts of the picture are crossfaded, moving parts are tracked, and where tracking is unsure the nearest real frame is shown instead of a smear. Motion tracking (Opti Gods player) finds where each part of the picture moves between the Xbox's real frames and draws it at the in-between spot; where it can't tell, it shows the real frame instead of ghosting. Works on any graphics card{gpu && !gpu.motionOk ? " (not on this card: it uses Motion-aware instead)" : ""}. Motion-aware and Blend only crossfade. All three add about one stream frame of delay, and Auto-limit keeps it at your monitor's refresh rate.</p>
+                <p className="text-[11px] text-white/50">Turn on any mix of the three (all three is the default and works on NVIDIA, AMD and Intel): still parts of the picture are crossfaded, moving parts are tracked, and where tracking is unsure (fast camera turns, things showing up or hiding) a smooth motion-blurred smear is shown instead of tearing. The player in front (your character and its feet) is kept over the background behind it. Motion tracking (Opti Gods player) finds where each part of the picture moves between the Xbox's real frames and draws it at the in-between spot; where it can't tell, it shows the real frame instead of ghosting. Works on any graphics card{gpu && !gpu.motionOk ? " (not on this card: it uses Motion-aware instead)" : ""}. Motion-aware and Blend only crossfade. All three add about one stream frame of delay, and Auto-limit keeps it at your monitor's refresh rate.</p>
               </div>
               <div className="space-y-3">
                 <label className="block text-xs text-white/80">Sharpness {Math.round(s.sharpen * 100)}%
@@ -372,6 +379,9 @@ export default function Gta6Page() {
                   </div>
                   <p className="text-[11px] text-white/50">The Xbox sends up to 1080p; Opti Gods upscales and sharpens it to this size. 4K shows when your monitor is 4K.</p>
                 </div>
+                {ownMode && (s.blur ?? 0) > 0 && <label className="block text-xs text-white/80">Motion blur {Math.round((s.blur ?? 0) * 100)}%
+                  <input type="range" min={0.1} max={1} step={0.05} value={s.blur ?? 0} onChange={e => set({ blur: Number(e.target.value) })} className="w-full accent-pink-500" />
+                </label>}
                 {!s.out && <label className="block text-xs text-white/80">Render scale {s.scale.toFixed(2)}x
                   <input type="range" min={0.5} max={2} step={0.25} value={s.scale} onChange={e => set({ scale: Number(e.target.value) })} className="w-full accent-pink-500" />
                 </label>}
@@ -380,6 +390,7 @@ export default function Gta6Page() {
                   <Toggle id="fps" on={s.hud} label="FPS counter" onChange={v => guard("toggle fps", () => set({ hud: v }))()} />
                   <Toggle id="autolimit" on={s.autoLimit} label="Auto-limit to refresh rate" onChange={v => guard("toggle auto-limit", () => set({ autoLimit: v }))()} />
                   {ownMode && <Toggle id="pace" on={!!s.pace} label="Frame pacing" onChange={v => guard("toggle frame pacing", () => set({ pace: v }))()} />}
+                  {ownMode && <Toggle id="blur" on={(s.blur ?? 0) > 0} label="Motion blur (RSMB style)" onChange={v => guard("toggle motion blur", () => set({ blur: v ? 0.6 : 0 }))()} />}
                   {(!gpu || isNvidiaRtx(gpu.name)) && <Toggle id="vsr" on={!!s.vsr} label="NVIDIA RTX upscaling" onChange={v => guard("toggle NVIDIA RTX upscaling", () => set({ vsr: v }))()} />}
                 </div>
                 {s.vsr && <p className="text-[11px] text-white/50">NVIDIA RTX upscaling (RTX 20 series or newer, Opti Gods player): the stream is shown directly so NVIDIA's RTX Video Super Resolution upscales it to your screen, up to 4K on a 4K monitor in fullscreen. Turn it on in NVIDIA Control Panel, Adjust video image settings, RTX video enhancement, Super resolution (quality 1 to 4); it says Active there while it works. It works together with Opti Gods frame generation: Opti Gods makes the in-between frames at the stream's own size, then feeds them to a video that NVIDIA upscales, so mode, multiplier, pacing, Capped/Uncapped and sharpness all still apply. Output resolution is not used while RTX is on (NVIDIA upscales to your screen). With the multiplier Off, the stream is shown directly and you see the game's own FPS (30 on most console games). If your PC can't run both, the FPS counter says RTX only.</p>}
@@ -387,7 +398,7 @@ export default function Gta6Page() {
               </div>
               <div className="sm:col-span-2 flex items-center justify-between gap-3">
                 <div className="flex gap-2 flex-wrap"><button type="button" data-testid="button-gta6-smooth-motion" aria-pressed={!!sm} disabled={smBusy} title={sm === null ? "This NVIDIA driver has no Smooth Motion setting (needs driver 571.86 or newer). Click for help." : "NVIDIA Smooth Motion: NVIDIA's driver frame generation, set on your global NVIDIA profile"} onClick={guard("NVIDIA Smooth Motion", async () => { if (sm === null || sm === undefined) { setFgOpen(true); return; } setSmBusy(true); try { setSm(await nvidiaSmoothMotion(!sm)); } finally { setSmBusy(false); } })} className="shrink-0 flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold text-white disabled:opacity-50" style={sm ? { background: "#76b900" } : { backgroundImage: GRAD }}><Zap className="w-3.5 h-3.5" />NVIDIA Smooth Motion{sm === true ? " ON" : sm === false ? " OFF" : ""}</button><button type="button" data-testid="button-gta6-fluid-motion" onClick={guard("frame generation help", () => setFgOpen(true))} className="shrink-0 flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold text-white" style={{ backgroundImage: GRAD }}><Zap className="w-3.5 h-3.5" />AMD Fluid Motion Frames</button></div>
-                <p className="text-[11px] text-white/50">If the picture tears, turn V-Sync off for this app in NVIDIA Control Panel.{ownMode && <> <button type="button" data-testid="button-gta6-mode" onClick={guard("switch player", async () => { await own.current?.stop(); setPlaying(false); setUsePage(true); })} className="underline text-white/70 hover:text-white">Use the Microsoft page instead</button></>}</p>
+                <p className="text-[11px] text-white/50">{ownMode && <> <button type="button" data-testid="button-gta6-mode" onClick={guard("switch player", async () => { await own.current?.stop(); setPlaying(false); setUsePage(true); })} className="underline text-white/70 hover:text-white">Use the Microsoft page instead</button></>}</p>
                 <button type="button" data-testid="button-gta6-download-log" onClick={guard("download error log", () => downloadGta6Log({ settings: s, fullscreen: fs }))}
                   className="shrink-0 flex items-center gap-1.5 rounded-full border border-white/25 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-white/10">
                   <Download className="w-3.5 h-3.5" />Download error log

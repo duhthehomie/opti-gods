@@ -400,11 +400,14 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         // Frame pacing: real frames arrive unevenly (17 ms, 50 ms...). Show each one exactly one game
         // frame after the last, on the same clock, so the in-between frames are evenly spaced too.
         const P = 1000 / srcN, due = shownAt + P, half = spinning ? 0.5 : 500 / hz;
-        if (fg.pending && (now >= due - half || now - stagedAt > P * 1.5 || !shownAt)) {
+        // Lowest delay with pacing: only frames that come in far too early (bunched up) are held back,
+        // and only until about 1/3 of a game frame before their slot, so pacing adds much less delay.
+        const early = S.lowDelay ? Math.max(half, P * 0.35) : half;
+        if (fg.pending && (now >= due - early || now - stagedAt > P * 1.5 || !shownAt)) {
           fg.commit((mixOf(S) & MIX_TRACK) !== 0); realN++;
           const onClock = shownAt && Math.abs(now - due) < P * 0.5;
           if (!onClock && shownAt) lateN++; else paced++;
-          shownAt = onClock ? due : now; period = P;
+          shownAt = onClock && !(S.lowDelay && now < due) ? due : now; period = P;
         }
       }
       if (fg.frames < 2) return;
@@ -413,7 +416,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       nextAt = step < m ? shownAt + (step * period) / m : now + 2;
       const key = realN + ":" + step;
       if (spinning && key === lastKey) return;
-      try { fg.render({ t: step / m, mix: mixOf(S), sharpen: S.sharpen, w: curW, h: curH, videoW: video.videoWidth, videoH: video.videoHeight }); }
+      try { fg.render({ t: step / m, mix: mixOf(S), blur: S.blur ?? 0, sharpen: S.sharpen, w: curW, h: curH, videoW: video.videoWidth, videoH: video.videoHeight }); }
       catch (e) { reportGta6Error("own player layer", e); }
       if (key !== lastKey) {
         lastKey = key; shown(now);

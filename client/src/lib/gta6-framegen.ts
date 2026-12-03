@@ -15,7 +15,8 @@
  */
 
 /** mix: which frame generators run together. 1 = Blend, 2 = Motion-aware, 4 = Motion tracking (7 = all three). */
-export type FrameGenDraw = { t: number; mix: number; sharpen: number; w: number; h: number; videoW: number; videoH: number };
+/** blur: motion blur along the motion (0 off ... 1 strong), like RSMB; needs Motion tracking. */
+export type FrameGenDraw = { t: number; mix: number; sharpen: number; w: number; h: number; videoW: number; videoH: number; blur?: number };
 
 export const MIX_BLEND = 1, MIX_AWARE = 2, MIX_TRACK = 4, MIX_ALL = 7;
 /** The modes a settings object turns on (older saved settings only have one method: 0 Blend, 1 Motion-aware, 2 Motion tracking). */
@@ -65,6 +66,14 @@ void main(){
       if ((i == 0 && j == 0) || abs(i) > r || abs(j) > r) continue;
       vec2 v = c0 + vec2(float(i), float(j)) * lp; float c = cost(v); if (c < bc) { bc = c; best = v; }
     }
+    // In a third-person game the player stays near the middle of the screen while the camera turns:
+    // the background moves fast, the character (and its feet) hardly moves. Small parts like feet only
+    // get the background's motion from the coarser levels, so also try "not moving" and the small
+    // motions around it; otherwise the background is drawn over the feet and they vanish.
+    for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) {
+      if ((i == 0 && j == 0) || abs(i) > r || abs(j) > r) continue;
+      vec2 v = vec2(float(i), float(j)) * lp; float c = cost(v); if (c < bc) { bc = c; best = v; }
+    }
   }
   o = vec4(best, bc, 1.);
 }`;
@@ -83,7 +92,7 @@ void main(){
 /** In-between frame at time t between real frames A (t=0) and B (t=1). */
 const FS_INTERP = `#version 300 es
 precision highp float; in vec2 uv;
-uniform sampler2D A; uniform sampler2D B; uniform sampler2D F; uniform vec2 fpx; uniform float t; uniform int mode; uniform int cut; uniform int up; out vec4 o;
+uniform sampler2D A; uniform sampler2D B; uniform sampler2D F; uniform vec2 fpx; uniform float t; uniform int mode; uniform int cut; uniform int up; uniform float blur; out vec4 o;
 // Catmull-Rom upscale in 9 reads (sharper than plain stretching); used when the output is bigger than the stream.
 vec3 cr(sampler2D T, vec2 p){
   vec2 ts = vec2(textureSize(T, 0)), sp = p * ts, tp = floor(sp - .5) + .5, f = sp - tp;
@@ -95,39 +104,62 @@ vec3 cr(sampler2D T, vec2 p){
   return clamp(r, 0., 1.);
 }
 vec3 S(sampler2D T, vec2 p){ return up == 1 ? cr(T, p) : texture(T, p).rgb; }
-// Motion tracking: the two real frames moved to the in-between position and how much they disagree there.
-vec3 track(float t, out float e, out vec3 near){
-  // Edges of moving things (feet, arms): the vector here may belong to the background or to the
-  // moving part. Try this vector and the ones 2 flow cells around it, keep the one where both real
-  // frames agree best, so the in-between frame does not smear the edge.
-  vec2 v = texture(F, uv).xy; float be = 1e9;
-  const vec2 off[5] = vec2[5](vec2(0, 0), vec2(2, 0), vec2(-2, 0), vec2(0, 2), vec2(0, -2));
-  for (int k = 0; k < 5; k++) {
-    vec2 c = texture(F, uv + off[k] * fpx).xy;
-    float d = length(texture(A, uv - t * c).rgb - texture(B, uv + (1. - t) * c).rgb) + (k == 0 ? 0. : .01);
-    if (d < be) { be = d; v = c; }
+float agree(vec2 c, float t){ return length(texture(A, uv - t * c).rgb - texture(B, uv + (1. - t) * c).rgb); }
+// The motion for this pixel. Candidates: its own vector, the ones 2 and 6 flow cells around it, and
+// "not moving". When the camera turns fast, the background vector also "agrees" on the spot where a
+// foot is (both real frames show background there), which made the feet vanish. So among the
+// candidates that agree well enough, the one that moves least wins: the thing in front (the player,
+// who stays near the middle of the screen) is kept instead of the background behind it.
+vec2 pick(float t){
+  vec2 c[10]; float d[10];
+  const vec2 off[9] = vec2[9](vec2(0, 0), vec2(2, 0), vec2(-2, 0), vec2(0, 2), vec2(0, -2), vec2(6, 0), vec2(-6, 0), vec2(0, 6), vec2(0, -6));
+  float bd = 1e9;
+  for (int k = 0; k < 9; k++) { c[k] = texture(F, uv + off[k] * fpx).xy; d[k] = agree(c[k], t); bd = min(bd, d[k]); }
+  c[9] = vec2(0.); d[9] = agree(c[9], t); bd = min(bd, d[9]);
+  vec2 v = c[0]; float bm = 1e9;
+  for (int k = 0; k < 10; k++) {
+    if (d[k] > bd + .08) continue;
+    float m = length(c[k]) + (k == 0 ? -.002 : 0.);
+    if (m < bm) { bm = m; v = c[k]; }
   }
+  return v;
+}
+// Motion blur along the motion (like RSMB): 5 samples over a window w (in game-frame time) around t.
+// sure = 1 blends the two moved real frames; 0 uses the nearer one only (parts that show up or hide).
+vec3 along(vec2 v, float t, float w, float sure){
+  vec3 s = vec3(0.);
+  for (int k = 0; k < 5; k++) {
+    float tk = clamp(t + (float(k) - 2.) * .25 * w, 0., 1.);
+    vec3 a = texture(A, uv - tk * v).rgb, b = texture(B, uv + (1. - tk) * v).rgb;
+    s += mix(tk < .5 ? a : b, mix(a, b, tk), sure);
+  }
+  return s * .2;
+}
+// Motion tracking: the two real frames moved to the in-between position. Where they agree, the moved
+// mix (motion blurred when blur is on); where they don't (something appears or hides, or the camera
+// turns too fast to track), a smooth motion-blurred smear instead of a hard switch, so nothing tears.
+vec3 track(float t){
+  vec2 v = pick(t);
   vec3 a = S(A, uv - t * v), b = S(B, uv + (1. - t) * v);
-  // Bright small things (headlights, signs, billboards) look watery when two slightly different
-  // copies are blended. Check agreement around this pixel too.
   vec2 q = 2. / vec2(textureSize(A, 0));
-  e = length(a - b);
+  float e = length(a - b);
   e = max(e, length(texture(A, uv - t * v + vec2(q.x, 0)).rgb - texture(B, uv + (1. - t) * v + vec2(q.x, 0)).rgb));
   e = max(e, length(texture(A, uv - t * v - vec2(q.x, 0)).rgb - texture(B, uv + (1. - t) * v - vec2(q.x, 0)).rgb));
   e = max(e, length(texture(A, uv - t * v + vec2(0, q.y)).rgb - texture(B, uv + (1. - t) * v + vec2(0, q.y)).rgb));
   e = max(e, length(texture(A, uv - t * v - vec2(0, q.y)).rgb - texture(B, uv + (1. - t) * v - vec2(0, q.y)).rgb));
-  near = t < .5 ? a : b;
-  return mix(a, b, t);
+  vec3 sure = blur > .001 ? along(v, t, blur, 1.) : mix(a, b, t);
+  float u = smoothstep(.06, .18, e);
+  if (u < .001) return sure;
+  return mix(sure, along(v, t, max(blur, .5), 0.), u);
 }
 void main(){
   vec3 col;
-  bool tr = (mode & 4) != 0, aw = (mode & 2) != 0, bl = (mode & 1) != 0;
-  if (cut == 1 || t >= .999 || t <= .001) col = t < .5 ? S(A, uv) : S(B, uv);
-  else if (mode == 4) {
-    // Motion tracking alone: one real frame (moved) wherever the two moved copies disagree.
-    float e; vec3 near; vec3 m = track(t, e, near);
-    col = mix(m, near, smoothstep(.06, .18, e));
-  } else {
+  bool tr = (mode & 4) != 0, aw = (mode & 2) != 0;
+  // Real frames are shown as they are, except with motion blur on (so every frame has the same blur).
+  bool real = t >= .999 || t <= .001;
+  if (cut == 1 || (real && (!tr || blur <= .001))) col = t < .5 ? S(A, uv) : S(B, uv);
+  else if (mode == 4) col = track(t);
+  else {
     vec3 a0 = S(A, uv), b0 = S(B, uv);
     float d0 = length(a0 - b0);
     if (mode == 1) col = mix(a0, b0, t);
@@ -135,13 +167,11 @@ void main(){
     else {
       // Several modes together (all three by default):
       //  still parts (the two real frames match here)  -> smooth crossfade (Blend / Motion-aware)
-      //  moving parts, tracking sure                   -> moved to the in-between spot (Motion tracking)
-      //  moving parts, tracking unsure                 -> nearest real frame, not moved (Motion-aware), so
-      //                                                   nothing smears; Blend alone would crossfade here.
-      vec3 fade = mix(a0, b0, t), near0 = t < .5 ? a0 : b0;
-      vec3 unsure = aw ? near0 : fade;
-      vec3 moving = unsure;
-      if (tr) { float e; vec3 near; vec3 m = track(t, e, near); moving = mix(m, unsure, smoothstep(.06, .18, e)); }
+      //  moving parts                                  -> moved to the in-between spot (Motion tracking),
+      //                                                   motion-blurred where tracking is unsure
+      //  without tracking                              -> nearest real frame (Motion-aware) or crossfade (Blend)
+      vec3 fade = mix(a0, b0, t);
+      vec3 moving = tr ? track(t) : (aw ? (t < .5 ? a0 : b0) : fade);
       col = mix(moving, fade, 1. - smoothstep(.03, .10, d0));
     }
   }
@@ -189,7 +219,7 @@ export class FrameGen {
   private vw = 0; private vh = 0;
 
   constructor(canvas: HTMLCanvasElement) {
-    const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: "high-performance", desynchronized: true });
+    const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: "high-performance", desynchronized: false });
     if (!gl) throw new Error("WebGL2 is not available on this PC, so the Opti Gods layer cannot run.");
     this.gl = gl;
     const dbg = gl.getExtension("WEBGL_debug_renderer_info");
@@ -324,7 +354,7 @@ export class FrameGen {
     const mid = this.target(this.mid, d.w, d.h, "rgba8");
     this.mid = mid;
     this.pass(this.progs.interp, mid, d.w, d.h, [["A", a.tex], ["B", b.tex], ["F", this.flowFinal?.tex ?? null]], u => {
-      gl.uniform1f(u("t"), d.t); gl.uniform1i(u("mode"), mode); gl.uniform1i(u("cut"), this.cut ? 1 : 0);
+      gl.uniform1f(u("t"), d.t); gl.uniform1i(u("mode"), mode); gl.uniform1f(u("blur"), Math.max(0, Math.min(1, d.blur ?? 0))); gl.uniform1i(u("cut"), this.cut ? 1 : 0);
       gl.uniform2f(u("fpx"), this.flowFinal ? 1 / this.flowFinal.w : 0, this.flowFinal ? 1 / this.flowFinal.h : 0);
       gl.uniform1i(u("up"), d.w > a.w * 1.05 || d.h > a.h * 1.05 ? 1 : 0);
     });
