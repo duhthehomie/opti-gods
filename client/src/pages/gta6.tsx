@@ -139,7 +139,8 @@ export default function Gta6Page() {
   const [smAsk, setSmAsk] = useState<{ kind: "sm" } | { kind: "fg"; p: Partial<Gta6LayerSettings> } | null>(null);
   // Uncapped mode (screen sync off) needs an app restart: rsAsk = the change waiting for the answer.
   const [unc, setUnc] = useState<Gta6UncappedStatus | null>(null);
-  const [rsAsk, setRsAsk] = useState<{ on: boolean; p: Partial<Gta6LayerSettings> } | null>(null);
+  // later = what "Not now" applies (null = nothing changes).
+  const [rsAsk, setRsAsk] = useState<{ on: boolean; p: Partial<Gta6LayerSettings>; later: Partial<Gta6LayerSettings> | null } | null>(null);
   const [restarting, setRestarting] = useState(false);
   useEffect(() => { if (isNative()) gta6UncappedStatus().then(setUnc).catch(e => logGta6Action(`Uncapped mode status: ${String(e)}`)); }, []);
   const [notice, setNotice] = useState<{ text: string; actions?: { label: string; run: () => void }[] } | null>(null);
@@ -272,7 +273,8 @@ export default function Gta6Page() {
   //  Lowest delay (4): Max FPS, 2 ms pacing buffer, no blur.   Low-end GPU (8): auto quality stays at level 2 or lower
   //  quality (search range 7 directly when auto quality is off), sharpen 25%.   (Smoothest + Lowest delay: 4 ms buffer, blur kept.)
   const pre = s.presets ?? 0;
-  const smoothOn = !!(pre & 1), maxOn = !!(pre & 2), fastOn = !!(pre & 4), lowOn = !!(pre & 8);
+  // Max FPS is lit only while it is really running: Uncapped mode active (lights up after the restart, not on "Not now").
+  const smoothOn = !!(pre & 1), maxOn = !!(pre & 2) && (!unc || !!unc.active), fastOn = !!(pre & 4), lowOn = !!(pre & 8);
   const presetSettings = (f: number): Partial<Gta6LayerSettings> => {
     const autoQ = s.autoQ ?? true;
     const gpuPart: Partial<Gta6LayerSettings> = f & 8 ? (autoQ ? { sharpen: 0.25 } : { searchRange: 7, flowSmooth: true, sharpen: 0.25 }) : pre & 8 ? { ...(autoQ ? {} : { searchRange: 10 }), sharpen: 0.35 } : {};
@@ -287,7 +289,7 @@ export default function Gta6Page() {
     if (up && !unc.active) return true;
     return null;
   };
-  const withMode = (p: Partial<Gta6LayerSettings>) => { const on = needsRestart(p.mult); if (on === null) set(p); else setRsAsk({ on, p }); };
+  const withMode = (p: Partial<Gta6LayerSettings>, later: Partial<Gta6LayerSettings> | null = p) => { const on = needsRestart(p.mult); if (on === null) set(p); else setRsAsk({ on, p, later }); };
   const restartNow = async (on: boolean, p: Partial<Gta6LayerSettings>) => {
     logGta6Action(`restart for Uncapped mode ${on ? "on" : "off"}`);
     setRsAsk(null); set(p, true); setRestarting(true);
@@ -297,17 +299,19 @@ export default function Gta6Page() {
   };
   // Other presets never restart the app: Capped/Uncapped is its own button. Max FPS = 8x (capped to the screen while Capped).
   // Turning Max FPS on while Capped asks to restart into Uncapped (8x is above the screen); "Not now" keeps 8x capped to the screen.
-  const togglePreset = (bit: number) => (bit === 2 && !(pre & 2) ? withMode : set)(presetSettings(pre ^ bit));
+  // "Not now" on Max FPS changes nothing (the button stays off until the restart into Uncapped).
+  const togglePreset = (bit: number) => bit === 2 ? (maxOn ? set(presetSettings(pre & ~2)) : withMode(presetSettings(pre | 2), null)) : set(presetSettings(pre ^ bit));
   // Capped / Uncapped button: shows the mode the app is really running in; a click asks to restart into the other one.
   const uncActive = !!unc?.active;
-  const toggleUnc = () => { if (unc) setRsAsk({ on: !uncActive, p: {} }); };
+  const toggleUnc = () => { if (unc) setRsAsk({ on: !uncActive, p: {}, later: null }); };
   // Motion blur button: strong RSMB-style blur (60%) on top of whatever presets are lit; off goes back to the
   // preset's own blur (Smoothest keeps its light 15%). Presets stay lit.
   const blurOn = (s.blur ?? 0) >= 0.4;
   const toggleBlur = () => set({ blur: blurOn ? (smoothOn ? 0.15 : 0) : 0.5, presets: pre, ...(fgActive(s) ? {} : { enabled: true, mult: 0 }) });
   // Multiplier pill / list: only the multiplier changes. Smoothest, Lowest delay and Low-end GPU stay lit;
   // Max FPS (uncapped) is lit exactly while the multiplier is on Uncapped.
-  const pickMult = (m: number) => withMode({ mult: m, presets: m === 8 || m === UNCAPPED ? pre | 2 : pre & ~2, ...(fgOn(m) ? { enabled: true } : {}) });
+  // "Not now" on a multiplier above the screen keeps it capped to the screen, with Max FPS off.
+  const pickMult = (m: number) => { const p = { mult: m, presets: m === 8 || m === UNCAPPED ? pre | 2 : pre & ~2, ...(fgOn(m) ? { enabled: true } : {}) }; withMode(p, { ...p, presets: p.presets & ~2 }); };
   const modeBits = pre & 5, modeIdx = modeBits === 1 ? 0 : modeBits === 0 ? 1 : modeBits === 4 ? 2 : -1;
   const pickMode = (bits: number) => { const nb = (pre & ~5) | bits; set({ ...presetSettings(nb), ...(nb & 2 ? {} : { mult: 0, enabled: true }) }); };
   // Multiplier labels with the result on this screen (165 Hz from 30: 5x = 150 fps, may judder).
@@ -625,7 +629,7 @@ export default function Gta6Page() {
                 </ul>
               </div>
               <button type="button" data-testid="button-gta6-restart-now" onClick={guard("restart now", () => restartNow(rsAsk.on, rsAsk.p))} className="flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-red-600 text-xs font-bold text-white transition-colors hover:bg-red-500"><RefreshCw className="h-3.5 w-3.5" />Restart now</button>
-              <button type="button" data-testid="button-gta6-restart-later" onClick={() => { const p = rsAsk.p; setRsAsk(null); set(p, true); }} className="-mt-2 text-[10px] text-zinc-500 hover:text-zinc-300">{rsAsk.on ? "Not now (stays capped to your screen)" : "Not now"}</button>
+              <button type="button" data-testid="button-gta6-restart-later" onClick={() => { const l = rsAsk.later; setRsAsk(null); if (l) set(l, true); }} className="-mt-2 text-[10px] text-zinc-500 hover:text-zinc-300">{rsAsk.on && rsAsk.later ? "Not now (stays capped to your screen)" : "Not now"}</button>
             </div>
           </div>
         )}

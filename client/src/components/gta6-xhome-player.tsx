@@ -218,7 +218,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     let tuner = new AutoTuner();
     let lastRaf2 = 0, cutAt = 0, cuts = 0, tunerLevelWas = 0, statCutKey = "";
     // Uncapped: extra frames between screen refreshes on a fast timer (the screen still shows up to its refresh rate).
-    let uncTimer = 0, uncOn = false, hzSavedAt = 0, lastR = 0;
+    let uncTimer = 0, uncOn = false, hzSavedAt = 0, lastR = 0, rafHold = 0;
     // GPU time per made frame (WebGL timer queries; not every PC has them).
     const gpuTimer = gl2?.getExtension("EXT_disjoint_timer_query_webgl2") as { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null;
     let gpuQ: WebGLQuery | null = null;
@@ -404,7 +404,12 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       video.requestVideoFrameCallback(onFrame);
     };
     const draw = (now: number) => {
-      raf = requestAnimationFrame(draw);
+      // Uncapped mode (5.2.156 log): with screen sync off the page drew 700-850 times a second while focused, and the
+      // Xbox video then came in at ~22 new frames a second with a 0.4-0.7 s freeze every few seconds (frames made ~110).
+      // Tabbed out (page draws ~120) the same stream gave 30 new frames and no freezes. Page draws are capped at twice
+      // the screen's refresh rate; frames are still made on their own clock in between.
+      if (uncappedRun) { window.clearTimeout(rafHold); rafHold = window.setTimeout(() => { if (raf && !document.hidden) raf = requestAnimationFrame(draw); }, Math.max(1, 1000 / (2 * (savedHz() || 60)) - 1)); }
+      else raf = requestAnimationFrame(draw);
       // Uncapped mode check: how often the page may draw. Above the screen's Hz = screen sync is really off.
       perf.rafs++; if (!uncappedRun && rafLast && hz && now - rafLast > 1.5 * (1000 / hz) && now - rafLast < 300) perf.miss++;
       if (uncappedRun) { rafN++; if (!rafT0) { rafT0 = now; shownT0 = shownTot; madeT0 = madeTot; } else if (now - rafT0 >= 5000) { const outN = shownTot - shownT0, madeN = madeTot - madeT0; shownT0 = shownTot; madeT0 = madeTot; log(`uncapped check: page draws ${Math.round(rafN * 1000 / (now - rafT0))}/s, frames made ${Math.round(madeN * 1000 / (now - rafT0))}/s, new frames on screen ${Math.round(outN * 1000 / (now - rafT0))}/s (screen ${savedHz() || "?"} Hz)`); rafN = 0; rafT0 = now; } }
@@ -610,7 +615,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       } catch (e) { reportGta6Error("frame gen v2", e); }
     };
     // Uncapped loop: a message-channel loop (timers are clamped to 4 ms) that makes each frame gen step when it is due.
-    // It sleeps with a short timer while the next frame is more than 2 ms away, so it does not spin a CPU core.
+    // It sleeps with a timer while the next frame is more than 6 ms away and waits out the rest on this loop.
     uncCh.port1.onmessage = () => {
       const S = sRef.current;
       const m = S.mult | 0;
@@ -618,8 +623,10 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       // render2 only draws when the step changed; then sleep until the pacer's next step (+0.3 ms so it has
       // really moved), so every step is made exactly once at its own moment: 2x = a steady 60 from a 30 FPS game.
       render2(performance.now());
+      // Timers can fire several ms late (5.2.156 log: 8x made 155-185 a second instead of 240, steps 4.2 ms apart),
+      // so the last 6 ms before a step are waited out on this loop instead of a timer.
       const wait = Math.min(20, pacer.msToNextStep(performance.now()) + 0.3);
-      if (wait > 2) uncTimer = window.setTimeout(() => uncCh.port2.postMessage(0), Math.max(0, wait - 1.5)); else uncCh.port2.postMessage(0);
+      if (wait > 6) uncTimer = window.setTimeout(() => uncCh.port2.postMessage(0), wait - 5); else uncCh.port2.postMessage(0);
     };
     const paint = (now: number) => {
       const S = sRef.current;
@@ -675,7 +682,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     const onBlur = () => { if (!outAt) { outAt = performance.now(); log("tabbed out: Opti Gods lost focus"); } };
     const onFocus = () => { if (!outAt) return; const now = performance.now(); outMs += now - Math.max(outAt, diagAt); log(`tabbed back in after ${((now - outAt) / 1000).toFixed(1)} s`); outAt = 0; };
     const onVis = () => {
-      if (document.hidden) { cancelAnimationFrame(raf); raf = 0; log("hidden: drawing paused"); return; }
+      if (document.hidden) { cancelAnimationFrame(raf); window.clearTimeout(rafHold); raf = 0; log("hidden: drawing paused"); return; }
       if (raf) return;
       pacer = new DisplayPacer(4); fg2?.reset(); fg.reset(); pairKey2 = ""; v2Ready = false; rafLast = 0; lastRaf2 = 0; dts.length = 0;
       log("visible again: drawing resumed with fresh pacing");
@@ -688,7 +695,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     layerReset.current = () => { fg.reset(); pacer.reset(); fg2?.reset(); pairKey2 = ""; statCutKey = ""; v2Ready = false; prev = null; lastKey = ""; log("unfreeze: frame generation and pacing reset"); };
     raf = requestAnimationFrame(draw);
     return () => {
-      layerReset.current = null; window.clearTimeout(uncTimer); uncCh.port1.onmessage = null; uncCh.port1.close();
+      layerReset.current = null; window.clearTimeout(uncTimer); window.clearTimeout(rafHold); uncCh.port1.onmessage = null; uncCh.port1.close();
       cv.removeEventListener("webglcontextlost", onLost); cv.removeEventListener("webglcontextrestored", onRestored); document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener("blur", onBlur); window.removeEventListener("focus", onFocus);
       cancelAnimationFrame(raf); fg.destroy(); try { fg2?.dispose(); ftex.forEach(t => gl2.deleteTexture(t)); } catch { /* context gone */ }
