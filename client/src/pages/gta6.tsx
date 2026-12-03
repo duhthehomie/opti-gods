@@ -3,7 +3,7 @@ import { AppLayout } from "@/components/layout/app-layout";
 import { useAuth } from "@/hooks/use-auth";
 import { useGta6Access } from "@/hooks/use-gta6-access";
 import {
-  isNative, gta6StreamBounds, gta6StreamClose, gta6StreamFullscreen, gta6StreamOpen, gta6StreamSettings, gta6StreamStart, gta6StreamFocus, gta6StreamReload, gta6StreamController, gta6StreamSignIn, gta6StreamSignOut, gta6GamingFocus, gta6StreamUnfreeze, gta6StreamHudMove, gta6XboxStatus, gta6XboxSignout, nvidiaSmoothMotion, nvidiaSmoothMotionRestore, type XboxAuthState, gamingModeStatus, enableGamingMode, disableGamingMode,
+  isNative, gta6StreamBounds, gta6StreamClose, gta6StreamFullscreen, gta6StreamOpen, gta6StreamSettings, gta6StreamStart, gta6StreamFocus, gta6StreamReload, gta6StreamController, gta6StreamSignIn, gta6StreamSignOut, gta6GamingFocus, gta6StreamUnfreeze, gta6StreamHudMove, gta6XboxStatus, gta6XboxSignout, gta6UncappedStatus, gta6UncappedRestart, type Gta6UncappedStatus, nvidiaSmoothMotion, nvidiaSmoothMotionRestore, type XboxAuthState, gamingModeStatus, enableGamingMode, disableGamingMode,
   listenGta6Fullscreen, listenGta6LayerError, listenGta6LayerLog, listenGta6LayerUser, type Gta6LayerSettings,
 } from "@/lib/tauri-bridge";
 import {
@@ -20,6 +20,7 @@ import { Gta6StatsPanel } from "@/components/gta6-stats-panel";
 import { PlayStationSetup } from "@/components/gta6-playstation";
 import { playOptimizationActionSound } from "@/lib/action-sound";
 import { cn } from "@/lib/utils";
+import { BRAND } from "@/components/branding/assets";
 
 /**
  * GTA 6 streaming tab (early access, owner and invited accounts only).
@@ -130,6 +131,11 @@ export default function Gta6Page() {
   // Smooth Motion and Opti Gods frame gen never run together: "sm" = asked when turning Smooth Motion on,
   // "fg" = asked when turning our frame gen on (p = the change waiting for the answer).
   const [smAsk, setSmAsk] = useState<{ kind: "sm" } | { kind: "fg"; p: Partial<Gta6LayerSettings> } | null>(null);
+  // Uncapped mode (screen sync off) needs an app restart: rsAsk = the change waiting for the answer.
+  const [unc, setUnc] = useState<Gta6UncappedStatus | null>(null);
+  const [rsAsk, setRsAsk] = useState<{ on: boolean; p: Partial<Gta6LayerSettings> } | null>(null);
+  const [restarting, setRestarting] = useState(false);
+  useEffect(() => { if (isNative()) gta6UncappedStatus().then(setUnc).catch(e => logGta6Action(`Uncapped mode status: ${String(e)}`)); }, []);
   const [notice, setNotice] = useState<{ text: string; actions?: { label: string; run: () => void }[] } | null>(null);
   useEffect(() => { if (!notice || notice.actions) return; const t = window.setTimeout(() => setNotice(null), 8000); return () => window.clearTimeout(t); }, [notice]);
   const smFail = (e: unknown) => { logGta6Action(`Smooth Motion: ${String(e)}`); setNotice({ text: `NVIDIA Smooth Motion: ${String(e).replace(/^Error: /, "")} You can check it in the NVIDIA app (Graphics, Global settings).` }); };
@@ -268,20 +274,44 @@ export default function Gta6Page() {
     return { presets: f, enabled: true, mix: MIX_ALL, mult: f & 2 ? UNCAPPED : 0, autoLimit: true, pace: !!(f & 1), lowDelay: !!(f & 4),
       jitterMs: f & 1 && f & 4 ? 4 : f & 1 ? 10 : f & 4 ? 2 : 6, blur: f & 1 ? 0.15 : 0, ...(f & 1 ? { ghost: 5, sharpen: 0.35 } : {}), ...gpuPart };
   };
-  const togglePreset = (bit: number) => set(presetSettings(pre ^ bit));
+  // Multipliers above the screen's refresh rate (and Uncapped) need Uncapped mode; Max FPS (capped) needs normal mode.
+  const needsRestart = (m: number | undefined): boolean | null => {
+    if (!unc || m === undefined) return null;
+    const up = m === UNCAPPED || (m >= 2 && m <= 8 && hzL > 0 && gameL * m > hzL + 2);
+    if (up && !unc.active) return true;
+    if (m === 0 && unc.active) return false;
+    return null;
+  };
+  const withMode = (p: Partial<Gta6LayerSettings>) => { const on = needsRestart(p.mult); if (on === null) set(p); else setRsAsk({ on, p }); };
+  const restartNow = async (on: boolean, p: Partial<Gta6LayerSettings>) => {
+    logGta6Action(`restart for Uncapped mode ${on ? "on" : "off"}`);
+    setRsAsk(null); set(p, true); setRestarting(true);
+    try { localStorage.setItem("og-return-route", JSON.stringify({ path: "/gta6", at: Date.now() })); } catch { /* storage full */ }
+    await new Promise(r => window.setTimeout(r, 700));
+    try { await gta6UncappedRestart(on); } catch (e) { setRestarting(false); reportGta6Error("restart for Uncapped mode", e); }
+  };
+  const togglePreset = (bit: number) => withMode(presetSettings(pre ^ bit));
   // Multiplier pill / list: only the multiplier changes. Smoothest, Lowest delay and Low-end GPU stay lit;
   // Max FPS (uncapped) is lit exactly while the multiplier is on Uncapped.
-  const pickMult = (m: number) => set({ mult: m, presets: m === UNCAPPED ? pre | 2 : pre & ~2, ...(fgOn(m) ? { enabled: true } : {}) });
+  const pickMult = (m: number) => withMode({ mult: m, presets: m === UNCAPPED ? pre | 2 : pre & ~2, ...(fgOn(m) ? { enabled: true } : {}) });
   const modeBits = pre & 5, modeIdx = modeBits === 1 ? 0 : modeBits === 0 ? 1 : modeBits === 4 ? 2 : -1;
-  const pickMode = (bits: number) => { const nb = (pre & ~5) | bits; set({ ...presetSettings(nb), ...(nb & 2 ? {} : { mult: 0, enabled: true }) }); };
+  const pickMode = (bits: number) => { const nb = (pre & ~5) | bits; withMode({ ...presetSettings(nb), ...(nb & 2 ? {} : { mult: 0, enabled: true }) }); };
   // Multiplier labels with the result on this screen (165 Hz from 30: 5x = 150 fps, may judder).
   const hzL = stats?.hz ?? 0, gameL = stats?.fps ? (Math.abs(stats.fps - 60) <= 4 ? 60 : 30) : 30;
   const multLabel = (m: number) => {
     if (m === 1) return "Off";
     if (m === 0) return hzL ? `Max FPS (capped) · ${hzL} fps` : "Max FPS (capped)";
-    if (m === UNCAPPED) return `Uncapped · ${gameL * 8} fps${hzL && gameL * 8 > hzL ? ` (screen shows ${hzL})` : ""}`;
-    const want = gameL * m, outN = hzL ? Math.min(want, hzL) : want, judder = !!hzL && hzL % want > 0.5;
-    return `${m}x · ${outN} fps${judder ? " (may judder)" : ""}`;
+    if (m === UNCAPPED) return `Uncapped · ${gameL * 8} fps`;
+    const want = gameL * m, over = !!hzL && want > hzL + 2, judder = !over && !!hzL && hzL % want > 0.5;
+    return `${m}x · ${want} fps${over ? " (Uncapped mode)" : judder ? " (may judder)" : ""}`;
+  };
+  // Short two-line label for the round quick button (the full label above goes in its tooltip).
+  const multShort = (m: number): [string, string] => {
+    if (m === 1) return ["Off", ""];
+    if (m === 0) return ["Max FPS", hzL ? `${hzL} capped` : "capped"];
+    if (m === UNCAPPED) return ["Uncapped", `${gameL * 8} fps`];
+    const want = gameL * m;
+    return [`${m}x`, `${want} fps`];
   };
   const presetCls = (on: boolean) => cn("rounded-full px-3 py-1 text-xs font-bold text-white", on ? "" : "bg-white/10 hover:bg-white/20");
   const presetStyle = (on: boolean) => (on ? { background: "#d4121f", boxShadow: "0 0 12px rgba(255,30,50,.6)" } : undefined);
@@ -294,11 +324,11 @@ export default function Gta6Page() {
   const rtxOk = ownMode && (!gpu || isNvidiaRtx(gpu.name));
   const quick = (
     <span className="flex items-center gap-1 rounded-full border border-white/25 p-1" data-testid="gta6-quick">
-                  <button type="button" data-testid="button-gta6-quick-mult" title={s.mult === UNCAPPED ? `Uncapped: 8 new frames per game frame. ${uncappedTip(hzL)}` : "Frame multiplier (click for the next one). Max FPS = one new frame for every screen refresh; 2x-8x cap it (may judder = does not divide evenly into your refresh rate); Uncapped = 8 per game frame, above your refresh rate"} onClick={guard("quick multiplier", () => pickMult(next(MULTS, s.mult)))} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white disabled:opacity-40", fgOn(s.mult) ? "" : "bg-white/10")} style={fgOn(s.mult) ? { backgroundImage: GRAD } : undefined}>{multLabel(s.mult)}</button>
+                  <button type="button" data-testid="button-gta6-quick-mult" title={s.mult === UNCAPPED ? `${multLabel(s.mult)}. Uncapped: 8 new frames per game frame. ${uncappedTip(hzL)}` : `${multLabel(s.mult)}. Frame multiplier (click for the next one). Max FPS = one new frame for every screen refresh; 2x-8x cap it (may judder = does not divide evenly into your refresh rate); Uncapped = 8 per game frame, above your refresh rate`} onClick={guard("quick multiplier", () => pickMult(next(MULTS, s.mult)))} className={cn("flex h-9 w-[76px] shrink-0 flex-col items-center justify-center rounded-full px-1 text-center font-bold leading-none text-white whitespace-nowrap disabled:opacity-40", fgOn(s.mult) ? "" : "bg-white/10")} style={fgOn(s.mult) ? { backgroundImage: GRAD } : undefined}>{(() => { const [a, b] = multShort(s.mult); return <><span className="text-[11px]">{a}</span>{b && <span className="mt-0.5 text-[9px] font-semibold opacity-90">{b}</span>}</>; })()}</button>
                 {ownMode && <button type="button" data-testid="button-gta6-quick-out" title={s.vsr ? "Output resolution (not used while RTX is on: NVIDIA upscales to your screen size)" : "Output resolution (click for the next one)"} onClick={guard("quick output", () => set({ out: next(outs, outs.includes(s.out ?? 0) ? (s.out ?? 0) : 0) }))} className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20 disabled:opacity-40">{outName(s.out ?? 0)}</button>}
                 {rtxOk && <button type="button" data-testid="button-gta6-quick-rtx" aria-pressed={!!s.vsr} title={RTX_TIP} onClick={guard("quick NVIDIA RTX upscaling", () => set({ vsr: !s.vsr }))} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white", s.vsr ? "" : "bg-white/10 hover:bg-white/20")} style={s.vsr ? { background: "#76b900" } : undefined}>RTX {s.vsr ? "ON" : "OFF"}</button>}
                 {ownMode && <button type="button" data-testid="button-gta6-preset-smooth" aria-pressed={smoothOn} title="Smoothest: one new frame per screen refresh, a 10 ms pacing buffer so every frame lands evenly, and light 15% motion blur. Works together with the other presets. RTX stays as it is." onClick={guard("preset smoothest", () => togglePreset(1))} className={presetCls(smoothOn)} style={presetStyle(smoothOn)}>Smoothest</button>}
-                {ownMode && <button type="button" data-testid="button-gta6-preset-max" aria-pressed={maxOn} title={`Max FPS (uncapped): 8 new frames per game frame (240 FPS from a 30 FPS game). ${uncappedTip(hzL)} Works together with the other presets.`} onClick={guard("preset max fps", () => togglePreset(2))} className={presetCls(maxOn)} style={presetStyle(maxOn)}>Max FPS (uncapped)</button>}
+                {ownMode && <button type="button" data-testid="button-gta6-preset-max" aria-pressed={maxOn} title={`Max FPS (uncapped): 8 new frames per game frame (240 FPS from a 30 FPS game). ${uncappedTip(hzL)} Works together with the other presets.`} onClick={guard("preset max fps", () => togglePreset(2))} className={presetCls(maxOn)} style={presetStyle(maxOn)}>{maxOn ? "Max FPS (uncapped)" : "Max FPS (capped)"}</button>}
                 {ownMode && <button type="button" data-testid="button-gta6-preset-fast" aria-pressed={fastOn} title="Lowest delay: one new frame per screen refresh with only a 2 ms pacing buffer and no motion blur. Works together with the other presets. RTX stays as it is." onClick={guard("preset lowest delay", () => togglePreset(4))} className={presetCls(fastOn)} style={presetStyle(fastOn)}>Lowest delay</button>}
                 {ownMode && v2 && <button type="button" data-testid="button-gta6-preset-lowend" aria-pressed={lowOn} title="Low-end GPU: keeps auto quality at level 2 or lighter (a smaller motion search) and lighter sharpening, for GTX 1650-class cards. Works together with the other presets." onClick={guard("preset low-end gpu", () => togglePreset(8))} className={presetCls(lowOn)} style={presetStyle(lowOn)}>Low-end GPU</button>}
                 <button type="button" data-testid="button-gta6-framegen" title="Frame generation help" onClick={guard("frame generation help", () => setFgOpen(true))} className="rounded-full p-1.5 text-white hover:bg-white/10"><Zap className="w-4 h-4" /></button>
@@ -552,6 +582,41 @@ export default function Gta6Page() {
                 </div>
               </>}
             </div>
+          </div>
+        )}
+        {rsAsk && !restarting && (
+          <div data-testid="gta6-restart-ask" data-og-blocks-native="true" className="fixed inset-0 z-[260] flex items-center justify-center" style={{ background: "rgba(0,0,0,0.72)", backdropFilter: "blur(6px)" }}>
+            <div className="relative flex w-[340px] flex-col items-center gap-4 rounded-2xl border border-white/8 bg-zinc-950 p-6" style={{ boxShadow: "0 0 60px 0 rgba(220,38,38,0.12), 0 24px 48px rgba(0,0,0,0.7)" }}>
+              <img src={BRAND.goldPng} alt="Opti Gods" className="h-16 w-16 object-contain" style={{ filter: "drop-shadow(0 0 18px rgba(220,38,38,0.5))" }} />
+              <div className="space-y-1 text-center">
+                <h2 className="text-base font-black tracking-tight text-white">{rsAsk.on ? "Restart for Uncapped mode" : "Restart for capped mode"}</h2>
+                <p className="text-sm text-zinc-400">{rsAsk.on ? `Frames above your ${hzL || ""} Hz screen` : `Back to ${hzL || "your screen's"} fps, synced to your screen`}</p>
+              </div>
+              <div className="w-full rounded-lg border border-red-500/15 bg-red-500/[0.04] px-3 py-2.5">
+                <p className="mb-1 text-[9px] font-bold uppercase tracking-widest text-red-400">What happens</p>
+                <ul className="space-y-1 text-[10px] leading-snug text-zinc-400">
+                  {(rsAsk.on ? [
+                    "Opti Gods restarts in a few seconds and comes back to this tab.",
+                    "Screen sync turns off, so every made frame is sent out (some tearing is possible).",
+                    "Press Start streaming again after the restart.",
+                    "Pick Max FPS (capped) any time to go back.",
+                  ] : [
+                    "Opti Gods restarts in a few seconds and comes back to this tab.",
+                    "Screen sync turns back on: no tearing, up to your screen's refresh rate.",
+                    "Press Start streaming again after the restart.",
+                  ]).map(t => <li key={t} className="flex gap-1.5"><span className="text-red-400">•</span>{t}</li>)}
+                </ul>
+              </div>
+              <button type="button" data-testid="button-gta6-restart-now" onClick={guard("restart now", () => restartNow(rsAsk.on, rsAsk.p))} className="flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-red-600 text-xs font-bold text-white transition-colors hover:bg-red-500"><RefreshCw className="h-3.5 w-3.5" />Restart now</button>
+              <button type="button" data-testid="button-gta6-restart-later" onClick={() => { const p = rsAsk.p; setRsAsk(null); set(p, true); }} className="-mt-2 text-[10px] text-zinc-500 hover:text-zinc-300">{rsAsk.on ? "Not now (stays capped to your screen)" : "Not now"}</button>
+            </div>
+          </div>
+        )}
+        {restarting && (
+          <div data-testid="gta6-restarting" data-og-blocks-native="true" className="fixed inset-0 z-[300] flex flex-col items-center justify-center gap-5 bg-black">
+            <div className="h-24 w-24 rounded-full" style={{ border: "5px solid rgba(255,30,30,0.18)", borderTopColor: "#ff1e1e", animation: "og-rs-spin 1.05s linear infinite", boxShadow: "0 0 50px rgba(255,30,30,0.4)" }} />
+            <p className="text-xs font-bold uppercase tracking-[0.3em] text-red-500">Restarting Opti Gods</p>
+            <style>{`@keyframes og-rs-spin { to { transform: rotate(360deg); } }`}</style>
           </div>
         )}
         {notice && (

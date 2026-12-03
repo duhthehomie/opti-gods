@@ -1,6 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from "react";
 import { Player, ApiClient, Gamepad } from "@/lib/xcloud-player.js";
-import { gta6XhomeLogin, gta6XhomeRequest, gta6XhomeTransferToken, type Gta6LayerSettings } from "@/lib/tauri-bridge";
+import { gta6XhomeLogin, gta6XhomeRequest, gta6XhomeTransferToken, gta6UncappedStatus, isNative, type Gta6LayerSettings } from "@/lib/tauri-bridge";
 import { logGta6Action, reportGta6Error } from "@/lib/gta6-errors";
 import { FrameGen, mixOf, MIX_TRACK } from "@/lib/gta6-framegen";
 import { FramegenV2, DisplayPacer, RtpClock, AutoTuner, DEFAULT_FG2, GTA_HUD_ZONES, type FramegenV2Settings, type HudZone } from "@/lib/framegen-v2";
@@ -19,8 +19,15 @@ export type XhomePlayerHandle = { start: () => Promise<void>; stop: () => Promis
 export const fgOn = (mult: number) => (mult | 0) === 0 || (mult | 0) > 1;
 /** Multiplier value for Uncapped: 8 new frames per game frame (240 from a 30 FPS game), not limited to the screen's refresh rate. */
 export const UNCAPPED = 9;
+/** This run started in Uncapped mode (screen sync and the frame-rate limit off; chosen at app start). */
+let uncappedRun = false;
+if (isNative()) gta6UncappedStatus().then(st => { uncappedRun = st.active; }).catch(() => undefined);
+export const isUncappedRun = () => uncappedRun;
+/** The monitor's real refresh rate, saved from a normal run (in Uncapped mode the page cannot measure it). */
+const HZ_KEY = "og-gta6-hz";
+const savedHz = () => { try { const v = Number(localStorage.getItem(HZ_KEY)); return v >= 30 && v <= 600 ? v : 0; } catch { return 0; } };
 /** Tooltip for Uncapped: frames above the refresh rate are made (and counted as Made with Framegen) but never shown. */
-export const uncappedTip = (hz: number) => `Your monitor shows up to ${hz || "its refresh rate in"} fps. Extra frames aren't displayed. Match screen is smoother.`;
+export const uncappedTip = (hz: number) => `Uses Uncapped mode: Opti Gods restarts with screen sync off so frames above your ${hz ? `${hz} Hz` : ""} screen are really sent out (some tearing is possible). Max FPS (capped) has no tearing.`;
 
 /** Live numbers for the frame rate and pacing panel shown under the picture (outside fullscreen). */
 export type Gta6Stats = { fps: number; sent: number; out: number; low: number; hz: number; draw: number; eff: number; src: string; dst: string; fast: boolean; rtx: string; ftMs: number; jitterMs: number; eng: string; latMs: number;
@@ -208,7 +215,10 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     let tuner = new AutoTuner();
     let lastRaf2 = 0, cutAt = 0, cuts = 0, tunerLevelWas = 0, statCutKey = "";
     // Uncapped: extra frames between screen refreshes on a fast timer (the screen still shows up to its refresh rate).
-    let uncTimer = 0, uncOn = false, uncLast = 0;
+    let uncTimer = 0, uncOn = false, uncLast = 0, hzSavedAt = 0, lastR = 0;
+    // Frames per game frame in this run: Uncapped = 8; in Uncapped mode the chosen multiplier is used as is
+    // (no refresh rate limits it), and Max FPS = the screen's refresh rate.
+    const runMult = (mult: number) => mult === UNCAPPED ? 8 : mult === 0 ? Math.max(1, Math.round(hz / Math.max(1, srcN))) : Math.max(1, mult);
     const uncCh = new MessageChannel();
     const mkTex = () => fg2 ? [0, 1, 2, 3].map(() => {
       const t = gl2.createTexture()!;
@@ -375,11 +385,13 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     };
     const draw = (now: number) => {
       raf = requestAnimationFrame(draw);
-      if (rafLast) { dts.push(now - rafLast); if (dts.length > 120) dts.shift(); if (dts.length >= 60) {
+      if (uncappedRun) hz = savedHz() || 60;
+      else if (rafLast) { dts.push(now - rafLast); if (dts.length > 120) dts.shift(); if (dts.length >= 60) {
         // Monitor refresh = the fastest steady gaps (when the PC is busy some frames are late, so the median would read too low).
         const s = dts.slice().sort((x, y) => x - y), raw = 1000 / s[Math.floor(s.length * 0.1)];
         hz = RATES.reduce((b, r) => (Math.abs(r - raw) < Math.abs(b - raw) ? r : b), 60);
         if (Math.abs(hz - raw) > raw * 0.06) hz = Math.round(raw);
+        if (now - hzSavedAt > 5000) { hzSavedAt = now; try { localStorage.setItem(HZ_KEY, String(hz)); } catch { /* storage full */ } }
       } }
       raf1.push(now);
       rafLast = now;
@@ -494,19 +506,22 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       if (!video || direct() || !curW || !fg2) return;
       snapSrc(now);
       const mult = S.mult | 0;
-      pacer.multiplierCap = mult === 0 ? 0 : mult === 1 ? 1 : mult === UNCAPPED ? 8 : mult;
+      // Uncapped mode: every frame is a fixed step in game time (8x = 8 per game frame), so frames are only
+      // made when the step changes, at the chosen rate rather than as fast as the loop spins.
+      pacer.multiplierCap = uncappedRun ? (mult === 1 ? 1 : runMult(mult)) : mult === 0 ? 0 : mult === 1 ? 1 : mult === UNCAPPED ? 8 : mult;
+      pacer.fixedVsyncMs = uncappedRun ? 1000 / (Math.max(1, srcN) * runMult(mult)) : 0;
       pacer.jitterBufferMs = S.jitterMs ?? 6;
       pacer.onRaf(now);
       const dRaf = lastRaf2 ? now - lastRaf2 : 0; lastRaf2 = now;
       // Low-end GPU preset: auto quality never goes above level 2 (L2 = search range 7).
       tuner.minLevel = (S.presets ?? 0) & 8 ? 2 : 0;
-      if (dRaf) tuner.onFrame(now, dRaf, 1000 / pacer.refreshHz);
+      if (dRaf && !uncappedRun) tuner.onFrame(now, dRaf, 1000 / pacer.refreshHz);
       if (tuner.level !== tunerLevelWas) { log(`auto quality: level ${tunerLevelWas} -> ${tuner.level}${(S.autoQ ?? true) ? "" : " (not used: Auto quality is off)"}`); tunerLevelWas = tuner.level; }
       // Async per-pair stats (never blocks): scene cuts / menus / loading screens and the anti-smear strength.
       try { const ps = fg2.pollStats(); if (ps?.sceneCut) { cutAt = now; cuts++; statCutKey = pairKey2; } } catch (e) { log(`frame gen v2 stats: ${String(e)}`); }
       render2(now);
       // Uncapped: keep making frames between refreshes (stops by itself when Uncapped is turned off).
-      if (mult === UNCAPPED && !uncOn && !document.hidden) { uncOn = true; uncLast = 0; uncCh.port2.postMessage(0); }
+      if (mult === UNCAPPED && !uncappedRun && !uncOn && !document.hidden) { uncOn = true; uncLast = 0; uncCh.port2.postMessage(0); }
     };
     // One frame for this exact moment. Called every screen refresh, and in Uncapped also between refreshes.
     const render2 = (now: number) => {
@@ -527,9 +542,16 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         const cut = smp.cut || (statCutKey !== "" && statCutKey === smp.key);
         let t = smp.a === smp.b ? 0 : smp.t;
         if (cut) t = t < 0.5 ? 0 : 1;
+        // Uncapped mode: the loop runs far faster than frames are needed; only draw when the frame changes.
+        if (uncappedRun && `${smp.key}:${t.toFixed(4)}` === lastKey) return;
+        if (uncappedRun) {
+          // Auto quality in Uncapped mode: a frame that comes 1.5x later than planned counts as missed.
+          if (lastR && now - lastR < 250) tuner.onFrame(now, now - lastR, 1000 / (Math.max(1, srcN) * runMult(mult)));
+          lastR = now;
+        }
         fg2.render(ftex[smp.a], ftex[smp.b], t, cut ? { ...st, blur: 0 } : st, { fbo: null, w: curW, h: curH, flipY: true });
         v2Ready = true; latMs = smp.latencyMs;
-        effM = mult === 1 ? 1 : mult === UNCAPPED ? 8 : mult === 0 ? Math.round((hz / srcN) * 10) / 10 : Math.min(mult, Math.round((hz / srcN) * 10) / 10);
+        effM = mult === 1 ? 1 : uncappedRun ? runMult(mult) : mult === UNCAPPED ? 8 : mult === 0 ? Math.round((hz / srcN) * 10) / 10 : Math.min(mult, Math.round((hz / srcN) * 10) / 10);
         const key = `${smp.key}:${t.toFixed(4)}`;
         if (key !== lastKey) {
           lastKey = key; shown(now);

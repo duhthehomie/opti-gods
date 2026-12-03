@@ -29,6 +29,9 @@ pub fn run() {
         log::error!("[restore] COM security initialization failed: {error:#}");
     }
 
+    // GTA 6 Uncapped mode must be decided before the first web view is made.
+    commands::gta6_stream::decide_uncapped_at_startup();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
@@ -40,6 +43,14 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state::AppState::default())
         .setup(|app| {
+            // The main window is made here (create: false in tauri.conf.json) so its browser arguments can
+            // include GTA 6 Uncapped mode, which is chosen at startup.
+            if let Some(cfg) = app.config().app.windows.iter().find(|w| w.label == "main").cloned() {
+                let mut cfg = cfg;
+                cfg.create = true;
+                cfg.additional_browser_args = Some(commands::gta6_stream::webview2_args());
+                tauri::WebviewWindowBuilder::from_config(app.handle(), &cfg)?.build()?;
+            }
             #[cfg(windows)]
             {
                 // Gaming Mode on: pass instant music play/pause state to its agent.
@@ -117,6 +128,8 @@ pub fn run() {
             commands::discord::discord_logout,
             commands::discord::discord_cached_token,
             commands::gta6_stream::gta6_stream_open,
+            commands::gta6_stream::gta6_uncapped_status,
+            commands::gta6_stream::gta6_uncapped_restart,
             commands::gta6_stream::gta6_stream_bounds,
             commands::gta6_stream::gta6_stream_fullscreen,
             commands::gta6_stream::gta6_stream_close,

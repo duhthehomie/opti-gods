@@ -1089,6 +1089,11 @@ export const listenGta6LayerError = (h: (msg: string) => void) => tauriListen<st
 export type PsHost = { address: string; name: string; kind: string; state: string };
 export const gta6PsSearch = (address?: string) => invoke<PsHost[]>("gta6_ps_search", { address: address ?? null });
 export const gta6GamingFocus = (on: boolean) => invoke<void>("gta6_gaming_focus", { on });
+/** GTA 6 Uncapped mode: active = this run started with screen sync off; wanted = saved for the next start. */
+export type Gta6UncappedStatus = { active: boolean; wanted: boolean };
+export const gta6UncappedStatus = () => invoke<Gta6UncappedStatus>("gta6_uncapped_status");
+/** Saves the choice and restarts Opti Gods (the splash shows while it comes back). */
+export const gta6UncappedRestart = (on: boolean) => invoke<void>("gta6_uncapped_restart", { on });
 export type XboxCode = { user_code: string; verification_uri: string; expires_in: number };
 export type XboxAuthState = { signed_in: boolean; gamertag: string; picture: string; error: string };
 export const gta6XboxCodeStart = () => invoke<XboxCode>("gta6_xbox_code_start");

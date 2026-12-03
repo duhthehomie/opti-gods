@@ -11,6 +11,72 @@ use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUr
 
 /// Same as the main window's additionalBrowserArgs in tauri.conf.json (keep the two in step).
 const WEBVIEW2_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --force_high_performance_gpu";
+/// GTA 6 Uncapped mode: screen sync and the frame-rate limit off, so frames beyond the monitor's refresh
+/// rate are really sent to the screen (with possible tearing). Only works when set at startup.
+const UNCAPPED_ARGS: &str = " --disable-gpu-vsync --disable-frame-rate-limit";
+static UNCAPPED_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+fn uncapped_dir() -> std::path::PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    base.join("OptiGods")
+}
+fn uncapped_flag() -> std::path::PathBuf { uncapped_dir().join("gta6-uncapped") }
+/// Exists while an Uncapped start has not reached the dashboard yet. If it is still there at the next start,
+/// that Uncapped start failed, so Opti Gods starts normally instead of failing again.
+fn uncapped_boot_marker() -> std::path::PathBuf { uncapped_dir().join("gta6-uncapped-starting") }
+
+/// Called once before any window is made: decides whether this run uses Uncapped mode.
+pub fn decide_uncapped_at_startup() {
+    let flag = uncapped_flag();
+    if !flag.exists() { let _ = std::fs::remove_file(uncapped_boot_marker()); return; }
+    if uncapped_boot_marker().exists() {
+        log::error!("[gta6] the last Uncapped start never reached the dashboard; starting normally and turning Uncapped mode off");
+        let _ = std::fs::remove_file(&flag);
+        let _ = std::fs::remove_file(uncapped_boot_marker());
+        return;
+    }
+    let _ = std::fs::write(uncapped_boot_marker(), b"1");
+    UNCAPPED_ACTIVE.store(true, Ordering::SeqCst);
+    log::info!("[gta6] starting in Uncapped mode (screen sync off)");
+}
+
+/// The dashboard loaded: an Uncapped start worked.
+pub fn uncapped_boot_ok() { let _ = std::fs::remove_file(uncapped_boot_marker()); }
+
+/// Browser arguments for every web view in this run (main window and the Xbox page must match).
+pub fn webview2_args() -> String {
+    if UNCAPPED_ACTIVE.load(Ordering::SeqCst) { format!("{WEBVIEW2_ARGS}{UNCAPPED_ARGS}") } else { WEBVIEW2_ARGS.to_string() }
+}
+
+#[derive(serde::Serialize)]
+pub struct UncappedStatus { pub active: bool, pub wanted: bool }
+
+#[tauri::command]
+pub fn gta6_uncapped_status() -> UncappedStatus {
+    UncappedStatus { active: UNCAPPED_ACTIVE.load(Ordering::SeqCst), wanted: uncapped_flag().exists() }
+}
+
+/// Saves the choice and restarts Opti Gods so the new screen-sync setting takes effect.
+#[tauri::command]
+pub async fn gta6_uncapped_restart(app: AppHandle, on: bool) -> Result<(), String> {
+    std::fs::create_dir_all(uncapped_dir()).map_err(|e| format!("Could not prepare the Opti Gods folder: {e}"))?;
+    if on { std::fs::write(uncapped_flag(), b"1").map_err(|e| format!("Could not save Uncapped mode: {e}"))?; }
+    else { match std::fs::remove_file(uncapped_flag()) { Ok(()) => {}, Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}, Err(e) => return Err(format!("Could not turn Uncapped mode off: {e}")) } }
+    let _ = std::fs::remove_file(uncapped_boot_marker());
+    // Put NVIDIA Smooth Motion back before the restart (the normal exit path may not run).
+    #[cfg(windows)]
+    if let Err(err) = tauri::async_runtime::spawn_blocking(crate::commands::misc::smooth_motion_restore_blocking).await.map_err(|e| e.to_string())? {
+        log::error!("[smooth_motion] restore before restart failed: {err}");
+    }
+    log::info!("[gta6] restarting for Uncapped mode {}", if on { "on" } else { "off" });
+    let app2 = app.clone();
+    // Let the reply reach the page first so its "Restarting" screen stays up.
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        app2.restart();
+    });
+    Ok(())
+}
 
 const LABEL: &str = "gta6-stream";
 const XBOX_URL: &str = "https://www.xbox.com/play/consoles/remote-play";
@@ -61,7 +127,7 @@ pub async fn gta6_stream_open(app: AppHandle, x: f64, y: f64, w: f64, h: f64) ->
     let builder = WebviewBuilder::new(LABEL, WebviewUrl::External(url))
         // Must match the main window's additionalBrowserArgs (tauri.conf.json): WebView2 refuses to open a
         // second view on the same profile with different browser arguments.
-        .additional_browser_args(WEBVIEW2_ARGS)
+        .additional_browser_args(&webview2_args())
         .initialization_script(LAYER_JS)
         .on_navigation(move |u| {
             if u.host_str() != Some("og-cmd.invalid") { return true; }

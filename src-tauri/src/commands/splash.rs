@@ -6,6 +6,7 @@ use tauri::{AppHandle, Manager};
 
 #[tauri::command]
 pub fn finish_splash(app: AppHandle) -> Result<(), String> {
+    crate::commands::gta6_stream::uncapped_boot_ok();
     if let Some(splash) = app.get_webview_window("splash") {
         let _ = splash.close();
     }

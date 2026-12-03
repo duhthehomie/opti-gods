@@ -878,6 +878,8 @@ export class DisplayPacer {
   jitterBufferMs = 6;
   /** 0 = every refresh gets a unique frame; 2..8 = cap generated frames per real frame; 1 = real frames only. */
   multiplierCap = 0;
+  /** Uncapped mode (screen sync off): there is no refresh to wait for, so use this frame time instead (0 = measure). */
+  fixedVsyncMs = 0;
 
   reset() { this.frames = []; this.offset = null; }
 
@@ -914,7 +916,7 @@ export class DisplayPacer {
     this.lastRaf = now;
   }
 
-  get refreshHz() { return 1000 / this.vsync; }
+  get refreshHz() { return 1000 / (this.fixedVsyncMs || this.vsync); }
 
   private get frameMs() {
     const f = this.frames;
@@ -930,9 +932,10 @@ export class DisplayPacer {
   sample(now: number): { a: number; b: number; t: number; key: string; cut: boolean; latencyMs: number } | null {
     const f = this.frames;
     if (!f.length || this.offset === null) return null;
-    const latencyMs = this.vsync + this.frameMs + this.jitterBufferMs;
+    const vs = this.fixedVsyncMs || this.vsync;
+    const latencyMs = vs + this.frameMs + this.jitterBufferMs;
     if (f.length === 1) return { a: f[0].slot, b: f[0].slot, t: 0, key: `${f[0].id}`, cut: false, latencyMs };
-    const display = now + this.vsync;
+    const display = now + vs;
     const target = display - this.offset - this.frameMs - this.jitterBufferMs;
     for (let i = f.length - 2; i >= 0; i--) {
       if (target >= f[i].ms || i === 0) {
