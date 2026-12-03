@@ -11,7 +11,7 @@ import {
 } from "@/lib/gta6-errors";
 import { Zap, Lock, Maximize2, AlertTriangle, Download, X, Play, ArrowLeft, SlidersHorizontal, RefreshCw, Gamepad2, LogIn, LogOut, Eye, EyeOff } from "lucide-react";
 import { FrameGenPopup } from "@/components/gta6-framegen";
-import { isNvidiaRtx } from "@/lib/gta6-framegen";
+import { isNvidiaRtx, mixOf, mixName, methodOf, MIX_ALL, MIX_TRACK, MIX_AWARE, MIX_BLEND } from "@/lib/gta6-framegen";
 import { XboxCodePopup } from "@/components/gta6-xbox-code";
 import { XhomePlayer, type XhomePlayerHandle, type Gta6Stats } from "@/components/gta6-xhome-player";
 import { Gta6StatsPanel } from "@/components/gta6-stats-panel";
@@ -32,11 +32,14 @@ const HEAD = { fontFamily: "'Bowlby One', 'DM Sans', sans-serif" } as const;
 const GRAD = "linear-gradient(90deg,#3ec6ff,#b45cff,#ff4fa3,#ff9a3d)";
 
 function loadSettings(): Gta6LayerSettings {
-  const d: Gta6LayerSettings = { enabled: true, mult: 2, method: 2, sharpen: 0.5, scale: 1, hud: true, autoLimit: true, vsr: false, out: 0 };
+  const d: Gta6LayerSettings = { enabled: true, mult: 2, method: 2, sharpen: 0.5, scale: 1, hud: true, autoLimit: true, vsr: false, out: 0, mix: MIX_ALL };
   try {
     const v = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "");
     // Motion tracking became the default frame generator in 5.2.131; switch saved settings over once.
-    if (v && typeof v.mult === "number") { const m = { ...d, ...v }; if (!v.mt1) { m.method = 2; m.mt1 = true; } return m; }
+    if (v && typeof v.mult === "number") { const m = { ...d, ...v }; if (!v.mt1) { m.method = 2; m.mt1 = true; }
+      // 5.2.140: all three frame generators together became the default; switch saved settings over once.
+      if (!v.mx1) { m.mix = MIX_ALL; m.method = 2; m.mx1 = true; }
+      return m; }
   } catch { /* default */ }
   return d;
 }
@@ -65,6 +68,7 @@ export default function Gta6Page() {
   const [showSettings, setShowSettings] = useState(false);
   const area = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ w: 640, h: 360 });
+  const [areaW, setAreaW] = useState(0);
   const sRef = useRef(s); sRef.current = s;
   // The Xbox view is a separate native window that always draws above the app, so any
   // app popup (update prompt etc., marked data-og-blocks-native) must close it while shown.
@@ -129,6 +133,7 @@ export default function Gta6Page() {
     const a = area.current; if (!a) return;
     const fit = () => {
       const r = a.getBoundingClientRect();
+      setAreaW(r.width);
       const w = Math.max(320, Math.min(r.width, (r.height * 16) / 9));
       setBox({ w: Math.floor(w), h: Math.floor((w * 9) / 16) });
     };
@@ -181,7 +186,17 @@ export default function Gta6Page() {
       </AppLayout>
     );
   }
-  const set = (p: Partial<Gta6LayerSettings>) => setS(prev => ({ ...prev, ...p }));
+  // The Microsoft page only knows one method, so it follows the strongest mode turned on.
+  const set = (p: Partial<Gta6LayerSettings>) => setS(prev => ({ ...prev, ...p, ...(p.mix !== undefined ? { method: methodOf(p.mix) } : {}) }));
+  const mix = mixOf(s);
+  const MIXES = [MIX_ALL, MIX_TRACK, MIX_AWARE, MIX_BLEND];
+  const shortMix = (m: number) => (m === MIX_ALL ? "All 3 modes" : mixName(m));
+  // Presets light up red while the current settings match them.
+  const smoothOn = s.enabled && s.mult === 8 && !!s.pace && s.autoLimit && mix === MIX_ALL;
+  const maxOn = s.enabled && s.mult === 8 && !!s.pace && !s.autoLimit && mix === MIX_ALL;
+  const fastOn = s.enabled && s.mult === 2 && !s.pace && s.autoLimit && mix === MIX_ALL;
+  const presetCls = (on: boolean) => cn("rounded-full px-3 py-1 text-xs font-bold text-white", on ? "" : "bg-white/10 hover:bg-white/20");
+  const presetStyle = (on: boolean) => (on ? { background: "#d4121f", boxShadow: "0 0 12px rgba(255,30,50,.6)" } : undefined);
   // Quick buttons in the top row: each click moves to the next choice (same settings as the Settings panel).
   const next = <T,>(list: T[], cur: T) => list[(list.indexOf(cur) + 1) % list.length];
   const METHOD_NAMES = ["Blend", "Motion-aware", "Motion tracking"];
@@ -191,7 +206,7 @@ export default function Gta6Page() {
   const rtxOk = ownMode && (!gpu || isNvidiaRtx(gpu.name));
   const quick = (
     <span className="flex items-center gap-1 rounded-full border border-white/25 p-1" data-testid="gta6-quick">
-                <button type="button" data-testid="button-gta6-quick-method" title={s.vsr ? "Frame generation mode (works together with RTX upscaling)" : "Frame generation mode (click for the next one)"} onClick={guard("quick mode", () => set({ method: next(methods, methods.includes(s.method) ? s.method : methods[0]) }))} className="rounded-full px-3 py-1 text-xs font-bold text-white disabled:opacity-40" style={{ backgroundImage: GRAD }}>{METHOD_NAMES[ownMode || s.method < 2 ? s.method : 1]}</button>
+                <button type="button" data-testid="button-gta6-quick-method" title={s.vsr ? "Frame generation mode (works together with RTX upscaling)" : "Frame generation mode (click for the next one)"} onClick={guard("quick mode", () => ownMode ? set({ mix: next(MIXES, MIXES.includes(mix) ? mix : MIXES[0]) }) : set({ method: next(methods, methods.includes(s.method) ? s.method : methods[0]) }))} className="rounded-full px-3 py-1 text-xs font-bold text-white disabled:opacity-40" style={{ backgroundImage: GRAD }}>{ownMode ? shortMix(mix) : METHOD_NAMES[s.method < 2 ? s.method : 1]}</button>
                 {confirmOff ? (
                   <span className="flex items-center gap-1 rounded-full bg-black/40 px-2 py-0.5 text-[11px] font-bold text-white" data-testid="gta6-mult-confirm">
                     Turn off frame rate multiplier?
@@ -205,9 +220,9 @@ export default function Gta6Page() {
                 {rtxOk && <button type="button" data-testid="button-gta6-quick-rtx" aria-pressed={!!s.vsr} title="NVIDIA RTX upscaling (works together with frame generation, pacing and the multiplier)" onClick={guard("quick NVIDIA RTX upscaling", () => set({ vsr: !s.vsr }))} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white", s.vsr ? "" : "bg-white/10 hover:bg-white/20")} style={s.vsr ? { background: "#76b900" } : undefined}>RTX {s.vsr ? "ON" : "OFF"}</button>}
                 {ownMode && <button type="button" data-testid="button-gta6-quick-pace" aria-pressed={!!s.pace} title="Frame pacing: shows the Xbox's real frames on an even clock before making the in-between frames (adds about one game frame of delay)" onClick={guard("quick frame pacing", () => set({ pace: !s.pace }))} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white", s.pace ? "" : "bg-white/10 hover:bg-white/20")} style={s.pace ? { backgroundImage: GRAD } : undefined}>Pacing {s.pace ? "ON" : "OFF"}</button>}
                 {ownMode && <button type="button" data-testid="button-gta6-quick-cap" aria-pressed={!s.autoLimit} title={s.autoLimit ? "Capped to your monitor's refresh rate. Click for Uncapped (game FPS x multiplier, can go above your refresh rate)" : "Uncapped: makes game FPS x multiplier frames. Click to cap to your monitor's refresh rate"} onClick={guard("quick cap", () => set({ autoLimit: !s.autoLimit }))} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white", s.autoLimit ? "bg-white/10 hover:bg-white/20" : "")} style={s.autoLimit ? undefined : { backgroundImage: GRAD }}>{s.autoLimit ? "Capped" : "Uncapped"}</button>}
-                {ownMode && <button type="button" data-testid="button-gta6-preset-smooth" title="Smoothest: Motion tracking, 8x (capped to your monitor), Frame pacing ON. RTX stays as it is." onClick={guard("preset smoothest", () => set({ enabled: true, method: methods[0], mult: 8, pace: true, autoLimit: true }))} className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20">Smoothest</button>}
-                {ownMode && <button type="button" data-testid="button-gta6-preset-max" title="Max FPS: Motion tracking, 8x, Uncapped, pacing ON. Makes game FPS x 8 frames (240 from a 30 FPS game); your monitor still shows up to its refresh rate." onClick={guard("preset max fps", () => set({ enabled: true, method: methods[0], mult: 8, pace: true, autoLimit: false }))} className="rounded-full px-3 py-1 text-xs font-bold text-white" style={{ background: "#d4121f" }}>Max FPS</button>}
-                {ownMode && <button type="button" data-testid="button-gta6-preset-fast" title="Lowest delay: Motion tracking, 2x, Frame pacing OFF. RTX stays as it is." onClick={guard("preset lowest delay", () => set({ enabled: true, method: methods[0], mult: 2, pace: false, autoLimit: true }))} className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20">Lowest delay</button>}
+                {ownMode && <button type="button" data-testid="button-gta6-preset-smooth" aria-pressed={smoothOn} title="Smoothest: all 3 modes, 8x (capped to your monitor), Frame pacing ON. RTX stays as it is." onClick={guard("preset smoothest", () => set({ enabled: true, mix: MIX_ALL, mult: 8, pace: true, autoLimit: true }))} className={presetCls(smoothOn)} style={presetStyle(smoothOn)}>Smoothest</button>}
+                {ownMode && <button type="button" data-testid="button-gta6-preset-max" aria-pressed={maxOn} title="Max FPS: all 3 modes, 8x, Uncapped, pacing ON. Makes game FPS x 8 frames (240 from a 30 FPS game); your monitor still shows up to its refresh rate." onClick={guard("preset max fps", () => set({ enabled: true, mix: MIX_ALL, mult: 8, pace: true, autoLimit: false }))} className={presetCls(maxOn)} style={presetStyle(maxOn)}>Max FPS</button>}
+                {ownMode && <button type="button" data-testid="button-gta6-preset-fast" aria-pressed={fastOn} title="Lowest delay: all 3 modes, 2x (60 FPS), Frame pacing OFF. RTX stays as it is." onClick={guard("preset lowest delay", () => set({ enabled: true, mix: MIX_ALL, mult: 2, pace: false, autoLimit: true }))} className={presetCls(fastOn)} style={presetStyle(fastOn)}>Lowest delay</button>}
                 <button type="button" data-testid="button-gta6-framegen" title="Frame generation help" onClick={guard("frame generation help", () => setFgOpen(true))} className="rounded-full p-1.5 text-white hover:bg-white/10"><Zap className="w-4 h-4" /></button>
     </span>
   );
@@ -226,6 +241,8 @@ export default function Gta6Page() {
     </>
   );
   const target = Math.round(30 * s.mult);
+  // Stats box beside the picture when there is room on the side, so the picture keeps its full height.
+  const statsSide = areaW - box.w >= 440;
   const pill = "flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold text-white";
   return (
     <AppLayout>
@@ -298,11 +315,13 @@ export default function Gta6Page() {
           <PlayStationSetup onBack={() => setPlatform(null)} fullscreen={fs} />
         ) : (
           <>
+            {!ownMode && (
             <p className="text-xs text-white/60 shrink-0 flex items-center gap-3 flex-wrap">
-              {ownMode ? "Turn your Xbox on, then press Start streaming. Double-click the picture for fullscreen; Esc exits." : xb ? "Microsoft page mode: sign in to Microsoft in the box, pick your Xbox, then press Start streaming." : "Press Sign in to Xbox, enter the code, then press Start streaming."}
-              {<button type="button" data-testid="button-gta6-mode" onClick={guard("switch player", async () => { if (ownMode) await own.current?.stop(); setPlaying(false); setUsePage(v => !v); })} className="underline text-white/70 hover:text-white">{usePage ? (xb ? "Use the Opti Gods player" : "Hide the Microsoft page") : "Use the Microsoft page instead"}</button>}
+              {xb ? "Microsoft page mode: sign in to Microsoft in the box, pick your Xbox, then press Start streaming." : "Press Sign in to Xbox, enter the code, then press Start streaming."}
+              {<button type="button" data-testid="button-gta6-mode" onClick={guard("switch player", async () => { setPlaying(false); setUsePage(v => !v); })} className="underline text-white/70 hover:text-white">{usePage ? (xb ? "Use the Opti Gods player" : "Hide the Microsoft page") : "Use the Microsoft page instead"}</button>}
             </p>
-            <div ref={area} className="flex-1 min-h-0 flex items-center justify-center">
+            )}
+            <div ref={area} className="relative flex-1 min-h-0 flex items-center justify-center">
               <div ref={holder} data-testid="gta6-stream-holder" className="rounded-2xl bg-black flex items-center justify-center text-xs text-white/50" style={{ width: box.w, height: box.h, border: "1px solid rgba(255,90,170,.5)", boxShadow: "0 0 40px rgba(255,60,150,.15)" }}
                 onMouseEnter={() => { if (!ownMode) void gta6StreamFocus().catch(() => {}); }}>
                 {ownMode ? (
@@ -311,8 +330,9 @@ export default function Gta6Page() {
                     {!playing && <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-white/60" data-testid="gta6-own-status">{ownStatus}</div>}
                   </div>
                 ) : !usePage ? null : blocked ? "Paused while a popup is open" : null}</div>
+              {ownMode && playing && !fs && stats && statsSide && <div className="absolute left-0 bottom-0 z-10"><Gta6StatsPanel st={stats} s={s} side /></div>}
             </div>
-            {ownMode && playing && !fs && stats && <Gta6StatsPanel st={stats} s={s} />}
+            {ownMode && playing && !fs && stats && !statsSide && <Gta6StatsPanel st={stats} s={s} />}
             {showSettings && (
             <div className="shrink-0 overflow-auto grid sm:grid-cols-2 gap-4 rounded-2xl p-4" style={{ maxHeight: "36vh", background: "rgba(255,255,255,.04)", border: "1px solid rgba(180,92,255,.35)" }}>
               <div className="space-y-2">
@@ -327,13 +347,15 @@ export default function Gta6Page() {
                   ))}
                 </div>
                 <div className="flex gap-1.5">
-                  {[{ v: 2, l: "Motion tracking" }, { v: 1, l: "Motion-aware" }, { v: 0, l: "Blend" }].map(o => (
-                    <button key={o.v} data-testid={`button-gta6-method-${o.v}`} onClick={guard(`method ${o.l}`, () => set({ method: o.v, enabled: true }))}
-                      className={cn("px-3 py-1 text-xs font-bold rounded-full border text-white", s.method === o.v ? "border-transparent" : "border-white/20 hover:bg-white/10")}
-                      style={s.method === o.v ? { backgroundImage: GRAD } : undefined}>{o.l}</button>
-                  ))}
+                  {[{ v: MIX_TRACK, l: "Motion tracking" }, { v: MIX_AWARE, l: "Motion-aware" }, { v: MIX_BLEND, l: "Blend" }].map(o => {
+                    const on = (mix & o.v) !== 0;
+                    // Each mode turns on and off on its own (all three together by default); one always stays on.
+                    return <button key={o.v} data-testid={`button-gta6-method-${o.v}`} aria-pressed={on} onClick={guard(`mode ${o.l} ${on ? "off" : "on"}`, () => { const n = on ? mix & ~o.v : mix | o.v; if (n) set({ mix: n, enabled: true }); })}
+                      className={cn("px-3 py-1 text-xs font-bold rounded-full border text-white", on ? "border-transparent" : "border-white/20 hover:bg-white/10")}
+                      style={on ? { backgroundImage: GRAD } : undefined}>{o.l}</button>;
+                  })}
                 </div>
-                <p className="text-[11px] text-white/50">Motion tracking (Opti Gods player) finds where each part of the picture moves between the Xbox's real frames and draws it at the in-between spot; where it can't tell, it shows the real frame instead of ghosting. Works on any graphics card{gpu && !gpu.motionOk ? " (not on this card: it uses Motion-aware instead)" : ""}. Motion-aware and Blend only crossfade. All three add about one stream frame of delay, and Auto-limit keeps it at your monitor's refresh rate.</p>
+                <p className="text-[11px] text-white/50">Turn on any mix of the three (all three is the default and works on NVIDIA, AMD and Intel): still parts of the picture are crossfaded, moving parts are tracked, and where tracking is unsure the nearest real frame is shown instead of a smear. Motion tracking (Opti Gods player) finds where each part of the picture moves between the Xbox's real frames and draws it at the in-between spot; where it can't tell, it shows the real frame instead of ghosting. Works on any graphics card{gpu && !gpu.motionOk ? " (not on this card: it uses Motion-aware instead)" : ""}. Motion-aware and Blend only crossfade. All three add about one stream frame of delay, and Auto-limit keeps it at your monitor's refresh rate.</p>
               </div>
               <div className="space-y-3">
                 <label className="block text-xs text-white/80">Sharpness {Math.round(s.sharpen * 100)}%
@@ -365,7 +387,7 @@ export default function Gta6Page() {
               </div>
               <div className="sm:col-span-2 flex items-center justify-between gap-3">
                 <div className="flex gap-2 flex-wrap"><button type="button" data-testid="button-gta6-smooth-motion" aria-pressed={!!sm} disabled={smBusy} title={sm === null ? "This NVIDIA driver has no Smooth Motion setting (needs driver 571.86 or newer). Click for help." : "NVIDIA Smooth Motion: NVIDIA's driver frame generation, set on your global NVIDIA profile"} onClick={guard("NVIDIA Smooth Motion", async () => { if (sm === null || sm === undefined) { setFgOpen(true); return; } setSmBusy(true); try { setSm(await nvidiaSmoothMotion(!sm)); } finally { setSmBusy(false); } })} className="shrink-0 flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold text-white disabled:opacity-50" style={sm ? { background: "#76b900" } : { backgroundImage: GRAD }}><Zap className="w-3.5 h-3.5" />NVIDIA Smooth Motion{sm === true ? " ON" : sm === false ? " OFF" : ""}</button><button type="button" data-testid="button-gta6-fluid-motion" onClick={guard("frame generation help", () => setFgOpen(true))} className="shrink-0 flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold text-white" style={{ backgroundImage: GRAD }}><Zap className="w-3.5 h-3.5" />AMD Fluid Motion Frames</button></div>
-                <p className="text-[11px] text-white/50">If the picture tears, turn V-Sync off for this app in NVIDIA Control Panel.</p>
+                <p className="text-[11px] text-white/50">If the picture tears, turn V-Sync off for this app in NVIDIA Control Panel.{ownMode && <> <button type="button" data-testid="button-gta6-mode" onClick={guard("switch player", async () => { await own.current?.stop(); setPlaying(false); setUsePage(true); })} className="underline text-white/70 hover:text-white">Use the Microsoft page instead</button></>}</p>
                 <button type="button" data-testid="button-gta6-download-log" onClick={guard("download error log", () => downloadGta6Log({ settings: s, fullscreen: fs }))}
                   className="shrink-0 flex items-center gap-1.5 rounded-full border border-white/25 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-white/10">
                   <Download className="w-3.5 h-3.5" />Download error log

@@ -2,7 +2,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import { Player, ApiClient, Gamepad } from "@/lib/xcloud-player.js";
 import { gta6XhomeLogin, gta6XhomeRequest, gta6XhomeTransferToken, type Gta6LayerSettings } from "@/lib/tauri-bridge";
 import { logGta6Action, reportGta6Error } from "@/lib/gta6-errors";
-import { FrameGen } from "@/lib/gta6-framegen";
+import { FrameGen, mixOf, MIX_TRACK } from "@/lib/gta6-framegen";
 
 /**
  * Opti Gods' own Xbox Remote Play player. Signs in with the saved code sign-in (no Microsoft web
@@ -47,6 +47,8 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
   // Shown for a few seconds after the stream connects: monitor SDR/HDR, resolution and refresh rate.
   const [badge, setBadge] = useState<{ until: number; text: string } | null>(null);
   const connectedAt = useRef(0);
+  // Badge text kept up to date, so it can be shown again every time fullscreen is entered.
+  const badgeText = useRef("");
   const padOn = useRef(controllerOn); padOn.current = controllerOn;
   const log = (m: string) => logGta6Action(`own player: ${m}`);
 
@@ -63,33 +65,28 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
 
   useEffect(() => () => { void cleanup(true); }, [cleanup]);
 
+  /** The controller stays plugged in to the Xbox for the whole session (plugging it in again is what made the
+   *  Xbox show "has started playing remotely"). Controller OFF instead sends a controller with nothing pressed
+   *  60 times a second, so the PC controller's buttons and sticks never reach the game. */
   const attachPad = useCallback(() => {
     const s = sess.current;
-    // Controller OFF stays off, also when the connection comes back after a drop.
-    if (!s.player || s.pad || !padOn.current) return;
-    try { s.pad = new Gamepad(0, { enable_keyboard: false }); s.pad.attach(s.player); log("controller attached"); }
-    catch (e) { reportGta6Error("attach controller", e); }
+    if (!s.player || s.pad) return;
+    try {
+      const pad: any = new Gamepad(0, { enable_keyboard: false });
+      const real = pad.getGamepadState.bind(pad);
+      pad.getGamepadState = () => {
+        if (padOn.current) return real();
+        const idle = pad.getDefaultFamepadFrame(); idle.GamepadIndex = 0; return idle;
+      };
+      s.pad = pad; pad.attach(s.player); log(`controller attached (${padOn.current ? "ON" : "OFF: nothing is sent"})`);
+    } catch (e) { reportGta6Error("attach controller", e); }
   }, []);
 
-  /** Controller OFF: let go of every button and stick on the Xbox, then stop sending this PC's controller. */
-  const detachPad = useCallback(() => {
-    const s = sess.current;
-    const ctl = s.player?._channels?.control;
-    try {
-      const idle = { GamepadIndex: 0, Nexus: 0, Menu: 0, View: 0, A: 0, B: 0, X: 0, Y: 0, DPadUp: 0, DPadDown: 0, DPadLeft: 0, DPadRight: 0, LeftShoulder: 0, RightShoulder: 0, LeftThumb: 0, RightThumb: 0, LeftThumbXAxis: 0, LeftThumbYAxis: 0, RightThumbXAxis: 0, RightThumbYAxis: 0, LeftTrigger: 0, RightTrigger: 0 };
-      s.player?._channels?.input?.queueGamepadFrames([idle], true);
-    } catch { /* no input channel yet */ }
-    try { s.pad?.detach(); } catch { /* gone */ }
-    s.pad = undefined;
-    // Any other controller handler left on the session (an earlier attach) is removed too.
-    try {
-      const hs = ctl?.getGamepadHandlers?.() ?? {};
-      for (const k of Object.keys(hs)) if (hs[k]) { try { hs[k].detach(); } catch { ctl.sendGamepadState(Number(k), false); } }
-    } catch (e) { log(`controller off: ${String(e)}`); }
-    log("controller OFF (detached from the Xbox)");
-  }, []);
-
-  useEffect(() => { if (controllerOn) attachPad(); else detachPad(); }, [controllerOn, attachPad, detachPad]);
+  const firstPad = useRef(true);
+  useEffect(() => {
+    if (firstPad.current) { firstPad.current = false; return; }
+    log(controllerOn ? "controller ON (this PC's controller reaches the Xbox)" : "controller OFF (the Xbox gets a controller with nothing pressed)");
+  }, [controllerOn]);
 
   const connectPlayer = useCallback(async () => {
     const s = sess.current;
@@ -195,13 +192,22 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     const rv = rtxV.current;
     let gen: any = null, genW: any = null, capTrack: any = null, rtxFail = false, rtxWas = false, rtxSince = 0, rtxFrames = 0;
     const rtxFg = () => { const S = sRef.current; return !!S.vsr && S.enabled && (S.mult | 0) > 1 && !rtxFail && !!rv; };
+    // Canvas capture: the fallback when the track generator can't make video frames on this PC.
+    let seenTok = 0;
+    const watchRtx = () => { if (!rv) return; const tok = ++seenTok; rv.requestVideoFrameCallback(function seen() { if (tok !== seenTok) return; rtxFrames++; rv.requestVideoFrameCallback(seen); }); };
+    const useCapture = () => {
+      if (!rv) return;
+      const st = (cv as any).captureStream?.(0) as MediaStream | undefined;
+      if (!st) throw new Error("this Windows WebView can't feed generated frames to a video");
+      capTrack = st.getVideoTracks()[0]; rv.srcObject = st; log("RTX + frame gen: feeding frames (canvas capture)");
+    };
     const rtxStart = () => {
       if (!rv) return;
       if (!gen && !capTrack) {
         const G = (window as any).MediaStreamTrackGenerator;
         if (G && typeof (window as any).VideoFrame === "function") { gen = new G({ kind: "video" }); genW = gen.writable.getWriter(); rv.srcObject = new MediaStream([gen]); log("RTX + frame gen: feeding frames (track generator)"); }
-        else { const st = (cv as any).captureStream?.(0) as MediaStream | undefined; if (!st) throw new Error("this Windows WebView can't feed generated frames to a video"); capTrack = st.getVideoTracks()[0]; rv.srcObject = st; log("RTX + frame gen: feeding frames (canvas capture)"); }
-        rv.requestVideoFrameCallback(function seen() { rtxFrames++; rv.requestVideoFrameCallback(seen); });
+        else useCapture();
+        watchRtx();
       }
       void rv.play().catch((e: unknown) => log(`RTX + frame gen video: ${String(e)}`));
       rtxSince = performance.now(); rtxFrames = 0;
@@ -209,15 +215,34 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     const feed = (now: number) => {
       if (genW) {
         if (genW.desiredSize !== null && genW.desiredSize <= 0) return; // the video is behind: skip this frame
-        const f = new (window as any).VideoFrame(cv, { timestamp: Math.round(now * 1000) });
+        let f: any;
+        try { f = new (window as any).VideoFrame(cv, { timestamp: Math.round(now * 1000) }); }
+        catch (e) {
+          // 5.2.139 log: "Failed to construct 'VideoFrame'" on an RTX 5060. Switch to canvas capture instead of giving up on RTX + frame gen.
+          log(`RTX + frame gen: track generator failed (${String(e)}), switching to canvas capture`);
+          try { genW.close?.(); gen.stop?.(); } catch { /* already stopped */ }
+          genW = null; gen = null;
+          useCapture(); watchRtx(); void rv?.play().catch(() => {}); rtxSince = now; rtxFrames = 0;
+          capTrack?.requestFrame?.();
+          return;
+        }
         genW.write(f).catch(() => { try { f.close(); } catch { /* closed */ } });
       } else capTrack?.requestFrame?.();
     };
     const direct = () => { const S = sRef.current; return !S.enabled || (!!S.vsr && !rtxFg()); };
-    const onFrame = () => {
+    // Cadence lock: the Xbox streams 60 frames a second and a 30 FPS game changes only every other one.
+    // Each stream frame's slot comes from its RTP timestamp (90 kHz clock, 1500 per 1/60 s), so the new
+    // game frames always sit on the same odd or even slot. The slot whose frames change more is locked as
+    // the "new frame" slot, so every game frame counts once, also in slow or still scenes (the old
+    // change-only check missed many of them there: game FPS read 15-25, 2x fell under 60, 1% low under 30).
+    const chg = [0, 0], cnt = [0, 0];
+    let par = -1, flipVotes = 0, all60 = false, v60 = 0, lastSlot = -1, slotSrc = "none", resyncs = 0;
+    const onFrame = (_t: number, meta?: any) => {
       if (!video) return;
       const now = performance.now(); sent.push(now); diagSent++;
       let dup = false, cut = false;
+      const rtp = meta?.rtpTimestamp, pf = meta?.presentedFrames;
+      const slot = typeof rtp === "number" ? Math.round(rtp / 1500) : typeof pf === "number" ? pf : -1;
       try {
         sctx.drawImage(video, 0, 0, SW, SH); const d = sctx.getImageData(0, 0, SW, SH).data;
         if (prev) {
@@ -236,8 +261,25 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           // a little extra detail from the encoder. A frame 1 stream frame after a new one must
           // change clearly to count, so that encoder detail is not taken for game movement.
           const early = lastU > 0 && now - lastU < 25;
-          dup = early ? !(motion > 6 || md > 6) : !(motion > 1.2 || md > 2.5);
           cut = m > 40;
+          if (slot >= 0) {
+            slotSrc = typeof rtp === "number" ? "rtp" : "presented";
+            const p = slot & 1, sc = Math.max(motion, md);
+            chg[p] = cnt[p] < 1 ? sc : chg[p] * 0.92 + sc * 0.08; cnt[p]++;
+            if (par < 0 && cnt[0] > 10 && cnt[1] > 10) par = chg[0] >= chg[1] ? 0 : 1;
+            if (par >= 0) {
+              const o = 1 - par, hi = Math.max(chg[0], chg[1]), lo = Math.min(chg[0], chg[1]);
+              // The other slot changes clearly more for half a second: the game's frames moved to it.
+              if (chg[o] > chg[par] * 1.6 + 0.3) { if (++flipVotes > 30) { par = o; flipVotes = 0; resyncs++; } } else flipVotes = 0;
+              // Both slots change about the same for a second: the game runs at 60, every frame is new.
+              if (hi > 1.5 && lo > hi * 0.75) { if (++v60 > 60) all60 = true; } else { v60 = 0; if (lo < hi * 0.5) all60 = false; }
+              // A slot the stream skipped (lost frame): its repeat on the other slot is the new game frame.
+              const missed = lastSlot >= 0 && p !== par && slot - lastSlot > 1;
+              dup = !(all60 || p === par || cut || missed);
+            } else dup = early ? !(motion > 6 || md > 6) : !(motion > 1.2 || md > 2.5);
+            if (slot === lastSlot) dup = true; // the same stream frame delivered twice
+            lastSlot = slot;
+          } else dup = early ? !(motion > 6 || md > 6) : !(motion > 1.2 || md > 2.5);
           diagMax = Math.max(diagMax, mx); if (dup) diagDup++; else { diagNew++; if (early) diagEarly++; }
           if (diagMotion.length < 1200) diagMotion.push(Math.round(motion * 10) / 10);
         }
@@ -250,8 +292,8 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         if (!direct()) {
           try {
             // Frame pacing: hold the new real frame and show it on an even clock (see paint()).
-            if (sRef.current.pace) { if (fg.stage(video, cut, sRef.current.method === 2)) { realN++; lateN++; shownAt = now; period = 1000 / srcN; } stagedAt = now; }
-            else { fg.push(video, cut, sRef.current.method === 2); shownAt = now; period = uMs; realN++; }
+            if (sRef.current.pace) { if (fg.stage(video, cut, (mixOf(sRef.current) & MIX_TRACK) !== 0)) { realN++; lateN++; shownAt = now; period = 1000 / srcN; } stagedAt = now; }
+            else { fg.push(video, cut, (mixOf(sRef.current) & MIX_TRACK) !== 0); shownAt = now; period = uMs; realN++; }
           } catch (e) { reportGta6Error("own player layer", e); }
         }
         else fg.reset();
@@ -271,7 +313,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       if (now - diagAt > 10000 && video) {
         if (diagAt) {
           const q = diagMotion.slice().sort((x, y) => x - y), at = (f: number) => q.length ? q[Math.min(q.length - 1, Math.floor(q.length * f))] : 0;
-          log(`frames last 10 s: Xbox sent ${diagSent}, shown ${recent(out, now)} FPS${sRef.current.pace ? `, pacing moved ${paced} frames, ${lateN} late` : ""}, ${diagNew} new (${diagEarly} right after another), ${diagDup} repeated, change p25 ${at(0.25)} p50 ${at(0.5)} p75 ${at(0.75)} max ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}, ${rtxFg() ? `RTX + ${sRef.current.mult}x m${sRef.current.method}, RTX video showed ${rtxFrames}` : sRef.current.vsr ? "RTX" : `${sRef.current.mult}x m${sRef.current.method}`}`);
+          log(`frames last 10 s: Xbox sent ${diagSent}, shown ${recent(out, now)} FPS${sRef.current.pace ? `, pacing moved ${paced} frames, ${lateN} late` : ""}, ${diagNew} new (${diagEarly} right after another), ${diagDup} repeated, cadence ${slotSrc} slot ${par} ${all60 ? "60" : "30"} change ${chg[0].toFixed(1)}/${chg[1].toFixed(1)} resyncs ${resyncs}, change p25 ${at(0.25)} p50 ${at(0.5)} p75 ${at(0.75)} max ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}, ${rtxFg() ? `RTX + ${sRef.current.mult}x mix${mixOf(sRef.current)}, RTX video showed ${rtxFrames}` : sRef.current.vsr ? "RTX" : `${sRef.current.mult}x mix${mixOf(sRef.current)}`}`);
         }
         diagAt = now; paced = 0; lateN = 0; diagSent = 0; diagMax = 0; diagDup = 0; diagNew = 0; diagEarly = 0; diagMotion.length = 0;
       }
@@ -281,12 +323,13 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         if (g.length >= 10) { ftMs = g.reduce((a, b) => a + b, 0) / g.length; jitterMs = Math.sqrt(g.reduce((a, b) => a + (b - ftMs) ** 2, 0) / g.length); }
         const st = { fps: recent(uniq, now), sent: recent(sent, now), out: recent(out, now), low: low1(), hz, draw: recent(raf1, now), eff: direct() ? 1 : effM, src: srcRes, dst: dstRes, fast: spinning, rtx: rtxFail && sRef.current.vsr ? "failed" : rtxFg() ? "fg" : "", ftMs, jitterMs };
         setHud(st); statsCb.current?.(st);
-        const ca = connectedAt.current;
-        if (ca && video?.videoWidth && now - ca > 2500 && dts.length >= 60) {
-          connectedAt.current = 0;
+        if (video?.videoWidth && dts.length >= 60) {
           const dpr = window.devicePixelRatio || 1, hdr = window.matchMedia?.("(dynamic-range: high)").matches;
-          setBadge({ until: Date.now() + 10000, text: `${hdr ? "HDR" : "SDR"} monitor · ${Math.round(screen.width * dpr)}×${Math.round(screen.height * dpr)} · ${hz} Hz|Xbox stream SDR ${video.videoHeight}p${recent(uniq, now) > 40 ? 60 : 30} · ${video.videoWidth}×${video.videoHeight}` });
-        } }
+          badgeText.current = `${hdr ? "HDR" : "SDR"} monitor · ${Math.round(screen.width * dpr)}×${Math.round(screen.height * dpr)} · ${hz} Hz|Xbox stream SDR ${video.videoHeight}p${all60 ? 60 : 30} · ${video.videoWidth}×${video.videoHeight}`;
+        }
+        const ca = connectedAt.current;
+        if (ca && badgeText.current && now - ca > 2500) { connectedAt.current = 0; setBadge({ until: Date.now() + 10000, text: badgeText.current }); }
+      }
       const v = sess.current.player?.getVideoElement?.() as HTMLVideoElement | undefined;
       if (v && v !== video) { video = v; fg.reset(); prev = null; v.style.opacity = "0.001"; v.requestVideoFrameCallback(onFrame); }
       if (!v) video = null;
@@ -358,7 +401,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         // frame after the last, on the same clock, so the in-between frames are evenly spaced too.
         const P = 1000 / srcN, due = shownAt + P, half = spinning ? 0.5 : 500 / hz;
         if (fg.pending && (now >= due - half || now - stagedAt > P * 1.5 || !shownAt)) {
-          fg.commit(S.method === 2); realN++;
+          fg.commit((mixOf(S) & MIX_TRACK) !== 0); realN++;
           const onClock = shownAt && Math.abs(now - due) < P * 0.5;
           if (!onClock && shownAt) lateN++; else paced++;
           shownAt = onClock ? due : now; period = P;
@@ -370,7 +413,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       nextAt = step < m ? shownAt + (step * period) / m : now + 2;
       const key = realN + ":" + step;
       if (spinning && key === lastKey) return;
-      try { fg.render({ t: step / m, method: S.method, sharpen: S.sharpen, w: curW, h: curH, videoW: video.videoWidth, videoH: video.videoHeight }); }
+      try { fg.render({ t: step / m, mix: mixOf(S), sharpen: S.sharpen, w: curW, h: curH, videoW: video.videoWidth, videoH: video.videoHeight }); }
       catch (e) { reportGta6Error("own player layer", e); }
       if (key !== lastKey) {
         lastKey = key; shown(now);
@@ -393,7 +436,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
   }, []);
 
   useEffect(() => {
-    const f = () => { const on = document.fullscreenElement === box.current; setIsFs(on); setShowBar(false); onFullscreen(on); };
+    const f = () => { const on = document.fullscreenElement === box.current; setIsFs(on); setShowBar(false); onFullscreen(on); if (on && badgeText.current) setBadge({ until: Date.now() + 10000, text: badgeText.current }); };
     document.addEventListener("fullscreenchange", f);
     return () => document.removeEventListener("fullscreenchange", f);
   }, [onFullscreen]);
@@ -403,8 +446,8 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     stop: () => cleanup(true),
     unfreeze: () => { const v = sess.current.player?.getVideoElement?.() as HTMLVideoElement | undefined; void v?.play().catch(() => {}); try { sess.current.player?._channels?.control?.requestKeyframeRequest?.(true); } catch { /* optional */ } box.current?.focus(); },
     fullscreen: on => { if (on) void box.current?.requestFullscreen().catch(e => reportGta6Error("fullscreen", e)); else if (document.fullscreenElement) void document.exitFullscreen(); },
-    controller: on => { padOn.current = on; if (on) attachPad(); else detachPad(); },
-  }), [start, cleanup, attachPad, detachPad, onStatus]);
+    controller: on => { padOn.current = on; },
+  }), [start, cleanup, onStatus]);
 
   return (
     <div ref={box} tabIndex={-1} data-testid="gta6-own-player" className="relative h-full w-full overflow-hidden rounded-2xl bg-black outline-none"

@@ -9,10 +9,20 @@
  * appeared or disappeared) it falls back to the nearest real frame instead of ghosting, and on a
  * camera cut it shows the real frames only. A contrast-adaptive sharpen runs last.
  *
- * Older modes kept: 0 = Blend (crossfade), 1 = Motion-aware (crossfade, no blend where it moves).
+ * Other modes: Blend (crossfade) and Motion-aware (crossfade, no blend where it moves). The modes can
+ * run together (bitmask): still parts crossfade, moving parts are tracked, and where tracking is unsure
+ * the nearest real frame is shown unmoved.
  */
 
-export type FrameGenDraw = { t: number; method: number; sharpen: number; w: number; h: number; videoW: number; videoH: number };
+/** mix: which frame generators run together. 1 = Blend, 2 = Motion-aware, 4 = Motion tracking (7 = all three). */
+export type FrameGenDraw = { t: number; mix: number; sharpen: number; w: number; h: number; videoW: number; videoH: number };
+
+export const MIX_BLEND = 1, MIX_AWARE = 2, MIX_TRACK = 4, MIX_ALL = 7;
+/** The modes a settings object turns on (older saved settings only have one method: 0 Blend, 1 Motion-aware, 2 Motion tracking). */
+export const mixOf = (s: { mix?: number; method: number }) => { const m = (s.mix ?? 0) & 7; return m || (1 << Math.max(0, Math.min(2, s.method | 0))); };
+export const mixName = (m: number) => m === MIX_ALL ? "Tracking + Aware + Blend" : [m & MIX_TRACK ? "Motion tracking" : "", m & MIX_AWARE ? "Motion-aware" : "", m & MIX_BLEND ? "Blend" : ""].filter(Boolean).join(" + ");
+/** The single method the Microsoft page understands (it has no Motion tracking): the strongest mode turned on. */
+export const methodOf = (m: number) => (m & MIX_TRACK ? 2 : m & MIX_AWARE ? 1 : 0);
 
 const VS = `#version 300 es
 out vec2 uv;
@@ -85,36 +95,55 @@ vec3 cr(sampler2D T, vec2 p){
   return clamp(r, 0., 1.);
 }
 vec3 S(sampler2D T, vec2 p){ return up == 1 ? cr(T, p) : texture(T, p).rgb; }
+// Motion tracking: the two real frames moved to the in-between position and how much they disagree there.
+vec3 track(float t, out float e, out vec3 near){
+  // Edges of moving things (feet, arms): the vector here may belong to the background or to the
+  // moving part. Try this vector and the ones 2 flow cells around it, keep the one where both real
+  // frames agree best, so the in-between frame does not smear the edge.
+  vec2 v = texture(F, uv).xy; float be = 1e9;
+  const vec2 off[5] = vec2[5](vec2(0, 0), vec2(2, 0), vec2(-2, 0), vec2(0, 2), vec2(0, -2));
+  for (int k = 0; k < 5; k++) {
+    vec2 c = texture(F, uv + off[k] * fpx).xy;
+    float d = length(texture(A, uv - t * c).rgb - texture(B, uv + (1. - t) * c).rgb) + (k == 0 ? 0. : .01);
+    if (d < be) { be = d; v = c; }
+  }
+  vec3 a = S(A, uv - t * v), b = S(B, uv + (1. - t) * v);
+  // Bright small things (headlights, signs, billboards) look watery when two slightly different
+  // copies are blended. Check agreement around this pixel too.
+  vec2 q = 2. / vec2(textureSize(A, 0));
+  e = length(a - b);
+  e = max(e, length(texture(A, uv - t * v + vec2(q.x, 0)).rgb - texture(B, uv + (1. - t) * v + vec2(q.x, 0)).rgb));
+  e = max(e, length(texture(A, uv - t * v - vec2(q.x, 0)).rgb - texture(B, uv + (1. - t) * v - vec2(q.x, 0)).rgb));
+  e = max(e, length(texture(A, uv - t * v + vec2(0, q.y)).rgb - texture(B, uv + (1. - t) * v + vec2(0, q.y)).rgb));
+  e = max(e, length(texture(A, uv - t * v - vec2(0, q.y)).rgb - texture(B, uv + (1. - t) * v - vec2(0, q.y)).rgb));
+  near = t < .5 ? a : b;
+  return mix(a, b, t);
+}
 void main(){
   vec3 col;
+  bool tr = (mode & 4) != 0, aw = (mode & 2) != 0, bl = (mode & 1) != 0;
   if (cut == 1 || t >= .999 || t <= .001) col = t < .5 ? S(A, uv) : S(B, uv);
-  else if (mode == 2) {
-    // Edges of moving things (feet, arms): the vector here may belong to the background or to the
-    // moving part. Try this vector and the ones 2 flow cells around it, keep the one where both real
-    // frames agree best, so the in-between frame does not smear the edge.
-    vec2 v = texture(F, uv).xy; float be = 1e9;
-    const vec2 off[5] = vec2[5](vec2(0, 0), vec2(2, 0), vec2(-2, 0), vec2(0, 2), vec2(0, -2));
-    for (int k = 0; k < 5; k++) {
-      vec2 c = texture(F, uv + off[k] * fpx).xy;
-      float d = length(texture(A, uv - t * c).rgb - texture(B, uv + (1. - t) * c).rgb) + (k == 0 ? 0. : .01);
-      if (d < be) { be = d; v = c; }
-    }
-    vec3 a = S(A, uv - t * v), b = S(B, uv + (1. - t) * v);
-    // Bright small things (headlights, signs, billboards) look watery when two slightly different
-    // copies are blended. Check agreement around this pixel too and use one real frame wherever the
-    // two copies disagree, instead of a soft mix of both.
-    vec2 q = 2. / vec2(textureSize(A, 0));
-    float e = length(a - b);
-    e = max(e, length(texture(A, uv - t * v + vec2(q.x, 0)).rgb - texture(B, uv + (1. - t) * v + vec2(q.x, 0)).rgb));
-    e = max(e, length(texture(A, uv - t * v - vec2(q.x, 0)).rgb - texture(B, uv + (1. - t) * v - vec2(q.x, 0)).rgb));
-    e = max(e, length(texture(A, uv - t * v + vec2(0, q.y)).rgb - texture(B, uv + (1. - t) * v + vec2(0, q.y)).rgb));
-    e = max(e, length(texture(A, uv - t * v - vec2(0, q.y)).rgb - texture(B, uv + (1. - t) * v - vec2(0, q.y)).rgb));
-    vec3 m = mix(a, b, t);
-    col = mix(m, t < .5 ? a : b, smoothstep(.06, .18, e));
+  else if (mode == 4) {
+    // Motion tracking alone: one real frame (moved) wherever the two moved copies disagree.
+    float e; vec3 near; vec3 m = track(t, e, near);
+    col = mix(m, near, smoothstep(.06, .18, e));
   } else {
     vec3 a0 = S(A, uv), b0 = S(B, uv);
-    if (mode == 1) { float w = mix(t, step(.5, t), smoothstep(.06, .28, length(a0 - b0))); col = mix(a0, b0, w); }
-    else col = mix(a0, b0, t);
+    float d0 = length(a0 - b0);
+    if (mode == 1) col = mix(a0, b0, t);
+    else if (mode == 2) { float w = mix(t, step(.5, t), smoothstep(.06, .28, d0)); col = mix(a0, b0, w); }
+    else {
+      // Several modes together (all three by default):
+      //  still parts (the two real frames match here)  -> smooth crossfade (Blend / Motion-aware)
+      //  moving parts, tracking sure                   -> moved to the in-between spot (Motion tracking)
+      //  moving parts, tracking unsure                 -> nearest real frame, not moved (Motion-aware), so
+      //                                                   nothing smears; Blend alone would crossfade here.
+      vec3 fade = mix(a0, b0, t), near0 = t < .5 ? a0 : b0;
+      vec3 unsure = aw ? near0 : fade;
+      vec3 moving = unsure;
+      if (tr) { float e; vec3 near; vec3 m = track(t, e, near); moving = mix(m, unsure, smoothstep(.06, .18, e)); }
+      col = mix(moving, fade, 1. - smoothstep(.03, .10, d0));
+    }
   }
   o = vec4(col, 1.);
 }`;
@@ -288,7 +317,10 @@ export class FrameGen {
     if (!a || !b) return;
     const canvas = gl.canvas as HTMLCanvasElement;
     if (canvas.width !== d.w || canvas.height !== d.h) { canvas.width = d.w; canvas.height = d.h; }
-    const mode = d.method === 2 && (!this.motionOk || !this.flowFinal) ? 1 : d.method;
+    // Motion tracking needs motion vectors (cards without float buffers, or the first frame after a cut):
+    // without them it is left out, and Motion-aware takes its place when nothing else is on.
+    let mode = d.mix & 7;
+    if ((mode & 4) && (!this.motionOk || !this.flowFinal)) mode = (mode & 3) || 2;
     const mid = this.target(this.mid, d.w, d.h, "rgba8");
     this.mid = mid;
     this.pass(this.progs.interp, mid, d.w, d.h, [["A", a.tex], ["B", b.tex], ["F", this.flowFinal?.tex ?? null]], u => {
