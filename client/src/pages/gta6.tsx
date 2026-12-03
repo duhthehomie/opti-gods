@@ -179,9 +179,9 @@ export default function Gta6Page() {
   const rtxOk = ownMode && (!gpu || isNvidiaRtx(gpu.name));
   const quick = (
     <span className="flex items-center gap-1 rounded-full border border-white/25 p-1" data-testid="gta6-quick">
-                <button type="button" data-testid="button-gta6-quick-method" title="Frame generation mode (click for the next one)" disabled={!!s.vsr} onClick={guard("quick mode", () => set({ method: next(methods, methods.includes(s.method) ? s.method : methods[0]) }))} className="rounded-full px-3 py-1 text-xs font-bold text-white disabled:opacity-40" style={{ backgroundImage: GRAD }}>{METHOD_NAMES[ownMode || s.method < 2 ? s.method : 1]}</button>
-                <button type="button" data-testid="button-gta6-quick-mult" title="Frame multiplier (click for the next one)" disabled={!!s.vsr} onClick={guard("quick multiplier", () => set({ mult: next(MULTS, s.mult) }))} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white disabled:opacity-40", s.mult > 1 ? "" : "bg-white/10")} style={s.mult > 1 ? { backgroundImage: GRAD } : undefined}>{s.mult === 1 ? "Multiplier off" : `${s.mult}x`}</button>
-                {ownMode && <button type="button" data-testid="button-gta6-quick-out" title="Output resolution (click for the next one)" disabled={!!s.vsr} onClick={guard("quick output", () => set({ out: next(outs, outs.includes(s.out ?? 0) ? (s.out ?? 0) : 0) }))} className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20 disabled:opacity-40">{outName(s.out ?? 0)}</button>}
+                <button type="button" data-testid="button-gta6-quick-method" title={s.vsr ? "Click to turn RTX upscaling off and use Opti Gods frame generation" : "Frame generation mode (click for the next one)"} onClick={guard("quick mode", () => set(s.vsr ? { vsr: false, enabled: true } : { method: next(methods, methods.includes(s.method) ? s.method : methods[0]) }))} className="rounded-full px-3 py-1 text-xs font-bold text-white disabled:opacity-40" style={{ backgroundImage: GRAD }}>{METHOD_NAMES[ownMode || s.method < 2 ? s.method : 1]}</button>
+                <button type="button" data-testid="button-gta6-quick-mult" title={s.vsr ? "Click to turn RTX upscaling off and use Opti Gods frame generation" : "Frame multiplier (click for the next one)"} onClick={guard("quick multiplier", () => set(s.vsr ? { vsr: false, enabled: true, mult: s.mult > 1 ? s.mult : 2 } : { mult: next(MULTS, s.mult) }))} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white disabled:opacity-40", s.mult > 1 ? "" : "bg-white/10")} style={s.mult > 1 ? { backgroundImage: GRAD } : undefined}>{s.mult === 1 ? "Multiplier off" : `${s.mult}x`}</button>
+                {ownMode && <button type="button" data-testid="button-gta6-quick-out" title={s.vsr ? "Click to turn RTX upscaling off and use Opti Gods upscaling" : "Output resolution (click for the next one)"} onClick={guard("quick output", () => set(s.vsr ? { vsr: false, enabled: true } : { out: next(outs, outs.includes(s.out ?? 0) ? (s.out ?? 0) : 0) }))} className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20 disabled:opacity-40">{outName(s.out ?? 0)}</button>}
                 {rtxOk && <button type="button" data-testid="button-gta6-quick-rtx" aria-pressed={!!s.vsr} title="NVIDIA RTX upscaling (turns Opti Gods frame gen off while on)" onClick={guard("quick NVIDIA RTX upscaling", () => set({ vsr: !s.vsr }))} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white", s.vsr ? "" : "bg-white/10 hover:bg-white/20")} style={s.vsr ? { background: "#76b900" } : undefined}>RTX {s.vsr ? "ON" : "OFF"}</button>}
                 <button type="button" data-testid="button-gta6-framegen" title="Frame generation help" onClick={guard("frame generation help", () => setFgOpen(true))} className="rounded-full p-1.5 text-white hover:bg-white/10"><Zap className="w-4 h-4" /></button>
     </span>
@@ -268,7 +268,7 @@ export default function Gta6Page() {
                 onMouseEnter={() => { if (!ownMode) void gta6StreamFocus().catch(() => {}); }}>
                 {ownMode ? (
                   <div className="relative h-full w-full">
-                    <XhomePlayer ref={own} settings={s} onPlaying={setPlaying} onStatus={setOwnStatus} onFullscreen={setFs} onGpu={onGpu} bar={quick} />
+                    <XhomePlayer ref={own} settings={s} controllerOn={pad} onPlaying={setPlaying} onStatus={setOwnStatus} onFullscreen={setFs} onGpu={onGpu} bar={quick} />
                     {!playing && <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-white/60" data-testid="gta6-own-status">{ownStatus}</div>}
                   </div>
                 ) : !usePage ? null : blocked ? "Paused while a popup is open" : null}</div>
@@ -279,7 +279,7 @@ export default function Gta6Page() {
                 <div className="text-sm text-white" style={HEAD}>Frame multiplier · {s.mult === 1 ? "Off" : `${s.mult}x → ${target} FPS from 30`}</div>
                 <div className="flex gap-1.5 flex-wrap">
                   {MULTS.map(m => (
-                    <button key={m} data-testid={`button-gta6-mult-${m}`} onClick={guard(`multiplier ${m}x`, () => set({ mult: m }))}
+                    <button key={m} data-testid={`button-gta6-mult-${m}`} onClick={guard(`multiplier ${m}x`, () => set({ mult: m, ...(m > 1 ? { vsr: false, enabled: true } : {}) }))}
                       className={cn("px-3 py-1 text-xs font-bold rounded-full border text-white", s.mult === m ? "border-transparent" : "border-white/20 hover:bg-white/10")}
                       style={s.mult === m ? { backgroundImage: GRAD } : undefined}>
                       {m === 1 ? "Off" : `${m}x`}
@@ -288,7 +288,7 @@ export default function Gta6Page() {
                 </div>
                 <div className="flex gap-1.5">
                   {[{ v: 2, l: "Motion tracking" }, { v: 1, l: "Motion-aware" }, { v: 0, l: "Blend" }].map(o => (
-                    <button key={o.v} data-testid={`button-gta6-method-${o.v}`} onClick={guard(`method ${o.l}`, () => set({ method: o.v }))}
+                    <button key={o.v} data-testid={`button-gta6-method-${o.v}`} onClick={guard(`method ${o.l}`, () => set({ method: o.v, vsr: false, enabled: true }))}
                       className={cn("px-3 py-1 text-xs font-bold rounded-full border text-white", s.method === o.v ? "border-transparent" : "border-white/20 hover:bg-white/10")}
                       style={s.method === o.v ? { backgroundImage: GRAD } : undefined}>{o.l}</button>
                   ))}
@@ -303,7 +303,7 @@ export default function Gta6Page() {
                   <div className="text-xs text-white/80">Output resolution</div>
                   <div className="flex gap-1.5 flex-wrap">
                     {[{ v: 0, l: "Fit screen" }, { v: 1080, l: "1080p" }, { v: 1440, l: "1440p" }, { v: 2160, l: "4K" }].filter(o => o.v === 0 || o.v <= nativeH + 8).map(o => (
-                      <button key={o.v} type="button" data-testid={`button-gta6-out-${o.v}`} onClick={guard(`output ${o.l}`, () => set({ out: o.v }))}
+                      <button key={o.v} type="button" data-testid={`button-gta6-out-${o.v}`} onClick={guard(`output ${o.l}`, () => set({ out: o.v, vsr: false, enabled: true }))}
                         className={cn("px-3 py-1 text-xs font-bold rounded-full border text-white", (s.out ?? 0) === o.v ? "border-transparent" : "border-white/20 hover:bg-white/10")}
                         style={(s.out ?? 0) === o.v ? { backgroundImage: GRAD } : undefined}>{o.l}</button>
                     ))}
@@ -319,7 +319,7 @@ export default function Gta6Page() {
                   <Toggle id="autolimit" on={s.autoLimit} label="Auto-limit to refresh rate" onChange={v => guard("toggle auto-limit", () => set({ autoLimit: v }))()} />
                   {(!gpu || isNvidiaRtx(gpu.name)) && <Toggle id="vsr" on={!!s.vsr} label="NVIDIA RTX upscaling" onChange={v => guard("toggle NVIDIA RTX upscaling", () => set({ vsr: v }))()} />}
                 </div>
-                {s.vsr && <p className="text-[11px] text-white/50">NVIDIA RTX upscaling (RTX 20 series or newer, Opti Gods player): the stream is shown directly so NVIDIA's RTX Video Super Resolution upscales it to your screen, up to 4K on a 4K monitor in fullscreen. Turn it on in NVIDIA Control Panel, Adjust video image settings, RTX video enhancement, Super resolution (quality 1 to 4); it says Active there while it works. Opti Gods frame generation, sharpening and output resolution are off while this is on.</p>}
+                {s.vsr && <p className="text-[11px] text-white/50">NVIDIA RTX upscaling (RTX 20 series or newer, Opti Gods player): the stream is shown directly so NVIDIA's RTX Video Super Resolution upscales it to your screen, up to 4K on a 4K monitor in fullscreen. Turn it on in NVIDIA Control Panel, Adjust video image settings, RTX video enhancement, Super resolution (quality 1 to 4); it says Active there while it works. Opti Gods frame generation, sharpening and output resolution are off while this is on, because NVIDIA only upscales video Windows shows directly, not frames Opti Gods draws. Click any frame generation or output setting to switch back to Opti Gods (frame generation plus its own upscaling to 1440p or 4K).</p>}
               </div>
               <div className="sm:col-span-2 flex items-center justify-between gap-3">
                 <div className="flex gap-2 flex-wrap"><button type="button" data-testid="button-gta6-smooth-motion" onClick={guard("frame generation help", () => setFgOpen(true))} className="shrink-0 flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold text-white" style={{ backgroundImage: GRAD }}><Zap className="w-3.5 h-3.5" />NVIDIA Smooth Motion</button><button type="button" data-testid="button-gta6-fluid-motion" onClick={guard("frame generation help", () => setFgOpen(true))} className="shrink-0 flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold text-white" style={{ backgroundImage: GRAD }}><Zap className="w-3.5 h-3.5" />AMD Fluid Motion Frames</button></div>

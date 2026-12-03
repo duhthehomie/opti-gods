@@ -73,19 +73,31 @@ void main(){
 /** In-between frame at time t between real frames A (t=0) and B (t=1). */
 const FS_INTERP = `#version 300 es
 precision highp float; in vec2 uv;
-uniform sampler2D A; uniform sampler2D B; uniform sampler2D F; uniform float t; uniform int mode; uniform int cut; out vec4 o;
+uniform sampler2D A; uniform sampler2D B; uniform sampler2D F; uniform float t; uniform int mode; uniform int cut; uniform int up; out vec4 o;
+// Catmull-Rom upscale in 9 reads (sharper than plain stretching); used when the output is bigger than the stream.
+vec3 cr(sampler2D T, vec2 p){
+  vec2 ts = vec2(textureSize(T, 0)), sp = p * ts, tp = floor(sp - .5) + .5, f = sp - tp;
+  vec2 w0 = f * (-.5 + f * (1. - .5 * f)), w1 = 1. + f * f * (-2.5 + 1.5 * f), w2 = f * (.5 + f * (2. - 1.5 * f)), w3 = f * f * (-.5 + .5 * f);
+  vec2 w12 = w1 + w2, t0 = (tp - 1.) / ts, t3 = (tp + 2.) / ts, tm = (tp + w2 / w12) / ts;
+  vec3 r = (texture(T, vec2(t0.x, t0.y)).rgb * w0.x + texture(T, vec2(tm.x, t0.y)).rgb * w12.x + texture(T, vec2(t3.x, t0.y)).rgb * w3.x) * w0.y
+         + (texture(T, vec2(t0.x, tm.y)).rgb * w0.x + texture(T, vec2(tm.x, tm.y)).rgb * w12.x + texture(T, vec2(t3.x, tm.y)).rgb * w3.x) * w12.y
+         + (texture(T, vec2(t0.x, t3.y)).rgb * w0.x + texture(T, vec2(tm.x, t3.y)).rgb * w12.x + texture(T, vec2(t3.x, t3.y)).rgb * w3.x) * w3.y;
+  return clamp(r, 0., 1.);
+}
+vec3 S(sampler2D T, vec2 p){ return up == 1 ? cr(T, p) : texture(T, p).rgb; }
 void main(){
-  vec3 a0 = texture(A, uv).rgb, b0 = texture(B, uv).rgb, col;
-  if (cut == 1 || t >= .999 || t <= .001) col = t < .5 ? a0 : b0;
+  vec3 col;
+  if (cut == 1 || t >= .999 || t <= .001) col = t < .5 ? S(A, uv) : S(B, uv);
   else if (mode == 2) {
     vec2 v = texture(F, uv).xy;
-    vec3 a = texture(A, uv - t * v).rgb, b = texture(B, uv + (1. - t) * v).rgb;
+    vec3 a = S(A, uv - t * v), b = S(B, uv + (1. - t) * v);
     float e = length(a - b);
     col = mix(mix(a, b, t), t < .5 ? a : b, smoothstep(.15, .4, e));
-  } else if (mode == 1) {
-    float w = mix(t, step(.5, t), smoothstep(.06, .28, length(a0 - b0)));
-    col = mix(a0, b0, w);
-  } else col = mix(a0, b0, t);
+  } else {
+    vec3 a0 = S(A, uv), b0 = S(B, uv);
+    if (mode == 1) { float w = mix(t, step(.5, t), smoothstep(.06, .28, length(a0 - b0))); col = mix(a0, b0, w); }
+    else col = mix(a0, b0, t);
+  }
   o = vec4(col, 1.);
 }`;
 
@@ -243,6 +255,7 @@ export class FrameGen {
     this.mid = mid;
     this.pass(this.progs.interp, mid, d.w, d.h, [["A", a.tex], ["B", b.tex], ["F", this.flowFinal?.tex ?? null]], u => {
       gl.uniform1f(u("t"), d.t); gl.uniform1i(u("mode"), mode); gl.uniform1i(u("cut"), this.cut ? 1 : 0);
+      gl.uniform1i(u("up"), d.w > a.w * 1.05 || d.h > a.h * 1.05 ? 1 : 0);
     });
     this.pass(this.progs.out, null, d.w, d.h, [["M", mid.tex]], u => {
       gl.uniform2f(u("px"), 1 / (d.videoW || 1920), 1 / (d.videoH || 1080)); gl.uniform1f(u("sh"), d.sharpen);
