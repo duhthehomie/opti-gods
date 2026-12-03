@@ -697,6 +697,15 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     };
   }, []);
 
+  // Windowed play (5.2.154 log): with the sidebar and header showing, Windows let the page draw only ~83 times a
+  // second on a 165 Hz screen (fullscreen: 156-165). The animated wordmark and Updates heartbeat repaint the page on
+  // every refresh; while the player is open they keep running but update 30 times a second (index.css og-stream-live).
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.add("og-stream-live");
+    return () => root.classList.remove("og-stream-live");
+  }, []);
+
   useEffect(() => {
     const f = () => { const on = document.fullscreenElement === box.current; setIsFs(on); setShowBar(false); onFullscreen(on); if (on && badgeText.current) setBadge({ until: Date.now() + 10000, text: badgeText.current }); };
     document.addEventListener("fullscreenchange", f);

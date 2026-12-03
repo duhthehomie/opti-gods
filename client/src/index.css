@@ -184,3 +184,10 @@ html[data-native-background="true"] *::after {
 }
 .og-update-heartbeat { animation: og-heartbeat 1.4s ease-in-out infinite; border-radius: 0.5rem; }
 .og-update-heartbeat svg { color: rgb(248 113 113); }
+
+/* GTA 6 player open: the animations keep running but repaint about 30 times a second instead of on every screen
+   refresh, so a windowed player gets more of the screen's refreshes (5.2.154 log: windowed drew at half the rate). */
+html.og-stream-live .optigods-wordmark__text,
+html.og-stream-live .optigods-wordmark__ring { animation-timing-function: steps(180) !important; }
+html.og-stream-live .og-update-heartbeat { animation-timing-function: steps(4) !important; }
+html.og-stream-live .og-scanline::after { animation-timing-function: steps(38) !important; }
