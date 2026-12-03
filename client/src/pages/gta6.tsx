@@ -31,7 +31,7 @@ import { cn } from "@/lib/utils";
 // 0 = Max FPS: one new frame for every screen refresh (165 on a 165 Hz monitor). 2x-8x are caps.
 // Uncapped (9): 8 new frames per game frame (240 from 30), above the refresh rate; the screen still shows up to its Hz.
 const MULTS = [0, 1, 2, 3, 4, 5, 6, 8, UNCAPPED];
-const multName = (m: number) => (m === 0 ? "Max FPS" : m === 1 ? "Off" : m === UNCAPPED ? "Uncapped" : `${m}x`);
+const multName = (m: number) => (m === 0 ? "Max FPS (capped)" : m === 1 ? "Off" : m === UNCAPPED ? "Uncapped" : `${m}x`);
 // The Microsoft page layer has no Uncapped mode: it gets 8x there.
 const pageSettings = (x: Gta6LayerSettings): Gta6LayerSettings => ((x.mult | 0) === UNCAPPED ? { ...x, mult: 8 } : x);
 const SM_TIP = "NVIDIA Smooth Motion (driver frame gen). Applies to all NVIDIA apps while on. Opti Gods turns it back off when you stop streaming.";
@@ -123,10 +123,7 @@ export default function Gta6Page() {
   useEffect(() => { if (native) void gta6XboxStatus().then(st => setXb(st.signed_in ? st : null)).catch(() => {}); }, [native]);
   const [gm, setGm] = useState(false);
   const [gmBusy, setGmBusy] = useState(false);
-  // Multiplier button: going from the top multiplier to Off asks first.
-  const [confirmOff, setConfirmOff] = useState(false);
   const [stats, setStats] = useState<Gta6Stats | null>(null);
-  useEffect(() => { if (!confirmOff) return; const t = window.setTimeout(() => setConfirmOff(false), 5000); return () => window.clearTimeout(t); }, [confirmOff]);
   // NVIDIA Smooth Motion (global NVIDIA profile): undefined = not read yet, null = this driver does not have it.
   const [sm, setSm] = useState<boolean | null | undefined>(undefined);
   const [smBusy, setSmBusy] = useState(false);
@@ -278,7 +275,7 @@ export default function Gta6Page() {
   const hzL = stats?.hz ?? 0, gameL = stats?.fps ? (Math.abs(stats.fps - 60) <= 4 ? 60 : 30) : 30;
   const multLabel = (m: number) => {
     if (m === 1) return "Off";
-    if (m === 0) return hzL ? `Max FPS · ${hzL} fps` : "Max FPS";
+    if (m === 0) return hzL ? `Max FPS (capped) · ${hzL} fps` : "Max FPS (capped)";
     if (m === UNCAPPED) return `Uncapped · ${gameL * 8} fps${hzL && gameL * 8 > hzL ? ` (screen shows ${hzL})` : ""}`;
     const want = gameL * m, outN = hzL ? Math.min(want, hzL) : want, judder = !!hzL && hzL % want > 0.5;
     return `${m}x · ${outN} fps${judder ? " (may judder)" : ""}`;
@@ -294,19 +291,11 @@ export default function Gta6Page() {
   const rtxOk = ownMode && (!gpu || isNvidiaRtx(gpu.name));
   const quick = (
     <span className="flex items-center gap-1 rounded-full border border-white/25 p-1" data-testid="gta6-quick">
-                {confirmOff ? (
-                  <span className="flex items-center gap-1 rounded-full bg-black/40 px-2 py-0.5 text-[11px] font-bold text-white" data-testid="gta6-mult-confirm">
-                    Turn off frame rate multiplier?
-                    <button type="button" data-testid="button-gta6-mult-off-yes" onClick={guard("multiplier off (confirmed)", () => { setConfirmOff(false); set({ mult: 1 }); })} className="rounded-full px-2 py-0.5" style={{ background: "#d4121f" }}>Yes</button>
-                    <button type="button" data-testid="button-gta6-mult-off-no" onClick={() => setConfirmOff(false)} className="rounded-full bg-white/15 px-2 py-0.5 hover:bg-white/25">No</button>
-                  </span>
-                ) : (
-                  <button type="button" data-testid="button-gta6-quick-mult" title={s.mult === UNCAPPED ? `Uncapped: 8 new frames per game frame. ${uncappedTip(hzL)}` : "Frame multiplier (click for the next one). Max FPS = one new frame for every screen refresh; 2x-8x cap it (may judder = does not divide evenly into your refresh rate); Uncapped = 8 per game frame, above your refresh rate"} onClick={guard("quick multiplier", () => { const n = next(MULTS, s.mult); if (n === 1 && fgOn(s.mult)) setConfirmOff(true); else set({ mult: n }); })} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white disabled:opacity-40", fgOn(s.mult) ? "" : "bg-white/10")} style={fgOn(s.mult) ? { backgroundImage: GRAD } : undefined}>{s.mult === 1 ? "Multiplier off" : multLabel(s.mult)}</button>
-                )}
+                  <button type="button" data-testid="button-gta6-quick-mult" title={s.mult === UNCAPPED ? `Uncapped: 8 new frames per game frame. ${uncappedTip(hzL)}` : "Frame multiplier (click for the next one). Max FPS = one new frame for every screen refresh; 2x-8x cap it (may judder = does not divide evenly into your refresh rate); Uncapped = 8 per game frame, above your refresh rate"} onClick={guard("quick multiplier", () => set({ mult: next(MULTS, s.mult) }))} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white disabled:opacity-40", fgOn(s.mult) ? "" : "bg-white/10")} style={fgOn(s.mult) ? { backgroundImage: GRAD } : undefined}>{multLabel(s.mult)}</button>
                 {ownMode && <button type="button" data-testid="button-gta6-quick-out" title={s.vsr ? "Output resolution (not used while RTX is on: NVIDIA upscales to your screen size)" : "Output resolution (click for the next one)"} onClick={guard("quick output", () => set({ out: next(outs, outs.includes(s.out ?? 0) ? (s.out ?? 0) : 0) }))} className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20 disabled:opacity-40">{outName(s.out ?? 0)}</button>}
                 {rtxOk && <button type="button" data-testid="button-gta6-quick-rtx" aria-pressed={!!s.vsr} title={RTX_TIP} onClick={guard("quick NVIDIA RTX upscaling", () => set({ vsr: !s.vsr }))} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white", s.vsr ? "" : "bg-white/10 hover:bg-white/20")} style={s.vsr ? { background: "#76b900" } : undefined}>RTX {s.vsr ? "ON" : "OFF"}</button>}
                 {ownMode && <button type="button" data-testid="button-gta6-preset-smooth" aria-pressed={smoothOn} title="Smoothest: one new frame per screen refresh, a 10 ms pacing buffer so every frame lands evenly, and light 15% motion blur. Works together with the other presets. RTX stays as it is." onClick={guard("preset smoothest", () => togglePreset(1))} className={presetCls(smoothOn)} style={presetStyle(smoothOn)}>Smoothest</button>}
-                {ownMode && <button type="button" data-testid="button-gta6-preset-max" aria-pressed={maxOn} title={`Max FPS: Uncapped. 8 new frames per game frame (240 FPS from a 30 FPS game). ${uncappedTip(hzL)} Works together with the other presets.`} onClick={guard("preset max fps", () => togglePreset(2))} className={presetCls(maxOn)} style={presetStyle(maxOn)}>Max FPS</button>}
+                {ownMode && <button type="button" data-testid="button-gta6-preset-max" aria-pressed={maxOn} title={`Max FPS (uncapped): 8 new frames per game frame (240 FPS from a 30 FPS game). ${uncappedTip(hzL)} Works together with the other presets.`} onClick={guard("preset max fps", () => togglePreset(2))} className={presetCls(maxOn)} style={presetStyle(maxOn)}>Max FPS (uncapped)</button>}
                 {ownMode && <button type="button" data-testid="button-gta6-preset-fast" aria-pressed={fastOn} title="Lowest delay: one new frame per screen refresh with only a 2 ms pacing buffer and no motion blur. Works together with the other presets. RTX stays as it is." onClick={guard("preset lowest delay", () => togglePreset(4))} className={presetCls(fastOn)} style={presetStyle(fastOn)}>Lowest delay</button>}
                 {ownMode && v2 && <button type="button" data-testid="button-gta6-preset-lowend" aria-pressed={lowOn} title="Low-end GPU: keeps auto quality at level 2 or lighter (a smaller motion search) and lighter sharpening, for GTX 1650-class cards. Works together with the other presets." onClick={guard("preset low-end gpu", () => togglePreset(8))} className={presetCls(lowOn)} style={presetStyle(lowOn)}>Low-end GPU</button>}
                 <button type="button" data-testid="button-gta6-framegen" title="Frame generation help" onClick={guard("frame generation help", () => setFgOpen(true))} className="rounded-full p-1.5 text-white hover:bg-white/10"><Zap className="w-4 h-4" /></button>

@@ -12,7 +12,7 @@ export function Gta6StatsPanel({ st, s, side, source = "Xbox" }: { st: Gta6Stats
   const pacingColor = !st.ftMs ? "#ffffff99" : ratio < 0.1 ? "#3ee07a" : ratio < 0.25 ? "#ffcf3d" : "#ff5a6a";
   const v2 = st.eng === "v2";
   const fg = !s.enabled ? "Layer off" : s.vsr && s.mult === 1 ? "Off (RTX upscaling only)" : s.vsr && st.rtx !== "fg" ? "RTX only (RTX + frame gen could not start)" : st.eff > 1
-    ? (v2 ? `v2 ${s.mult === 0 ? "Max FPS" : s.mult === UNCAPPED ? "Uncapped" : `${s.mult}x cap`} (${st.eff}x)` : `${st.eff}x ${mixName(mixOf(s))}${s.mult > 1 && st.eff < s.mult ? ` (${s.mult}x capped to ${st.hz} Hz)` : ""}`) : "Off";
+    ? (v2 ? `v2 ${s.mult === 0 ? "Max FPS (capped)" : s.mult === UNCAPPED ? "Uncapped" : `${s.mult}x cap`} (${st.eff}x)` : `${st.eff}x ${mixName(mixOf(s))}${s.mult > 1 && st.eff < s.mult ? ` (${s.mult}x capped to ${st.hz} Hz)` : ""}`) : "Off";
   const up = st.src && st.src === st.dst ? "No upscaling" : s.vsr ? (st.rtx === "fg" ? "Opti Gods frame gen → NVIDIA RTX" : "NVIDIA RTX") : s.enabled ? "Opti Gods" : "Windows stretch";
   const unc = (s.mult | 0) === UNCAPPED, fgMade = st.eff > 1;
   const rows: { label: string; value: string; color?: string; testId: string; tip?: string }[] = [
