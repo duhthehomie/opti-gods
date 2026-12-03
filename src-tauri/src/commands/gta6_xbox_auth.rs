@@ -28,7 +28,34 @@ pub struct XboxCode { pub user_code: String, pub verification_uri: String, pub e
 pub struct XboxAuthState { pub signed_in: bool, pub gamertag: String, pub picture: String, pub error: String }
 
 fn client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder().timeout(Duration::from_secs(30)).build().map_err(|e| format!("Could not start the network client: {e}"))
+    reqwest::Client::builder().timeout(Duration::from_secs(30)).connect_timeout(Duration::from_secs(10))
+        .build().map_err(|e| format!("Could not start the network client: {e}"))
+}
+
+/// The full reason behind a network error ("error sending request" alone hides DNS, TLS or reset causes).
+fn err_chain(e: &reqwest::Error) -> String {
+    let mut s = e.to_string();
+    let mut src = std::error::Error::source(e);
+    while let Some(x) = src { s.push_str(" -> "); s.push_str(&x.to_string()); src = x.source(); }
+    s
+}
+
+/// Sends with up to 3 tries on network failures. `resend_safe` = false retries only when the
+/// connection never opened, so a request that may have reached the server is not sent twice.
+async fn send_retry(rb: reqwest::RequestBuilder, who: &str, resend_safe: bool) -> Result<reqwest::Response, String> {
+    let mut last = String::new();
+    for attempt in 0..3u64 {
+        let req = rb.try_clone().ok_or("internal: request could not be retried")?;
+        match req.send().await {
+            Ok(r) => return Ok(r),
+            Err(e) => {
+                last = err_chain(&e);
+                if !(e.is_connect() || (resend_safe && (e.is_timeout() || e.is_request()))) { break; }
+            }
+        }
+        if attempt < 2 { tokio::time::sleep(Duration::from_millis(1000 * (attempt + 1))).await; }
+    }
+    Err(format!("Network error talking to {who}: {last}. Check your internet, VPN or firewall, then try again."))
 }
 fn entry() -> Result<keyring::Entry, String> { keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT).map_err(|e| format!("Windows credential store unavailable: {e}")) }
 fn load() -> Option<Saved> { serde_json::from_str(&entry().ok()?.get_password().ok()?).ok() }
@@ -38,12 +65,12 @@ fn store(s: &Saved) -> Result<(), String> {
 
 async fn post_form(c: &reqwest::Client, url: &str, form: &[(&str, &str)]) -> Result<(u16, serde_json::Value), String> {
     let body = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(form.iter()).finish();
-    let r = c.post(url).header("Content-Type", "application/x-www-form-urlencoded").body(body).send().await.map_err(|e| format!("Network error talking to Microsoft: {e}"))?;
+    let r = send_retry(c.post(url).header("Content-Type", "application/x-www-form-urlencoded").body(body), "Microsoft", true).await?;
     let code = r.status().as_u16();
     Ok((code, r.json::<serde_json::Value>().await.unwrap_or(serde_json::Value::Null)))
 }
 async fn post_json(c: &reqwest::Client, url: &str, body: serde_json::Value) -> Result<serde_json::Value, String> {
-    let r = c.post(url).header("x-xbl-contract-version", "1").header("Accept", "application/json").json(&body).send().await.map_err(|e| format!("Network error talking to Xbox: {e}"))?;
+    let r = send_retry(c.post(url).header("x-xbl-contract-version", "1").header("Accept", "application/json").json(&body), "Xbox", true).await?;
     let status = r.status();
     let v = r.json::<serde_json::Value>().await.unwrap_or(serde_json::Value::Null);
     if !status.is_success() {
@@ -196,10 +223,9 @@ pub async fn gta6_xhome_login() -> Result<XhomeLogin, String> {
         "Properties": { "SandboxId": "RETAIL", "UserTokens": [user_token] },
         "RelyingParty": "http://gssv.xboxlive.com/", "TokenType": "JWT" })).await?;
     let gssv = xsts.get("Token").and_then(|t| t.as_str()).ok_or("Xbox did not return a streaming permission token.")?;
-    let r = c.post("https://xhome.gssv-play-prod.xboxlive.com/v2/login/user")
+    let r = send_retry(c.post("https://xhome.gssv-play-prod.xboxlive.com/v2/login/user")
         .header("x-gssv-client", "XboxComBrowser").header("Cache-Control", "no-store, must-revalidate, no-cache")
-        .json(&serde_json::json!({ "token": gssv, "offeringId": "xhome" })).send().await
-        .map_err(|e| format!("Network error talking to Xbox Remote Play: {e}"))?;
+        .json(&serde_json::json!({ "token": gssv, "offeringId": "xhome" })), "Xbox Remote Play", true).await?;
     let status = r.status().as_u16();
     let v = r.json::<serde_json::Value>().await.unwrap_or(serde_json::Value::Null);
     if status != 200 { return Err(format!("Xbox Remote Play refused the sign-in (HTTP {status}).")); }
@@ -236,7 +262,7 @@ pub async fn gta6_xhome_request(method: String, path: String, body: Option<Strin
         .header("X-Gssv-Client", "XboxComBrowser").header("X-MS-Device-Info", device_info)
         .header("Authorization", format!("Bearer {gs}"));
     if let Some(b) = body { req = req.body(b); }
-    let r = req.send().await.map_err(|e| format!("Network error talking to Xbox Remote Play: {e}"))?;
+    let r = send_retry(req, "Xbox Remote Play", method == "GET").await?;
     let status = r.status().as_u16();
     let body = r.text().await.unwrap_or_default();
     Ok(XhomeResponse { status, body })
