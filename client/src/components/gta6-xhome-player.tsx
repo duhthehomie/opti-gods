@@ -28,7 +28,7 @@ const HZ_KEY = "og-gta6-hz";
 /** The screen's refresh rate measured on an earlier run (0 = never measured). */
 export const savedHz = () => { try { const v = Number(localStorage.getItem(HZ_KEY)); return v >= 30 && v <= 600 ? v : 0; } catch { return 0; } };
 /** Tooltip for Uncapped: frames above the refresh rate are made (and counted as Made with Framegen) but never shown. */
-export const uncappedTip = (hz: number) => `Uses Uncapped mode: Opti Gods restarts with screen sync off so frames above your ${hz ? `${hz} Hz` : ""} screen are really sent out (some tearing is possible). Max FPS (capped) has no tearing.`;
+export const uncappedTip = (hz: number) => `Uses Uncapped mode: Opti Gods restarts with screen sync off so frames above your ${hz ? `${hz} Hz` : ""} screen are really sent out (some tearing is possible). Capped has no tearing.`;
 
 /** Live numbers for the frame rate and pacing panel shown under the picture (outside fullscreen). */
 export type Gta6Stats = { fps: number; sent: number; out: number; low: number; hz: number; draw: number; eff: number; src: string; dst: string; fast: boolean; rtx: string; ftMs: number; jitterMs: number; eng: string; latMs: number;
@@ -293,9 +293,12 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         watchRtx();
       }
       void rv.play().catch((e: unknown) => log(`RTX + frame gen video: ${String(e)}`));
-      rtxSince = performance.now(); rtxFrames = 0;
+      // The 3 s check starts at the first frame we actually feed (5.2.151 log: it started before the stream
+      // connected, so it always "failed" and turned frame gen off, leaving 30 FPS).
+      rtxSince = 0; rtxFrames = 0;
     };
     const feed = (now: number) => {
+      if (!rtxSince) rtxSince = now;
       if (genW) {
         if (genW.desiredSize !== null && genW.desiredSize <= 0) return; // the video is behind: skip this frame
         let f: any;
@@ -313,7 +316,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       } else capTrack?.requestFrame?.();
       if (rtxChk) { rtxChk.fed++; rtxChk.feedT.push(now); }
     };
-    const direct = () => { const S = sRef.current; return glLost || !S.enabled || (!!S.vsr && !rtxFg()); };
+    const direct = () => { const S = sRef.current; return glLost || !S.enabled || (!!S.vsr && !rtxFg() && !(rtxFail && fgOn(S.mult))); }; // RTX feed failed: keep frame gen, drop RTX
     // Cadence lock: the Xbox streams 60 frames a second and a 30 FPS game changes only every other one.
     // Each stream frame's slot comes from its RTP timestamp (90 kHz clock, 1500 per 1/60 s), so the new
     // game frames always sit on the same odd or even slot. The slot whose frames change more is locked as
@@ -480,7 +483,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       }
       if (both && rtxSince && now - rtxSince > 3000 && rtxFrames === 0) {
         rtxFail = true; rtxWas = false; if (rv) { rv.style.display = "none"; rv.pause(); }
-        log("RTX + frame gen: the RTX video showed no frames in 3 s, falling back to RTX upscaling alone");
+        log("RTX + frame gen: the RTX video showed no frames in 3 s, keeping frame gen without RTX upscaling");
       }
       if (!both) { rtxChk = null; rtxChecked = false; }
       else if (v2() && !rtxChecked && rtxFrames > 0) {

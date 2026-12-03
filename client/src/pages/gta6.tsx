@@ -33,7 +33,7 @@ import { BRAND } from "@/components/branding/assets";
 // 0 = Max FPS: one new frame for every screen refresh (165 on a 165 Hz monitor). 2x-8x are caps.
 // Uncapped (9): 8 new frames per game frame (240 from 30), above the refresh rate; the screen still shows up to its Hz.
 const MULTS = [0, 1, 2, 3, 4, 5, 6, 8, UNCAPPED];
-const multName = (m: number) => (m === 0 ? "Max FPS (capped)" : m === 1 ? "Off" : m === UNCAPPED ? "Uncapped" : `${m}x`);
+const multName = (m: number) => (m === 0 ? "Match screen" : m === 1 ? "Off" : m === UNCAPPED ? "Uncapped" : `${m}x`);
 // The Microsoft page layer has no Uncapped mode: it gets 8x there.
 const pageSettings = (x: Gta6LayerSettings): Gta6LayerSettings => ((x.mult | 0) === UNCAPPED ? { ...x, mult: 8 } : x);
 const SM_TIP = "NVIDIA Smooth Motion (driver frame gen). Applies to all NVIDIA apps while on. Opti Gods turns it back off when you stop streaming.";
@@ -277,15 +277,14 @@ export default function Gta6Page() {
     const autoQ = s.autoQ ?? true;
     const gpuPart: Partial<Gta6LayerSettings> = f & 8 ? (autoQ ? { sharpen: 0.25 } : { searchRange: 7, flowSmooth: true, sharpen: 0.25 }) : pre & 8 ? { ...(autoQ ? {} : { searchRange: 10 }), sharpen: 0.35 } : {};
     if (!(f & 7)) return { presets: f, blur: 0, lowDelay: false, jitterMs: 6, ...(pre & 2 ? { mult: 0 } : {}), ...gpuPart };
-    return { presets: f, enabled: true, mix: MIX_ALL, mult: f & 2 ? UNCAPPED : 0, autoLimit: true, pace: !!(f & 1), lowDelay: !!(f & 4),
+    return { presets: f, enabled: true, mix: MIX_ALL, mult: f & 2 ? 8 : 0, autoLimit: true, pace: !!(f & 1), lowDelay: !!(f & 4),
       jitterMs: f & 1 && f & 4 ? 4 : f & 1 ? 10 : f & 4 ? 2 : 6, blur: f & 1 ? 0.15 : 0, ...(f & 1 ? { ghost: 5, sharpen: 0.35 } : {}), ...gpuPart };
   };
-  // Multipliers above the screen's refresh rate (and Uncapped) need Uncapped mode; Max FPS (capped) needs normal mode.
+  // Multipliers above the screen's refresh rate (and Uncapped) need Uncapped mode (going back to Capped is the Capped/Uncapped button).
   const needsRestart = (m: number | undefined): boolean | null => {
     if (!unc || m === undefined) return null;
     const up = m === UNCAPPED || (m >= 2 && m <= 8 && (hzL > 0 ? gameL * m > hzL + 2 : m >= 6));
     if (up && !unc.active) return true;
-    if (m === 0 && unc.active) return false;
     return null;
   };
   const withMode = (p: Partial<Gta6LayerSettings>) => { const on = needsRestart(p.mult); if (on === null) set(p); else setRsAsk({ on, p }); };
@@ -296,21 +295,25 @@ export default function Gta6Page() {
     await new Promise(r => window.setTimeout(r, 700));
     try { await gta6UncappedRestart(on); } catch (e) { setRestarting(false); reportGta6Error("restart for Uncapped mode", e); }
   };
-  const togglePreset = (bit: number) => withMode(presetSettings(pre ^ bit));
+  // Presets never restart the app: Capped/Uncapped is its own button. Max FPS = 8x (capped to the screen while Capped).
+  const togglePreset = (bit: number) => set(presetSettings(pre ^ bit));
+  // Capped / Uncapped button: shows the mode the app is really running in; a click asks to restart into the other one.
+  const uncActive = !!unc?.active;
+  const toggleUnc = () => { if (unc) setRsAsk({ on: !uncActive, p: {} }); };
   // Motion blur button: strong RSMB-style blur (60%) on top of whatever presets are lit; off goes back to the
   // preset's own blur (Smoothest keeps its light 15%). Presets stay lit.
   const blurOn = (s.blur ?? 0) >= 0.4;
-  const toggleBlur = () => withMode({ blur: blurOn ? (smoothOn ? 0.15 : 0) : 0.5, presets: pre, ...(fgActive(s) ? {} : { enabled: true, mult: 0 }) });
+  const toggleBlur = () => set({ blur: blurOn ? (smoothOn ? 0.15 : 0) : 0.5, presets: pre, ...(fgActive(s) ? {} : { enabled: true, mult: 0 }) });
   // Multiplier pill / list: only the multiplier changes. Smoothest, Lowest delay and Low-end GPU stay lit;
   // Max FPS (uncapped) is lit exactly while the multiplier is on Uncapped.
-  const pickMult = (m: number) => withMode({ mult: m, presets: m === UNCAPPED ? pre | 2 : pre & ~2, ...(fgOn(m) ? { enabled: true } : {}) });
+  const pickMult = (m: number) => withMode({ mult: m, presets: m === 8 || m === UNCAPPED ? pre | 2 : pre & ~2, ...(fgOn(m) ? { enabled: true } : {}) });
   const modeBits = pre & 5, modeIdx = modeBits === 1 ? 0 : modeBits === 0 ? 1 : modeBits === 4 ? 2 : -1;
-  const pickMode = (bits: number) => { const nb = (pre & ~5) | bits; withMode({ ...presetSettings(nb), ...(nb & 2 ? {} : { mult: 0, enabled: true }) }); };
+  const pickMode = (bits: number) => { const nb = (pre & ~5) | bits; set({ ...presetSettings(nb), ...(nb & 2 ? {} : { mult: 0, enabled: true }) }); };
   // Multiplier labels with the result on this screen (165 Hz from 30: 5x = 150 fps, may judder).
   const hzL = stats?.hz || savedHz(), gameL = stats?.fps ? (Math.abs(stats.fps - 60) <= 4 ? 60 : 30) : 30;
   const multLabel = (m: number) => {
     if (m === 1) return "Off";
-    if (m === 0) return hzL ? `Max FPS (capped) · ${hzL} fps` : "Max FPS (capped)";
+    if (m === 0) return hzL ? `Match screen · ${hzL} fps` : "Match screen";
     if (m === UNCAPPED) return `Uncapped · ${gameL * 8} fps`;
     const want = gameL * m, over = !!hzL && want > hzL + 2, judder = !over && !!hzL && hzL % want > 0.5;
     return `${m}x · ${want} fps${over ? " (Uncapped mode)" : judder ? " (may judder)" : ""}`;
@@ -318,7 +321,7 @@ export default function Gta6Page() {
   // Short two-line label for the round quick button (the full label above goes in its tooltip).
   const multShort = (m: number): [string, string] => {
     if (m === 1) return ["Off", ""];
-    if (m === 0) return ["Max FPS", hzL ? `${hzL} capped` : "capped"];
+    if (m === 0) return ["Screen", hzL ? `${hzL} fps` : "match"];
     if (m === UNCAPPED) return ["Uncapped", `${gameL * 8} fps`];
     const want = gameL * m;
     return [`${m}x`, `${want} fps`];
@@ -334,11 +337,12 @@ export default function Gta6Page() {
   const rtxOk = ownMode && (!gpu || isNvidiaRtx(gpu.name));
   const quick = (
     <span className="flex items-center gap-1 rounded-full border border-white/25 p-1" data-testid="gta6-quick">
-                  <button type="button" data-testid="button-gta6-quick-mult" title={s.mult === UNCAPPED ? `${multLabel(s.mult)}. Uncapped: 8 new frames per game frame. ${uncappedTip(hzL)}` : `${multLabel(s.mult)}. Frame multiplier (click for the next one). Max FPS = one new frame for every screen refresh; 2x-8x cap it (may judder = does not divide evenly into your refresh rate); Uncapped = 8 per game frame, above your refresh rate`} onClick={guard("quick multiplier", () => pickMult(next(MULTS, s.mult)))} className={cn("flex h-9 w-[76px] shrink-0 flex-col items-center justify-center rounded-full px-1 text-center font-bold leading-none text-white whitespace-nowrap disabled:opacity-40", fgOn(s.mult) ? "" : "bg-white/10")} style={fgOn(s.mult) ? { backgroundImage: GRAD } : undefined}>{(() => { const [a, b] = multShort(s.mult); return <><span className="text-[11px]">{a}</span>{b && <span className="mt-0.5 text-[9px] font-semibold opacity-90">{b}</span>}</>; })()}</button>
+                  <button type="button" data-testid="button-gta6-quick-mult" title={s.mult === UNCAPPED ? `${multLabel(s.mult)}. Uncapped: 8 new frames per game frame. ${uncappedTip(hzL)}` : `${multLabel(s.mult)}. Frame multiplier (click for the next one). Screen = one new frame for every screen refresh; 2x-8x cap it (may judder = does not divide evenly into your refresh rate); Uncapped = 8 per game frame, above your refresh rate`} onClick={guard("quick multiplier", () => pickMult(next(MULTS, s.mult)))} className={cn("flex h-9 w-[76px] shrink-0 flex-col items-center justify-center rounded-full px-1 text-center font-bold leading-none text-white whitespace-nowrap disabled:opacity-40", fgOn(s.mult) ? "" : "bg-white/10")} style={fgOn(s.mult) ? { backgroundImage: GRAD } : undefined}>{(() => { const [a, b] = multShort(s.mult); return <><span className="text-[11px]">{a}</span>{b && <span className="mt-0.5 text-[9px] font-semibold opacity-90">{b}</span>}</>; })()}</button>
                 {ownMode && <button type="button" data-testid="button-gta6-quick-out" title={s.vsr ? "Output resolution (not used while RTX is on: NVIDIA upscales to your screen size)" : "Output resolution (click for the next one)"} onClick={guard("quick output", () => set({ out: next(outs, outs.includes(s.out ?? 0) ? (s.out ?? 0) : 0) }))} className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20 disabled:opacity-40">{outName(s.out ?? 0)}</button>}
                 {rtxOk && <button type="button" data-testid="button-gta6-quick-rtx" aria-pressed={!!s.vsr} title={RTX_TIP} onClick={guard("quick NVIDIA RTX upscaling", () => set({ vsr: !s.vsr }))} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white", s.vsr ? "" : "bg-white/10 hover:bg-white/20")} style={s.vsr ? { background: "#76b900" } : undefined}>RTX {s.vsr ? "ON" : "OFF"}</button>}
                 {ownMode && <button type="button" data-testid="button-gta6-preset-smooth" aria-pressed={smoothOn} title="Smoothest: one new frame per screen refresh, a 10 ms pacing buffer so every frame lands evenly, and light 15% motion blur. Works together with the other presets. RTX stays as it is." onClick={guard("preset smoothest", () => togglePreset(1))} className={presetCls(smoothOn)} style={presetStyle(smoothOn)}>Smoothest</button>}
-                {ownMode && <button type="button" data-testid="button-gta6-preset-max" aria-pressed={maxOn} title={`Max FPS (uncapped): 8 new frames per game frame (240 FPS from a 30 FPS game). ${uncappedTip(hzL)} Works together with the other presets.`} onClick={guard("preset max fps", () => togglePreset(2))} className={presetCls(maxOn)} style={presetStyle(maxOn)}>{maxOn ? "Max FPS (uncapped)" : "Max FPS (capped)"}</button>}
+                {ownMode && unc && <button type="button" data-testid="button-gta6-uncapped" aria-pressed={uncActive} title={uncActive ? `Uncapped: screen sync is off, frames can go above your ${hzL || ""} Hz screen (up to 240 from 30, some tearing possible). Click to restart into Capped.` : `Capped: frames stop at your ${hzL || ""} Hz screen (no tearing). Click to restart into Uncapped (up to 240 from 30).`} onClick={guard("capped/uncapped button", toggleUnc)} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white", uncActive ? "" : "bg-zinc-600 hover:bg-zinc-500")} style={uncActive ? { background: "#d4121f", boxShadow: "0 0 12px rgba(255,30,50,.6)" } : undefined}>{uncActive ? "Uncapped" : "Capped"}</button>}
+                {ownMode && <button type="button" data-testid="button-gta6-preset-max" aria-pressed={maxOn} title={`Max FPS: 8x frame generation (8 new frames per game frame). ${uncActive ? "Uncapped: up to 240 from a 30 FPS game." : `Capped: tops out at your ${hzL || "screen's"} fps; switch to Uncapped for 240.`} Works together with the other presets.`} onClick={guard("preset max fps", () => togglePreset(2))} className={presetCls(maxOn)} style={presetStyle(maxOn)}>Max FPS</button>}
                 {ownMode && <button type="button" data-testid="button-gta6-preset-fast" aria-pressed={fastOn} title="Lowest delay: one new frame per screen refresh with only a 2 ms pacing buffer and no motion blur. Works together with the other presets. RTX stays as it is." onClick={guard("preset lowest delay", () => togglePreset(4))} className={presetCls(fastOn)} style={presetStyle(fastOn)}>Lowest delay</button>}
                 {ownMode && v2 && <button type="button" data-testid="button-gta6-preset-lowend" aria-pressed={lowOn} title="Low-end GPU: keeps auto quality at level 2 or lighter (a smaller motion search) and lighter sharpening, for GTX 1650-class cards. Works together with the other presets." onClick={guard("preset low-end gpu", () => togglePreset(8))} className={presetCls(lowOn)} style={presetStyle(lowOn)}>Low-end GPU</button>}
                 {ownMode && <button type="button" data-testid="button-gta6-motion-blur" aria-pressed={blurOn} title="Motion blur (RSMB style): smooth, wavy blur along the motion for driving and clips. Made from the frame generation motion, so frame generation turns on with it. The HUD stays sharp. Works together with the presets." onClick={guard("motion blur button", toggleBlur)} className={presetCls(blurOn)} style={presetStyle(blurOn)}>Motion blur</button>}
@@ -611,7 +615,7 @@ export default function Gta6Page() {
                     "Opti Gods restarts in a few seconds and comes back to this tab.",
                     "Screen sync turns off, so every made frame is sent out (some tearing is possible).",
                     "Press Start streaming again after the restart.",
-                    "Pick Max FPS (capped) any time to go back.",
+                    "Tap Uncapped any time to go back to Capped.",
                   ] : [
                     "Opti Gods restarts in a few seconds and comes back to this tab.",
                     "Screen sync turns back on: no tearing, up to your screen's refresh rate.",
