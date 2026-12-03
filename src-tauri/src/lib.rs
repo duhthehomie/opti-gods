@@ -63,6 +63,12 @@ pub fn run() {
                     Ok(None) => {}
                     Err(err) => log::error!("[smooth_motion] startup restore failed: {err}"),
                 });
+                // AMD Fluid Motion Frames left off by a crash during a GTA 6 stream: turn it back on.
+                std::thread::spawn(|| match commands::amd_afmf::afmf_restore_blocking() {
+                    Ok(Some(_)) => log::info!("[afmf] turned AFMF back on after an unclean exit"),
+                    Ok(None) => {}
+                    Err(err) => log::error!("[afmf] startup restore failed: {err}"),
+                });
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     if let Err(err) = commands::process_lasso::run_forever(handle).await {
@@ -81,6 +87,7 @@ pub fn run() {
                     WindowEvent::Destroyed => {
                         // App exit: put the global NVIDIA Smooth Motion value back if Opti Gods changed it.
                         if let Err(err) = commands::misc::smooth_motion_restore_blocking() { log::error!("[smooth_motion] exit restore failed: {err}"); }
+                        if let Err(err) = commands::amd_afmf::afmf_restore_blocking() { log::error!("[afmf] exit restore failed: {err}"); }
                         commands::performance::shutdown_diagnostics();
                         commands::performance::set_monitoring_focus(false);
                     }
@@ -139,6 +146,8 @@ pub fn run() {
             commands::gta6_stream::gta6_stream_settings,
             commands::misc::nvidia_smooth_motion,
             commands::misc::nvidia_smooth_motion_restore,
+            commands::amd_afmf::amd_afmf_off_for_stream,
+            commands::amd_afmf::amd_afmf_restore,
             commands::gta6_stream::gta6_stream_start,
             commands::gta6_stream::gta6_stream_focus,
             commands::gta6_stream::gta6_stream_unfreeze,

@@ -21,7 +21,10 @@ export const fgOn = (mult: number) => (mult | 0) === 0 || (mult | 0) > 1;
 export const UNCAPPED = 9;
 /** This run started in Uncapped mode (screen sync and the frame-rate limit off; chosen at app start). */
 let uncappedRun = false;
-if (isNative()) gta6UncappedStatus().then(st => { uncappedRun = st.active; }).catch(() => undefined);
+/** Resolves once this run's mode is known (the player canvas needs it before its WebGL context is made). */
+const uncappedKnown: Promise<void> = isNative() ? gta6UncappedStatus().then(st => { uncappedRun = st.active; }).catch(() => undefined) : Promise.resolve();
+let uncappedDone = !isNative();
+void uncappedKnown.then(() => { uncappedDone = true; });
 export const isUncappedRun = () => uncappedRun;
 /** The monitor's real refresh rate, saved from a normal run (in Uncapped mode the page cannot measure it). */
 const HZ_KEY = "og-gta6-hz";
@@ -59,6 +62,8 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
   const statsCb = useRef(onStats); statsCb.current = onStats;
   const noticeCb = useRef(onNotice); noticeCb.current = onNotice;
   const [isFs, setIsFs] = useState(false);
+  const [uncReady, setUncReady] = useState(uncappedDone);
+  useEffect(() => { if (!uncReady) void uncappedKnown.then(() => setUncReady(true)); }, [uncReady]);
   const [showBar, setShowBar] = useState(false);
   const barHide = useRef(0);
   const box = useRef<HTMLDivElement>(null);
@@ -199,9 +204,12 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
   // The Opti Gods layer: frame generation (Motion tracking / Motion-aware / Blend), sharpen and output size.
   // NVIDIA RTX upscaling or layer off: the console video is shown directly instead.
   useEffect(() => {
-    const cv = canvas.current; if (!cv) return;
+    const cv = canvas.current; if (!cv || !uncReady) return;
     let fg: FrameGen;
-    try { fg = new FrameGen(cv); } catch (e) { reportGta6Error("own player layer", e); return; }
+    // Uncapped mode (5.2.161): low-latency canvas, so the frames made between screen refreshes are sent out as
+    // they are made (Capped mode: off, as before). The log says whether Chromium really gave a low-latency canvas.
+    try { fg = new FrameGen(cv, uncappedRun); } catch (e) { reportGta6Error("own player layer", e); return; }
+    if (uncappedRun) { const at = (cv.getContext("webgl2") as WebGL2RenderingContext | null)?.getContextAttributes(); log(`Uncapped: low-latency canvas ${at?.desynchronized ? "on" : "NOT given by Chromium"}`); }
     // WebGL context lost (driver reset, GPU hiccup): the Xbox picture is shown directly until it is restored.
     let glLost = false, glDead = false;
     log(`layer on ${fg.gpu}; motion tracking ${fg.motionOk ? "available" : "not available on this card"}`);
@@ -749,7 +757,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       try { genW?.close?.(); gen?.stop?.(); capTrack?.stop?.(); } catch { /* already stopped */ }
       if (rv) rv.srcObject = null;
     };
-  }, []);
+  }, [uncReady]);
 
   // Windowed play (5.2.154 log): with the sidebar and header showing, Windows let the page draw only ~83 times a
   // second on a 165 Hz screen (fullscreen: 156-165). The animated wordmark and Updates heartbeat repaint the page on

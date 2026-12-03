@@ -218,8 +218,11 @@ export class FrameGen {
   private count = 0;
   private vw = 0; private vh = 0;
 
-  constructor(canvas: HTMLCanvasElement) {
-    const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: "high-performance", desynchronized: false });
+  /** desync (Uncapped mode only, 5.2.161): Chromium's low-latency canvas. Every drawn frame goes to the screen as
+   *  soon as it is drawn (its own overlay, tearing allowed with screen sync off) instead of waiting for the page's
+   *  next compositor frame. Capped mode keeps it off (no tearing). */
+  constructor(canvas: HTMLCanvasElement, desync = false) {
+    const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: "high-performance", desynchronized: desync });
     if (!gl) throw new Error("WebGL2 is not available on this PC, so the Opti Gods layer cannot run.");
     this.gl = gl;
     const dbg = gl.getExtension("WEBGL_debug_renderer_info");

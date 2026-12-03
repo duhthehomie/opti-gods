@@ -1085,6 +1085,9 @@ export interface Gta6LayerSettings { enabled: boolean; mult: number; method: num
 export const nvidiaSmoothMotion = (on?: boolean) => invoke<boolean | null>("nvidia_smooth_motion", { on: on ?? null });
 /** Puts back the global Smooth Motion value Opti Gods changed. null = nothing to restore. */
 export const nvidiaSmoothMotionRestore = () => invoke<boolean | null>("nvidia_smooth_motion_restore");
+/** AMD PCs: AMD Fluid Motion Frames off while a GTA 6 stream runs. true = it was on and is now off (turned back on later). */
+export const amdAfmfOffForStream = () => invoke<boolean | null>("amd_afmf_off_for_stream");
+export const amdAfmfRestore = () => invoke<boolean | null>("amd_afmf_restore");
 export const gta6StreamSettings = (s: Gta6LayerSettings) => invoke<void>("gta6_stream_settings", { enabled: s.enabled, mult: s.mult === 0 ? 8 : s.mult, method: Math.min(1, s.method), sharpen: s.sharpen, scale: s.scale, hud: s.hud, autoLimit: s.autoLimit });
 export const gta6StreamStart = () => invoke<void>("gta6_stream_start");
 export const gta6StreamUnfreeze = () => invoke<void>("gta6_stream_unfreeze");

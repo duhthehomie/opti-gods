@@ -4,7 +4,7 @@ import { AppLayout } from "@/components/layout/app-layout";
 import { useAuth } from "@/hooks/use-auth";
 import { useGta6Access } from "@/hooks/use-gta6-access";
 import {
-  isNative, gta6StreamBounds, gta6StreamClose, gta6StreamFullscreen, gta6StreamOpen, gta6StreamSettings, gta6StreamStart, gta6StreamFocus, gta6StreamReload, gta6StreamController, gta6StreamSignIn, gta6StreamSignOut, gta6GamingFocus, gta6StreamUnfreeze, gta6StreamHudMove, gta6XboxStatus, gta6XboxSignout, gta6UncappedStatus, gta6UncappedRestart, type Gta6UncappedStatus, readFpsCapture, startFpsCapture, stopFpsCapture, readWebviewPresents, nvidiaSmoothMotion, nvidiaSmoothMotionRestore, type XboxAuthState, gamingModeStatus, enableGamingMode, disableGamingMode,
+  isNative, gta6StreamBounds, gta6StreamClose, gta6StreamFullscreen, gta6StreamOpen, gta6StreamSettings, gta6StreamStart, gta6StreamFocus, gta6StreamReload, gta6StreamController, gta6StreamSignIn, gta6StreamSignOut, gta6GamingFocus, gta6StreamUnfreeze, gta6StreamHudMove, gta6XboxStatus, gta6XboxSignout, gta6UncappedStatus, gta6UncappedRestart, type Gta6UncappedStatus, readFpsCapture, startFpsCapture, stopFpsCapture, readWebviewPresents, nvidiaSmoothMotion, nvidiaSmoothMotionRestore, amdAfmfOffForStream, amdAfmfRestore, type XboxAuthState, gamingModeStatus, enableGamingMode, disableGamingMode,
   listenGta6Fullscreen, listenGta6LayerError, listenGta6LayerLog, listenGta6LayerUser, type Gta6LayerSettings,
 } from "@/lib/tauri-bridge";
 import {
@@ -40,6 +40,8 @@ const RTX_TIP = "RTX Video Super Resolution. Upscales the picture. Best with Out
 // Debug views for frame generation v2 (motion, match error, occlusion, HUD mask): only with localStorage optigods.dev = 1.
 const DEV = (() => { try { return localStorage.getItem("optigods.dev") === "1"; } catch { return false; } })();
 const SETTINGS_KEY = "optigods.gta6.layer";
+/** Set once the best AMD settings were offered on this PC (5.2.161). */
+const AMD_DEFAULTS_KEY = "optigods.gta6.amdDefaults";
 const HEAD = { fontFamily: "'Bowlby One', 'DM Sans', sans-serif" } as const;
 const GRAD = "linear-gradient(90deg,#3ec6ff,#b45cff,#ff4fa3,#ff9a3d)";
 
@@ -145,6 +147,20 @@ export default function Gta6Page() {
   useEffect(() => { if (isNative()) gta6UncappedStatus().then(setUnc).catch(e => logGta6Action(`Uncapped mode status: ${String(e)}`)); }, []);
   const [notice, setNotice] = useState<{ text: string; actions?: { label: string; run: () => void }[] } | null>(null);
   useEffect(() => { if (!notice || notice.actions) return; const t = window.setTimeout(() => setNotice(null), 8000); return () => window.clearTimeout(t); }, [notice]);
+  // AMD best settings (5.2.161): the first time the player sees an AMD graphics card on this PC, and the frame gen
+  // settings are still the plain defaults (no presets, Screen multiplier, no blur), turn on Smoothest; older or
+  // smaller AMD cards (RX 400/500, RX 5300/5500, RX 6400/6500, Vega and built-in Radeon graphics) also get Low-end GPU.
+  // Once per PC, so anything the user changes afterwards is kept.
+  useEffect(() => {
+    if (!gpu || !/\bAMD\b|Radeon/i.test(gpu.name)) return;
+    try { if (localStorage.getItem(AMD_DEFAULTS_KEY)) return; localStorage.setItem(AMD_DEFAULTS_KEY, "1"); } catch { return; }
+    if ((s.presets ?? 0) !== 0 || s.mult !== 0 || (s.blur ?? 0) > 0) { logGta6Action(`AMD card (${gpu.name}): own settings kept, best AMD settings not applied`); return; }
+    const weak = /\bRX\s*(4\d\d|5\d\d|53\d\d|55\d\d|64\d\d|65\d\d)\b|Vega|Radeon\s*(\(TM\)\s*)?Graphics/i.test(gpu.name);
+    setS(prev => ({ ...prev, presets: 1 | (weak ? 8 : 0), enabled: true, mix: MIX_ALL, method: methodOf(MIX_ALL), mult: 0, autoLimit: true,
+      pace: true, lowDelay: false, jitterMs: 10, blur: 0.15, ghost: 5, sharpen: weak ? 0.25 : 0.35, vsr: false }));
+    logGta6Action(`AMD card (${gpu.name}): best AMD settings applied (Smoothest${weak ? " + Low-end GPU" : ""}, Screen multiplier, sharpness ${weak ? 25 : 35}%)`);
+    setNotice({ text: `AMD card found: Opti Gods turned on its best settings for you (Smoothest${weak ? " + Low-end GPU" : ""}). AMD Fluid Motion Frames is turned off automatically while you stream here and back on after.` });
+  }, [gpu]); // eslint-disable-line react-hooks/exhaustive-deps
   const smFail = (e: unknown) => { logGta6Action(`Smooth Motion: ${String(e)}`); setNotice({ text: `NVIDIA Smooth Motion: ${String(e).replace(/^Error: /, "")} You can check it in the NVIDIA app (Graphics, Global settings).` }); };
   const smSet = async (on: boolean) => { setSmBusy(true); try { setSm(await nvidiaSmoothMotion(on)); return true; } catch (e) { smFail(e); return false; } finally { setSmBusy(false); } };
   const onNotice = useCallback((n: Gta6Notice) => {
@@ -169,6 +185,21 @@ export default function Gta6Page() {
     if (sm === true && !askedAtStart.current && sRef.current.enabled && fgOn(sRef.current.mult)) { askedAtStart.current = true; setSmAsk({ kind: "fg", p: {} }); }
   }, [playing, sm]);
   useEffect(() => () => { if (isNative()) void nvidiaSmoothMotionRestore().catch(e => reportGta6Error("put NVIDIA Smooth Motion back (check it in the NVIDIA app)", e)); }, []);
+  // AMD (5.2.161): AMD Fluid Motion Frames is turned off automatically while a stream runs with Opti Gods frame gen
+  // (two frame generators stacked smear), and turned back on when the stream ends, the tab is left or the app closes.
+  const isAmd = !!gpu && /\bAMD\b|Radeon/i.test(gpu.name);
+  useEffect(() => {
+    if (!allowed || !native || !isAmd) return;
+    if (playing && sRef.current.enabled && fgOn(sRef.current.mult)) {
+      void amdAfmfOffForStream().then(v => {
+        if (v === true) { logGta6Action("AFMF was on: turned off while streaming (turned back on when the stream ends)"); setNotice({ text: "AMD Fluid Motion Frames turned off while you stream, so it doesn't stack with Opti Gods frame gen. It turns back on when you stop." }); }
+        else logGta6Action(v === false ? "AFMF already off" : "AFMF not available on this PC/driver");
+      }).catch(e => reportGta6Error("turn AMD Fluid Motion Frames off for the stream (turn it off in AMD Software: Gaming, Graphics)", e));
+    } else if (!playing) {
+      void amdAfmfRestore().then(v => { if (v !== null) logGta6Action("AFMF turned back on (stream ended)"); }).catch(e => reportGta6Error("turn AMD Fluid Motion Frames back on (check AMD Software: Gaming, Graphics)", e));
+    }
+  }, [allowed, native, isAmd, playing]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => { if (isNative()) void amdAfmfRestore().catch(e => reportGta6Error("turn AMD Fluid Motion Frames back on (check AMD Software: Gaming, Graphics)", e)); }, []);
   useEffect(() => {
     if (!allowed || !native) return;
     void gamingModeStatus().then(st => setGm(!!st?.enabled)).catch(() => {});

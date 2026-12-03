@@ -68,6 +68,10 @@ pub async fn gta6_uncapped_restart(app: AppHandle, on: bool) -> Result<(), Strin
     if let Err(err) = tauri::async_runtime::spawn_blocking(crate::commands::misc::smooth_motion_restore_blocking).await.map_err(|e| e.to_string())? {
         log::error!("[smooth_motion] restore before restart failed: {err}");
     }
+    #[cfg(windows)]
+    if let Err(err) = tauri::async_runtime::spawn_blocking(crate::commands::amd_afmf::afmf_restore_blocking).await.map_err(|e| e.to_string())? {
+        log::error!("[afmf] restore before restart failed: {err}");
+    }
     log::info!("[gta6] restarting for Uncapped mode {}", if on { "on" } else { "off" });
     let app2 = app.clone();
     // Let the reply reach the page first so its "Restarting" screen stays up.

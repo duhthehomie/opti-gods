@@ -1,6 +1,7 @@
 // Tauri command surface — every #[tauri::command] the React app can call.
 // Each module is self-contained and returns serde-serialisable results.
 
+pub mod amd_afmf;
 pub mod discord;
 pub mod env;
 pub mod frame_metrics;
