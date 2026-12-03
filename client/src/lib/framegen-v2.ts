@@ -248,6 +248,7 @@ uniform int u_uploadFlipY;
 uniform int u_debug;
 uniform float u_blur;
 uniform float u_strength;
+uniform int u_lite;
 in vec2 v_uv;
 out vec4 o;
 
@@ -344,7 +345,8 @@ void main() {
 
   if (u_debug == 4) { o = vec4(mix(catmull(u_A, uv).rgb * 0.5, vec3(1.0, 0.2, 0.8), hud), 1.0); return; }
   // Motion blur follows the anti-smear strength (none on a scene cut, less in hard scenes) and never touches the HUD.
-  float blurAmt = u_blur * u_strength * (1.0 - hud);
+  // (Steady from pair to pair: only a scene cut or a very hard scene turns it down, so it never pulses.)
+  float blurAmt = u_blur * smoothstep(0.0, 0.3, u_strength) * (1.0 - hud);
   if (u_debug == 1) {
     vec2 f = texture(u_fwd, uv).xy * u_videoPx / 40.0;
     o = vec4(0.5 + 0.5 * clamp(f.x, -1.0, 1.0), 0.5 + 0.5 * clamp(f.y, -1.0, 1.0),
@@ -366,13 +368,16 @@ void main() {
   float mot[10];
   float bestE = 1e9;
   vec2 vSum = vec2(0.0), vSq = vec2(0.0);
+  float vN = 0.0;
   for (int k = 0; k < 10; k++) {
+    // Low-end GPU: skip the far ring of candidates (about 40% less work per pixel).
+    if (u_lite == 1 && k >= 5 && k < 9) { errs[k] = 1e9; fa[k] = vec2(0.0); fb[k] = vec2(0.0); mot[k] = 1e9; continue; }
     vec2 f01 = vec2(0.0), f10 = vec2(0.0);
     if (k < 9) {
       vec2 q = uv + OFFS[k] * u_flowTexel;
       f01 = texture(u_fwd, q).xy;
       f10 = texture(u_bwd, q).xy;
-      vec2 vp = f01 * u_videoPx; vSum += vp; vSq += vp * vp;
+      vec2 vp = f01 * u_videoPx; vSum += vp; vSq += vp * vp; vN += 1.0;
     }
     vec2 a = -(1.0 - t) * t * f01 + t * t * f10;           // flow t → A
     vec2 b = (1.0 - t) * (1.0 - t) * f01 - t * (1.0 - t) * f10; // flow t → B
@@ -394,8 +399,8 @@ void main() {
   if (pick != 9 && ez < 0.02 && ez <= errs[pick] + 0.01) { pick = 9; errs[9] = ez; }
   // Ripple guard: neighbouring motion that disagrees a lot (sliding phone, scrolling menu, flat panels)
   // is not trusted; the spot leans to the nearer real frame instead of being warped.
-  vec2 vMean = vSum / 9.0;
-  float vSpread = sqrt(max(vSq.x / 9.0 - vMean.x * vMean.x, 0.0) + max(vSq.y / 9.0 - vMean.y * vMean.y, 0.0));
+  vec2 vMean = vSum / vN;
+  float vSpread = sqrt(max(vSq.x / vN - vMean.x * vMean.x, 0.0) + max(vSq.y / vN - vMean.y * vMean.y, 0.0));
   float incoherent = pick < 9 ? smoothstep(3.0 + 0.2 * length(vMean), 10.0 + 0.4 * length(vMean), vSpread) : 0.0;
 
   vec2 a = fa[pick], b = fb[pick];
@@ -414,20 +419,25 @@ void main() {
   float wB = pow(t * vB + 1e-3, kexp);
   vec4 col = (catmull(u_A, uv + a) * wA + catmull(u_B, uv + b) * wB) / (wA + wB);
 
-  // Motion blur along the motion (like RSMB): 9 samples over a window of blurAmt * 1.0 game frames
-  // around t (a 180-degree shutter at 50%), each placed and weighted the same way as the main sample.
+  // Motion blur (like RSMB): 7 samples in a straight line along this spot's motion, around the made frame,
+  // so real and made frames get the same blur (no pulsing). Only where the motion is trusted: a poor match,
+  // neighbours that disagree, or a hidden spot gets no blur (blurring a wrong motion is what looked watery).
   if (blurAmt > 0.001 && pick < 9) {
-    vec2 q = uv + OFFS[pick] * u_flowTexel;
-    vec2 f01 = texture(u_fwd, q).xy, f10 = texture(u_bwd, q).xy;
-    vec4 acc = vec4(0.0);
-    for (int k = 0; k < 9; k++) {
-      float tk = clamp(t + (float(k) - 4.0) * 0.125 * blurAmt, 0.0, 1.0);
-      vec2 ak = -(1.0 - tk) * tk * f01 + tk * tk * f10;
-      vec2 bk = (1.0 - tk) * (1.0 - tk) * f01 - tk * (1.0 - tk) * f10;
-      float ka = pow((1.0 - tk) * vA + 1e-3, kexp), kb = pow(tk * vB + 1e-3, kexp);
-      acc += (texture(u_A, uv + ak) * ka + texture(u_B, uv + bk) * kb) / (ka + kb);
+    vec2 m = texture(u_fwd, uv + OFFS[pick] * u_flowTexel).xy;
+    float mpx = length(m * u_videoPx);
+    float trust = (1.0 - smoothstep(0.03, 0.10, err)) * (1.0 - incoherent) * min(vA, vB) * smoothstep(1.5, 4.0, mpx);
+    float amt = blurAmt * trust;
+    if (amt > 0.01) {
+      vec2 span = m * (0.5 * amt);
+      float spx = mpx * 0.5 * amt;
+      if (spx > 48.0) span *= 48.0 / spx;
+      vec4 acc = vec4(0.0);
+      for (int k = 0; k < 7; k++) {
+        vec2 d = span * ((float(k) - 3.0) / 6.0);
+        acc += (texture(u_A, uv + a + d) * wA + texture(u_B, uv + b + d) * wB) / (wA + wB);
+      }
+      col = mix(col, acc / 7.0, clamp(amt * 1.5, 0.0, 1.0));
     }
-    col = mix(col, acc / 9.0, clamp(blurAmt * 1.5, 0.0, 1.0));
   }
 
   if (hud > 0.0) {
@@ -492,6 +502,8 @@ export interface FramegenV2Settings {
   debugView: 0 | 1 | 2 | 3 | 4;
   /** 0..1 — motion blur along the motion (RSMB style); 0 = off. */
   blur: number;
+  /** Low-end GPU: fewer motion candidates per pixel (cheaper, slightly less exact). */
+  lite?: boolean;
   /** Scene-cut detection + whole-frame anti-smear (reads back a tiny stats texture asynchronously). */
   adaptiveStrength?: boolean;
 }
@@ -740,6 +752,7 @@ export class FramegenV2 {
     gl.uniform1i(this.u(p, 'u_uploadFlipY'), s.uploadFlipY ? 1 : 0);
     gl.uniform1i(this.u(p, 'u_debug'), s.debugView);
     gl.uniform1f(this.u(p, 'u_blur'), s.debugView ? 0 : Math.max(0, Math.min(1, s.blur)));
+    gl.uniform1i(this.u(p, 'u_lite'), s.lite ? 1 : 0);
     gl.uniform1f(this.u(p, 'u_strength'), s.adaptiveStrength === false ? 1 : this.strength);
     this.draw(this.mid!);
 

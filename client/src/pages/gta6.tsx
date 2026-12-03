@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { AppLayout } from "@/components/layout/app-layout";
 import { useAuth } from "@/hooks/use-auth";
 import { useGta6Access } from "@/hooks/use-gta6-access";
@@ -13,7 +14,7 @@ import { Zap, Lock, Maximize2, AlertTriangle, Download, X, Play, ArrowLeft, Slid
 import { FrameGenPopup } from "@/components/gta6-framegen";
 import { isNvidiaRtx, mixOf, mixName, methodOf, MIX_ALL, MIX_TRACK, MIX_AWARE, MIX_BLEND } from "@/lib/gta6-framegen";
 import { XboxCodePopup } from "@/components/gta6-xbox-code";
-import { XhomePlayer, fgOn, UNCAPPED, uncappedTip, type XhomePlayerHandle, type Gta6Stats, type Gta6Notice } from "@/components/gta6-xhome-player";
+import { XhomePlayer, fgOn, UNCAPPED, uncappedTip, savedHz, type XhomePlayerHandle, type Gta6Stats, type Gta6Notice } from "@/components/gta6-xhome-player";
 import { Gta6HudZones } from "@/components/gta6-hud-zones";
 import { GTA_HUD_ZONES } from "@/lib/framegen-v2";
 import { Gta6StatsPanel } from "@/components/gta6-stats-panel";
@@ -44,6 +45,11 @@ const HEAD = { fontFamily: "'Bowlby One', 'DM Sans', sans-serif" } as const;
 const GRAD = "linear-gradient(90deg,#3ec6ff,#b45cff,#ff4fa3,#ff9a3d)";
 
 // Frame generation defaults (Settings > Advanced > Reset to defaults, and the one-time reset in 5.2.143). RTX stays as the user set it.
+/** Popups inside the player's fullscreen (the browser only shows the fullscreen element and what is inside it). */
+function InFullscreen({ children }: { children: ReactNode }) {
+  const host = typeof document !== "undefined" ? document.fullscreenElement : null;
+  return host ? createPortal(children, host) : <>{children}</>;
+}
 const FG_DEFAULTS: Partial<Gta6LayerSettings> = { enabled: true, mult: 0, method: 2, mix: MIX_ALL, engine: "v2", sharpen: 0.35, autoLimit: true, pace: false, lowDelay: false, blur: 0, presets: 0,
   jitterMs: 6, occl: 0.5, ghost: 5, charLock: 0.015, searchRange: 10, temporal: true, flowSmooth: true, hudAuto: true, hudZones: undefined, debugView: 0, autoQ: true, antiSmear: true };
 // Mode (simple view) is a view of the hotbar presets: Smoothest = preset bit 1, Lowest delay = bit 4, Balanced = neither
@@ -277,7 +283,7 @@ export default function Gta6Page() {
   // Multipliers above the screen's refresh rate (and Uncapped) need Uncapped mode; Max FPS (capped) needs normal mode.
   const needsRestart = (m: number | undefined): boolean | null => {
     if (!unc || m === undefined) return null;
-    const up = m === UNCAPPED || (m >= 2 && m <= 8 && hzL > 0 && gameL * m > hzL + 2);
+    const up = m === UNCAPPED || (m >= 2 && m <= 8 && (hzL > 0 ? gameL * m > hzL + 2 : m >= 6));
     if (up && !unc.active) return true;
     if (m === 0 && unc.active) return false;
     return null;
@@ -294,14 +300,14 @@ export default function Gta6Page() {
   // Motion blur button: strong RSMB-style blur (60%) on top of whatever presets are lit; off goes back to the
   // preset's own blur (Smoothest keeps its light 15%). Presets stay lit.
   const blurOn = (s.blur ?? 0) >= 0.4;
-  const toggleBlur = () => withMode({ blur: blurOn ? (smoothOn ? 0.15 : 0) : 0.6, presets: pre, ...(fgActive(s) ? {} : { enabled: true, mult: 0 }) });
+  const toggleBlur = () => withMode({ blur: blurOn ? (smoothOn ? 0.15 : 0) : 0.5, presets: pre, ...(fgActive(s) ? {} : { enabled: true, mult: 0 }) });
   // Multiplier pill / list: only the multiplier changes. Smoothest, Lowest delay and Low-end GPU stay lit;
   // Max FPS (uncapped) is lit exactly while the multiplier is on Uncapped.
   const pickMult = (m: number) => withMode({ mult: m, presets: m === UNCAPPED ? pre | 2 : pre & ~2, ...(fgOn(m) ? { enabled: true } : {}) });
   const modeBits = pre & 5, modeIdx = modeBits === 1 ? 0 : modeBits === 0 ? 1 : modeBits === 4 ? 2 : -1;
   const pickMode = (bits: number) => { const nb = (pre & ~5) | bits; withMode({ ...presetSettings(nb), ...(nb & 2 ? {} : { mult: 0, enabled: true }) }); };
   // Multiplier labels with the result on this screen (165 Hz from 30: 5x = 150 fps, may judder).
-  const hzL = stats?.hz ?? 0, gameL = stats?.fps ? (Math.abs(stats.fps - 60) <= 4 ? 60 : 30) : 30;
+  const hzL = stats?.hz || savedHz(), gameL = stats?.fps ? (Math.abs(stats.fps - 60) <= 4 ? 60 : 30) : 30;
   const multLabel = (m: number) => {
     if (m === 1) return "Off";
     if (m === 0) return hzL ? `Max FPS (capped) · ${hzL} fps` : "Max FPS (capped)";
@@ -570,6 +576,7 @@ export default function Gta6Page() {
           </>
         )}
         {fgOpen && <FrameGenPopup onClose={() => setFgOpen(false)} />}
+        <InFullscreen>
         {smAsk && (
           <div className="fixed inset-0 z-[260] flex items-center justify-center bg-black/70" data-og-blocks-native="true" data-testid="gta6-sm-ask">
             <div className="w-[min(92vw,440px)] space-y-3 rounded-2xl border border-white/10 bg-zinc-950 p-5 text-white shadow-2xl">
@@ -631,6 +638,7 @@ export default function Gta6Page() {
             {!notice.actions && <button type="button" aria-label="Dismiss" onClick={() => setNotice(null)}><X className="h-4 w-4" /></button>}
           </div>
         )}
+        </InFullscreen>
         {codeOpen && <XboxCodePopup onClose={() => setCodeOpen(false)} onSignedIn={st => setXb(st)} />}
         {fs && platform === "xbox" && usePage && (
           <div data-testid="gta6-fs-strip" className="fixed top-0 left-0 right-0 z-[300] flex items-center justify-center gap-3" style={{ height: 38, background: "#1D002E", borderBottom: "1px solid rgba(255,90,170,.5)" }}>

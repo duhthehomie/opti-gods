@@ -25,7 +25,8 @@ if (isNative()) gta6UncappedStatus().then(st => { uncappedRun = st.active; }).ca
 export const isUncappedRun = () => uncappedRun;
 /** The monitor's real refresh rate, saved from a normal run (in Uncapped mode the page cannot measure it). */
 const HZ_KEY = "og-gta6-hz";
-const savedHz = () => { try { const v = Number(localStorage.getItem(HZ_KEY)); return v >= 30 && v <= 600 ? v : 0; } catch { return 0; } };
+/** The screen's refresh rate measured on an earlier run (0 = never measured). */
+export const savedHz = () => { try { const v = Number(localStorage.getItem(HZ_KEY)); return v >= 30 && v <= 600 ? v : 0; } catch { return 0; } };
 /** Tooltip for Uncapped: frames above the refresh rate are made (and counted as Made with Framegen) but never shown. */
 export const uncappedTip = (hz: number) => `Uses Uncapped mode: Opti Gods restarts with screen sync off so frames above your ${hz ? `${hz} Hz` : ""} screen are really sent out (some tearing is possible). Max FPS (capped) has no tearing.`;
 
@@ -218,6 +219,9 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     let lastRaf2 = 0, cutAt = 0, cuts = 0, tunerLevelWas = 0, statCutKey = "";
     // Uncapped: extra frames between screen refreshes on a fast timer (the screen still shows up to its refresh rate).
     let uncTimer = 0, uncOn = false, uncLast = 0, hzSavedAt = 0, lastR = 0;
+    // GPU time per made frame (WebGL timer queries; not every PC has them).
+    const gpuTimer = gl2?.getExtension("EXT_disjoint_timer_query_webgl2") as { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null;
+    let gpuQ: WebGLQuery | null = null;
     // Frames per game frame in this run: Uncapped = 8; in Uncapped mode the chosen multiplier is used as is
     // (no refresh rate limits it), and Max FPS = the screen's refresh rate.
     const runMult = (mult: number) => mult === UNCAPPED ? 8 : mult === 0 ? Math.max(1, Math.round(hz / Math.max(1, srcN))) : Math.max(1, mult);
@@ -235,13 +239,15 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       const S = sRef.current;
       return { ...DEFAULT_FG2, occlusionStrictness: S.occl ?? 0.5, ghostSuppression: S.ghost ?? 5, characterLock: S.charLock ?? 0.015, sharpen: S.sharpen,
         hudAuto: S.hudAuto ?? true, hudZones: (S.hudZones ?? GTA_HUD_ZONES) as HudZone[], searchRange: S.searchRange ?? 10, temporalPredictor: S.temporal ?? true,
-        flowSmoothing: S.flowSmooth ?? true, debugView: (S.debugView ?? 0) as FramegenV2Settings["debugView"], blur: S.blur ?? 0, adaptiveStrength: S.antiSmear ?? true };
+        flowSmoothing: S.flowSmooth ?? true, debugView: (S.debugView ?? 0) as FramegenV2Settings["debugView"], blur: S.blur ?? 0, adaptiveStrength: S.antiSmear ?? true, lite: !!((S.presets ?? 0) & 8) };
     };
     log(`frame gen v2 ${fg2 ? "ready" : "not available"}`);
     // 96x54 sample split into 12x6 areas: a frame counts as new when any one area changed, so small
     // movement (a walking character far away) is not mistaken for a repeated frame.
     const SW = 96, SH = 54, GX = 12, GY = 6;
-    const sample = document.createElement("canvas"); sample.width = SW; sample.height = SH; const sctx = sample.getContext("2d", { willReadFrequently: true })!;
+    const sample = document.createElement("canvas"); sample.width = SW; sample.height = SH; // GPU canvas (not willReadFrequently): the graphics card shrinks the 1080p frame to 96x54 and only that tiny
+    // picture is read back. A CPU canvas had to copy the whole decoded frame off the graphics card 60 times a second.
+    const sctx = sample.getContext("2d", { willReadFrequently: false })!;
     const cell = new Float32Array(GX * GY);
     const sorted = new Float32Array(GX * GY);
     let diagAt = 0, diagMax = 0, diagDup = 0, diagNew = 0, diagEarly = 0;
@@ -253,7 +259,10 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     // shownAt: when the newest real frame started being shown; period: time each real frame is shown.
     let shownAt = 0, period = 33.3, realN = 0, stagedAt = 0, srcN = 30, paced = 0, lateN = 0;
     // 1% low: the slowest 1% of frame-to-frame gaps on screen over the last few seconds.
-    const shown = (now: number) => { if (lastOut && now - lastOut < 500) { gaps.push(now - lastOut); if (gaps.length > 600) gaps.shift(); } lastOut = now; out.push(now); };
+    // Timing for the error log (every 10 s): where each frame's time goes, to find what holds the FPS down.
+    const perf = { chk: 0, chkMax: 0, chkN: 0, up: 0, upN: 0, cpu: 0, cpuMax: 0, cpuN: 0, rafs: 0, miss: 0, gpu: 0, gpuN: 0 };
+    let shownTot = 0;
+    const shown = (now: number) => { shownTot++; if (lastOut && now - lastOut < 500) { gaps.push(now - lastOut); if (gaps.length > 600) gaps.shift(); } lastOut = now; out.push(now); };
     const low1 = () => { if (gaps.length < 20) return 0; const q = gaps.slice().sort((x, y) => y - x); return 1000 / q[Math.floor(q.length / 100)]; };
     const RATES = [60, 75, 90, 100, 120, 144, 165, 170, 175, 180, 200, 240, 280, 300, 360];
     const recent = (a: number[], now: number) => { while (a.length && now - a[0] > 1000) a.shift(); return a.length; };
@@ -312,7 +321,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     // change-only check missed many of them there: game FPS read 15-25, 2x fell under 60, 1% low under 30).
     const chg = [0, 0], cnt = [0, 0];
     let par = -1, flipVotes = 0, all60 = false, v60 = 0, lastSlot = -1, slotSrc = "none", resyncs = 0;
-    let lastArrive = 0;
+    let lastArrive = 0, rafN = 0, rafT0 = 0, shownT0 = 0;
     const onFrame = (_t: number, meta?: any) => {
       if (!video) return;
       const now = performance.now(); sent.push(now); diagSent++;
@@ -324,7 +333,8 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       const rtp = meta?.rtpTimestamp, pf = meta?.presentedFrames;
       const slot = typeof rtp === "number" ? Math.round(rtp / 1500) : typeof pf === "number" ? pf : -1;
       try {
-        sctx.drawImage(video, 0, 0, SW, SH); const d = sctx.getImageData(0, 0, SW, SH).data;
+        const c0 = performance.now(); sctx.drawImage(video, 0, 0, SW, SH); const d = sctx.getImageData(0, 0, SW, SH).data;
+        { const c = performance.now() - c0; perf.chk += c; perf.chkN++; if (c > perf.chkMax) perf.chkMax = c; }
         if (prev) {
           cell.fill(0); let s = 0;
           for (let y = 0; y < SH; y++) for (let x = 0; x < SW; x++) {
@@ -373,11 +383,11 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           try {
             if (v2() && fg2) {
               // v2: upload into a free slot, build its motion pyramid, and queue it on the media clock.
-              const slot = pacer.freeSlot();
+              const slot = pacer.freeSlot(), u0 = performance.now();
               gl2.bindTexture(gl2.TEXTURE_2D, ftex[slot]); gl2.pixelStorei(gl2.UNPACK_FLIP_Y_WEBGL, false);
               gl2.texImage2D(gl2.TEXTURE_2D, 0, gl2.RGBA8, gl2.RGBA, gl2.UNSIGNED_BYTE, video);
               fg2.resize(video.videoWidth, video.videoHeight, curW || video.videoWidth, curH || video.videoHeight);
-              fg2.buildPyramid(slot, ftex[slot]);
+              fg2.buildPyramid(slot, ftex[slot]); perf.up += performance.now() - u0; perf.upN++;
               const sec = typeof rtp === "number" ? rtpClock.toSeconds(rtp) : typeof meta?.mediaTime === "number" ? meta.mediaTime : now / 1000;
               pacer.push(slot, sec, now, cut); realN++;
             }
@@ -392,6 +402,9 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     };
     const draw = (now: number) => {
       raf = requestAnimationFrame(draw);
+      // Uncapped mode check: how often the page may draw. Above the screen's Hz = screen sync is really off.
+      perf.rafs++; if (!uncappedRun && rafLast && hz && now - rafLast > 1.5 * (1000 / hz) && now - rafLast < 300) perf.miss++;
+      if (uncappedRun) { rafN++; if (!rafT0) { rafT0 = now; shownT0 = shownTot; } else if (now - rafT0 >= 5000) { const outN = shownTot - shownT0; shownT0 = shownTot; log(`uncapped check: page draws ${Math.round(rafN * 1000 / (now - rafT0))}/s, new frames shown ${Math.round(outN * 1000 / (now - rafT0))}/s (screen ${savedHz() || "?"} Hz)`); rafN = 0; rafT0 = now; } }
       if (rafLast > 0 && now - rafLast > 300 && document.visibilityState === "visible" && now - connectedAt.current > 5000) log(`freeze: this PC paused the picture for ${Math.round(now - rafLast)} ms (video from the Xbox ${now - lastArrive < 300 ? "kept coming" : "also stopped"})`);
       if (uncappedRun) hz = savedHz() || 60;
       else if (rafLast) { dts.push(now - rafLast); if (dts.length > 120) dts.shift(); if (dts.length >= 60) {
@@ -410,6 +423,9 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           const ls = fg2?.lastStats;
           log(`frames last 10 s: engine ${v2() ? `v2 (delay about ${Math.round(latMs)} ms, jitter buffer ${sRef.current.jitterMs ?? 6} ms, quality ${(sRef.current.autoQ ?? true) ? `L${tuner.level}` : "manual"}, scene cuts ${cuts}${ls ? `, motion ${Math.round(ls.motionPx)} px, strength ${Math.round(ls.strength * 100)}%, bad match ${Math.round(ls.badFraction * 100)}%` : ""})` : "v1"}${glLost ? ", WebGL context LOST (picture shown directly)" : ""}, Xbox sent ${diagSent}, shown ${recent(out, now)} FPS${sRef.current.pace ? `, pacing moved ${paced} frames, ${lateN} late` : ""}, ${diagNew} new (${diagEarly} right after another), ${diagDup} repeated, cadence ${slotSrc} slot ${par} ${all60 ? "60" : "30"} change ${chg[0].toFixed(1)}/${chg[1].toFixed(1)} resyncs ${resyncs}, change p25 ${at(0.25)} p50 ${at(0.5)} p75 ${at(0.75)} max ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}, ${rtxFg() ? `RTX + ${sRef.current.mult}x mix${mixOf(sRef.current)}, RTX video showed ${rtxFrames}` : sRef.current.vsr ? "RTX" : `${sRef.current.mult === 0 ? "match screen" : `${sRef.current.mult}x`} ${v2() ? "v2" : `mix${mixOf(sRef.current)}`}`}`);
         }
+        if (diagAt) { const av = (a: number, n: number) => (n ? (a / n).toFixed(1) : "-");
+          log(`timing last 10 s: page draws ${Math.round(perf.rafs / 10)}/s (${perf.miss} late for the screen), frame work avg ${av(perf.cpu, perf.cpuN)} ms max ${perf.cpuMax.toFixed(1)}, Xbox frame check avg ${av(perf.chk, perf.chkN)} ms max ${perf.chkMax.toFixed(1)} (${perf.chkN}x), upload avg ${av(perf.up, perf.upN)} ms, graphics card per made frame ${gpuTimer ? `${av(perf.gpu, perf.gpuN)} ms` : "not measurable"}, output ${curW}x${curH}`); }
+        Object.assign(perf, { chk: 0, chkMax: 0, chkN: 0, up: 0, upN: 0, cpu: 0, cpuMax: 0, cpuN: 0, rafs: 0, miss: 0, gpu: 0, gpuN: 0 });
         diagAt = now; cuts = 0; paced = 0; lateN = 0; diagSent = 0; diagMax = 0; diagDup = 0; diagNew = 0; diagEarly = 0; diagMotion.length = 0;
       }
       if (now - tick > 300) { tick = now; recent(uniq, now);
@@ -494,10 +510,14 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       } else {
         if (S.out) { h = S.out; w = Math.round((h * r.width) / r.height); }
         else { const dpr = (window.devicePixelRatio || 1) * S.scale; w = Math.round(r.width * dpr); h = Math.round(r.height * dpr); }
+        // Low-end GPU: never make frames bigger than the stream itself (the screen scales them up for free).
+        if ((S.presets ?? 0) & 8 && video.videoHeight && h > video.videoHeight) { w = Math.round((w * video.videoHeight) / h); h = video.videoHeight; }
         dstRes = `${w}x${h}`;
       }
       curW = w; curH = h;
+      const w0 = performance.now();
       if (v2()) paint2(now); else paint(now);
+      { const c = performance.now() - w0; perf.cpu += c; perf.cpuN++; if (c > perf.cpuMax) perf.cpuMax = c; }
       cv.style.display = (v2() ? v2Ready : fg.frames >= 2) ? "block" : "none";
       // RTX + frame gen: the RTX video sits on top; the canvas stays drawn underneath (nearly invisible) so it keeps producing frames.
       // (An empty video is see-through, so the canvas stays visible until the RTX video shows its first frame.)
@@ -541,7 +561,8 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       let st = fg2Settings();
       // Auto quality only ever makes the search cheaper than the user's own setting.
       if (S.autoQ ?? true) { const L = tuner.levels[tuner.level]; st = { ...st, searchRange: Math.min(st.searchRange, L.searchRange), flowSmoothing: st.flowSmoothing && L.flowSmoothing }; }
-      if (cv.width !== curW || cv.height !== curH) { cv.width = curW; cv.height = curH; }
+      let resized = false;
+      if (cv.width !== curW || cv.height !== curH) { cv.width = curW; cv.height = curH; resized = true; }
       try {
         fg2.resize(video.videoWidth, video.videoHeight, curW, curH);
         if (smp.a !== smp.b && smp.key !== pairKey2) { if (!smp.cut) fg2.estimate(smp.a, smp.b, ftex[smp.a], ftex[smp.b], st); else { cutAt = now; cuts++; } pairKey2 = smp.key; }
@@ -551,18 +572,30 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         let t = smp.a === smp.b ? 0 : smp.t;
         if (cut) t = t < 0.5 ? 0 : 1;
         // Uncapped mode: the loop runs far faster than frames are needed; only draw when the frame changes.
-        if (uncappedRun && `${smp.key}:${t.toFixed(4)}` === lastKey) return;
+        // Picture key: a real frame has the same key whether it ends one pair (t = 1) or starts the next (t = 0),
+        // so it is never counted (or drawn in Uncapped) twice. Before, 2x showed 72 (2.3x) instead of 60.
+        const ids = smp.key.split(":");
+        const pic = t <= 0.0001 ? `r${ids[0]}` : t >= 0.9999 ? `r${ids[ids.length - 1]}` : `${smp.key}:${t.toFixed(4)}`;
+        // Same picture as the last draw: skip it (the canvas keeps showing it). Saves the graphics card the
+        // repeats at 2x-6x and in Uncapped mode.
+        if (pic === lastKey && !resized) return;
         if (uncappedRun) {
           // Auto quality in Uncapped mode: a frame that comes 1.5x later than planned counts as missed.
           if (lastR && now - lastR < 250) tuner.onFrame(now, now - lastR, 1000 / (Math.max(1, srcN) * runMult(mult)));
           lastR = now;
         }
+        const tq = gpuTimer && !gpuQ ? gl2.createQuery() : null;
+        if (tq && gpuTimer) gl2.beginQuery(gpuTimer.TIME_ELAPSED_EXT, tq);
         fg2.render(ftex[smp.a], ftex[smp.b], t, cut ? { ...st, blur: 0 } : st, { fbo: null, w: curW, h: curH, flipY: true });
+        if (tq && gpuTimer) { gl2.endQuery(gpuTimer.TIME_ELAPSED_EXT); gpuQ = tq; }
+        if (gpuQ && gpuQ !== tq && gpuTimer && gl2.getQueryParameter(gpuQ, gl2.QUERY_RESULT_AVAILABLE)) {
+          if (!gl2.getParameter(gpuTimer.GPU_DISJOINT_EXT)) { perf.gpu += gl2.getQueryParameter(gpuQ, gl2.QUERY_RESULT) / 1e6; perf.gpuN++; }
+          gl2.deleteQuery(gpuQ); gpuQ = null;
+        }
         v2Ready = true; latMs = smp.latencyMs;
         effM = mult === 1 ? 1 : uncappedRun ? runMult(mult) : mult === UNCAPPED ? 8 : mult === 0 ? Math.round((hz / srcN) * 10) / 10 : Math.min(mult, Math.round((hz / srcN) * 10) / 10);
-        const key = `${smp.key}:${t.toFixed(4)}`;
-        if (key !== lastKey) {
-          lastKey = key; shown(now);
+        if (pic !== lastKey) {
+          lastKey = pic; shown(now);
           if (rtxWas) { try { feed(now); } catch (e) { rtxFail = true; log(`RTX + frame gen feed: ${String(e)}`); } }
         }
       } catch (e) { reportGta6Error("frame gen v2", e); }
