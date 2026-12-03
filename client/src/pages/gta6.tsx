@@ -275,12 +275,18 @@ export default function Gta6Page() {
   const pre = s.presets ?? 0;
   // Max FPS is lit only while it is really running: Uncapped mode active (lights up after the restart, not on "Not now").
   const smoothOn = !!(pre & 1), maxOn = !!(pre & 2) && (!unc || !!unc.active), fastOn = !!(pre & 4), lowOn = !!(pre & 8);
-  const presetSettings = (f: number): Partial<Gta6LayerSettings> => {
+  // Low-end GPU part on its own (sharpening and search size only).
+  const gpuPartOf = (f: number): Partial<Gta6LayerSettings> => {
     const autoQ = s.autoQ ?? true;
-    const gpuPart: Partial<Gta6LayerSettings> = f & 8 ? (autoQ ? { sharpen: 0.25 } : { searchRange: 7, flowSmooth: true, sharpen: 0.25 }) : pre & 8 ? { ...(autoQ ? {} : { searchRange: 10 }), sharpen: 0.35 } : {};
-    if (!(f & 7)) return { presets: f, blur: 0, lowDelay: false, jitterMs: 6, ...(pre & 2 ? { mult: 0 } : {}), ...gpuPart };
+    return f & 8 ? (autoQ ? { sharpen: 0.25 } : { searchRange: 7, flowSmooth: true, sharpen: 0.25 }) : pre & 8 ? { ...(autoQ ? {} : { searchRange: 10 }), sharpen: 0.35 } : {};
+  };
+  const presetSettings = (f: number): Partial<Gta6LayerSettings> => {
+    const gpuPart = gpuPartOf(f);
+    // The Motion blur button's strong blur stays on when another preset is clicked (5.2.160: it used to be reset).
+    const strongBlur = (s.blur ?? 0) >= 0.4 ? s.blur : undefined;
+    if (!(f & 7)) return { presets: f, blur: strongBlur ?? 0, lowDelay: false, jitterMs: 6, ...(pre & 2 ? { mult: 0 } : {}), ...gpuPart };
     return { presets: f, enabled: true, mix: MIX_ALL, mult: f & 2 ? 8 : 0, autoLimit: true, pace: !!(f & 1), lowDelay: !!(f & 4),
-      jitterMs: f & 1 && f & 4 ? 4 : f & 1 ? 10 : f & 4 ? 2 : 6, blur: f & 1 ? 0.15 : 0, ...(f & 1 ? { ghost: 5, sharpen: 0.35 } : {}), ...gpuPart };
+      jitterMs: f & 1 && f & 4 ? 4 : f & 1 ? 10 : f & 4 ? 2 : 6, blur: strongBlur ?? (f & 1 ? 0.15 : 0), ...(f & 1 ? { ghost: 5, sharpen: 0.35 } : {}), ...gpuPart };
   };
   // Multipliers above the screen's refresh rate (and Uncapped) need Uncapped mode (going back to Capped is the Capped/Uncapped button).
   const needsRestart = (m: number | undefined): boolean | null => {
@@ -301,7 +307,9 @@ export default function Gta6Page() {
   // Other presets never restart the app: Capped/Uncapped is its own button. Max FPS = 8x (capped to the screen while Capped).
   // Turning Max FPS on while Capped asks to restart into Uncapped (8x is above the screen); "Not now" keeps 8x capped to the screen.
   // "Not now" on Max FPS changes nothing (the button stays off until the restart into Uncapped).
-  const togglePreset = (bit: number) => bit === 2 ? (maxOn ? set(presetSettings(pre & ~2)) : withMode(presetSettings(pre | 2), null)) : set(presetSettings(pre ^ bit));
+  // Low-end GPU only changes its own part (5.2.160: it re-applied every preset, which turned Motion blur off and reset the multiplier).
+  const togglePreset = (bit: number) => bit === 8 ? set({ presets: pre ^ 8, ...gpuPartOf(pre ^ 8) })
+    : bit === 2 ? (maxOn ? set(presetSettings(pre & ~2)) : withMode(presetSettings(pre | 2), null)) : set(presetSettings(pre ^ bit));
   // Capped / Uncapped button: shows the mode the app is really running in; a click asks to restart into the other one.
   const uncActive = !!unc?.active;
   const toggleUnc = () => { if (unc) setRsAsk({ on: !uncActive, p: {}, later: null }); };

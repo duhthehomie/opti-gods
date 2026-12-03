@@ -450,6 +450,24 @@ void main() {
     }
   }
 
+  // Text / map guard (5.2.160): sharp detail (map labels, roads and icons on the map, menu text) whose match is
+  // not clean is shown from the nearer real frame instead of a 50/50 mix of two misplaced copies. Zooming the map
+  // scales the whole picture, which a moved-block search cannot follow, and the mix of two copies is the smear.
+  // Only on high-contrast spots with a poor match, so the 3D world in motion keeps its frame gen.
+  if (pick < 9 && t > 0.0001 && t < 0.9999) {
+    vec2 dp = 1.5 / u_videoPx;
+    float c0 = luma(texture(u_A, uv).rgb);
+    float c1 = luma(texture(u_A, uv + vec2(dp.x, 0.0)).rgb), c2 = luma(texture(u_A, uv - vec2(dp.x, 0.0)).rgb);
+    float c3 = luma(texture(u_A, uv + vec2(0.0, dp.y)).rgb), c4 = luma(texture(u_A, uv - vec2(0.0, dp.y)).rgb);
+    float contrast = max(max(max(c0, c1), max(c2, max(c3, c4))) - min(min(c0, c1), min(c2, min(c3, c4))), 0.0);
+    float detail = smoothstep(0.10, 0.25, contrast);
+    float snap = detail * max(smoothstep(0.035, 0.08, err), incoherent);
+    if (snap > 0.01) {
+      vec4 nearest = t < 0.5 ? catmull(u_A, uv) : catmull(u_B, uv);
+      col = mix(col, nearest, clamp(snap, 0.0, 1.0));
+    }
+  }
+
   if (hud > 0.0) {
     vec4 still = mix(catmull(u_A, uv), catmull(u_B, uv), t);
     col = mix(col, still, hud);
@@ -663,8 +681,10 @@ export class FramegenV2 {
 
   /** Call once per NEW real game frame, right after uploading it into frameTex[slot]. */
   buildPyramid(slot: number, frameTex: WebGLTexture) {
-    const gl = this.gl, p = this.use('luma');
     const levels = this.pyr[slot];
+    // The stream closed (textures freed) while a last frame was still queued: nothing to build.
+    if (!levels || !levels.length) return;
+    const gl = this.gl, p = this.use('luma');
     for (let l = 0; l < LEVELS; l++) {
       this.bind(p, 'u_src', 0, l === 0 ? frameTex : levels[l - 1].tex);
       gl.uniform2f(this.u(p, 'u_dstTexel'), 1 / levels[l].w, 1 / levels[l].h);
@@ -675,6 +695,7 @@ export class FramegenV2 {
 
   /** Call once when the displayed pair (A,B) changes. */
   estimate(slotA: number, slotB: number, texA: WebGLTexture, texB: WebGLTexture, s: FramegenV2Settings) {
+    if (!this.pyr[slotA]?.length || !this.pyr[slotB]?.length || !this.flow[0].length) return;
     const gl = this.gl;
     const next = 1 - this.cur;
     const useTemporal = s.temporalPredictor && this.hasPrevFlow;
@@ -739,6 +760,7 @@ export class FramegenV2 {
   /** Render one output frame at time t ∈ [0,1] between A and B (t=0 → A, t=1 → B). */
   render(texA: WebGLTexture, texB: WebGLTexture, t: number, s: FramegenV2Settings,
          out: { fbo: WebGLFramebuffer | null; w: number; h: number; flipY: boolean }) {
+    if (!this.mid || !this.refined[0].length || !this.hud.length) return;
     const gl = this.gl;
     let p = this.use('interp');
     this.bind(p, 'u_A', 0, texA);
