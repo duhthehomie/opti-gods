@@ -224,6 +224,24 @@ pub(super) fn apply(expected: &HashMap<u32, NipValue>, report: &impl Fn(&str)) -
     Ok(backup)
 }
 
+/// Reads (and with `value`, first writes) one DWORD on the global profile without resetting the
+/// other global settings. Returns None when this driver does not know the setting.
+pub(super) fn global_dword(id: u32, value: Option<u32>) -> Result<Option<u32>, String> {
+    let mut session = Session::open()?;
+    if let Some(value) = value {
+        let mut setting = Setting::encode(id, &NipValue::Numeric(u64::from(value)))?;
+        check(unsafe { (session.set)(session.handle, session.profile, &mut setting) }, &format!("global setting {id} write"))?;
+        check(unsafe { (session.save)(session.handle) }, "global settings save")?;
+        session.reload()?; // read back what the driver kept, not the unsaved session value
+    }
+    let mut actual = Setting::empty();
+    let status = unsafe { (session.get)(session.handle, session.profile, id, &mut actual) };
+    if status != 0 {
+        return if value.is_some() { Err(format!("NVIDIA setting {id} could not be read back after saving (NVAPI status {status}).")) } else { Ok(None) };
+    }
+    Ok(Some(actual.current[0]))
+}
+
 pub(super) fn snapshot() -> Result<Vec<Setting>, String> {
     Session::open()?.customized()
 }

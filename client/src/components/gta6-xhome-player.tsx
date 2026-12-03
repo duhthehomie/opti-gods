@@ -11,7 +11,9 @@ import { FrameGen } from "@/lib/gta6-framegen";
  * the MIT-licensed xbox-xcloud-player; every server call goes through the native app.
  */
 export type XhomePlayerHandle = { start: () => Promise<void>; stop: () => Promise<void>; unfreeze: () => void; fullscreen: (on: boolean) => void; controller: (on: boolean) => void };
-type Props = { settings: Gta6LayerSettings; controllerOn: boolean; onPlaying: (on: boolean) => void; onStatus: (text: string) => void; onFullscreen: (on: boolean) => void; onGpu?: (gpu: string, motionOk: boolean) => void; bar?: ReactNode };
+/** Live numbers for the frame rate and pacing panel shown under the picture (outside fullscreen). */
+export type Gta6Stats = { fps: number; sent: number; out: number; low: number; hz: number; draw: number; eff: number; src: string; dst: string; fast: boolean; rtx: string; ftMs: number; jitterMs: number };
+type Props = { settings: Gta6LayerSettings; controllerOn: boolean; onPlaying: (on: boolean) => void; onStatus: (text: string) => void; onFullscreen: (on: boolean) => void; onGpu?: (gpu: string, motionOk: boolean) => void; onStats?: (st: Gta6Stats) => void; bar?: ReactNode };
 
 type Json = Record<string, any>;
 const HOLDER_ID = "og-xhome-holder";
@@ -30,15 +32,21 @@ class NativeApiClient extends (ApiClient as any) {
   delete(url: string) { return this.call("DELETE", url, null); }
 }
 
-export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePlayer({ settings, controllerOn, onPlaying, onStatus, onFullscreen, onGpu, bar }, ref) {
+export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePlayer({ settings, controllerOn, onPlaying, onStatus, onFullscreen, onGpu, onStats, bar }, ref) {
+  const statsCb = useRef(onStats); statsCb.current = onStats;
   const [isFs, setIsFs] = useState(false);
   const [showBar, setShowBar] = useState(false);
   const barHide = useRef(0);
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
+  // RTX + frame gen: the generated frames are fed into this video so NVIDIA RTX Video Super Resolution upscales them.
+  const rtxV = useRef<HTMLVideoElement>(null);
   const sRef = useRef(settings); sRef.current = settings;
   const sess = useRef<{ api?: any; stream?: any; player?: any; pad?: any; timers: number[]; stopped: boolean }>({ timers: [], stopped: true });
-  const [hud, setHud] = useState({ fps: 0, sent: 0, out: 0, low: 0, hz: 60, draw: 60, eff: 1, src: "", dst: "" });
+  const [hud, setHud] = useState<Gta6Stats>({ fps: 0, sent: 0, out: 0, low: 0, hz: 60, draw: 60, eff: 1, src: "", dst: "", fast: false, rtx: "", ftMs: 0, jitterMs: 0 });
+  // Shown for a few seconds after the stream connects: monitor SDR/HDR, resolution and refresh rate.
+  const [badge, setBadge] = useState<{ until: number; text: string } | null>(null);
+  const connectedAt = useRef(0);
   const padOn = useRef(controllerOn); padOn.current = controllerOn;
   const log = (m: string) => logGta6Action(`own player: ${m}`);
 
@@ -89,7 +97,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     s.player = player;
     player.onConnectionStateChange((state: string) => {
       log(`connection ${state}`);
-      if (state === "connected") { onStatus(""); onPlaying(true); window.setTimeout(attachPad, 1000); }
+      if (state === "connected") { onStatus(""); onPlaying(true); connectedAt.current = performance.now(); window.setTimeout(attachPad, 1000); }
       if (state === "failed" || state === "disconnected") { onStatus("The connection to your Xbox dropped. Press Start streaming again."); }
     });
     player.setChatSdpHandler((offer: any) => {
@@ -173,12 +181,39 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     let video: HTMLVideoElement | null = null, lastU = 0, uMs = 33.3, uCount = 0, prev: Uint8ClampedArray | null = null, raf = 0, lastKey = "", rafLast = 0, hz = 60, tick = 0;
     const sent: number[] = [], uniq: number[] = [], out: number[] = [], dts: number[] = [], raf1: number[] = [], gaps: number[] = [];
     let lastOut = 0, diagSent = 0;
+    // shownAt: when the newest real frame started being shown; period: time each real frame is shown.
+    let shownAt = 0, period = 33.3, realN = 0, stagedAt = 0, srcN = 30, nextAt = 0, spinning = false, paced = 0, lateN = 0;
+    const mc = new MessageChannel();
     // 1% low: the slowest 1% of frame-to-frame gaps on screen over the last few seconds.
     const shown = (now: number) => { if (lastOut && now - lastOut < 500) { gaps.push(now - lastOut); if (gaps.length > 600) gaps.shift(); } lastOut = now; out.push(now); };
     const low1 = () => { if (gaps.length < 20) return 0; const q = gaps.slice().sort((x, y) => y - x); return 1000 / q[Math.floor(q.length / 100)]; };
     const RATES = [60, 75, 90, 100, 120, 144, 165, 170, 175, 180, 200, 240, 280, 300, 360];
     const recent = (a: number[], now: number) => { while (a.length && now - a[0] > 1000) a.shift(); return a.length; };
-    const direct = () => { const S = sRef.current; return !!S.vsr || !S.enabled; };
+    // RTX + frame gen: Opti Gods makes the in-between frames at the stream's own size, then feeds them to a
+    // video element so NVIDIA RTX Video Super Resolution upscales them to the screen. If the feed shows no
+    // frames within 3 seconds, it falls back to RTX alone and says so on the counter.
+    const rv = rtxV.current;
+    let gen: any = null, genW: any = null, capTrack: any = null, rtxFail = false, rtxWas = false, rtxSince = 0, rtxFrames = 0;
+    const rtxFg = () => { const S = sRef.current; return !!S.vsr && S.enabled && (S.mult | 0) > 1 && !rtxFail && !!rv; };
+    const rtxStart = () => {
+      if (!rv) return;
+      if (!gen && !capTrack) {
+        const G = (window as any).MediaStreamTrackGenerator;
+        if (G && typeof (window as any).VideoFrame === "function") { gen = new G({ kind: "video" }); genW = gen.writable.getWriter(); rv.srcObject = new MediaStream([gen]); log("RTX + frame gen: feeding frames (track generator)"); }
+        else { const st = (cv as any).captureStream?.(0) as MediaStream | undefined; if (!st) throw new Error("this Windows WebView can't feed generated frames to a video"); capTrack = st.getVideoTracks()[0]; rv.srcObject = st; log("RTX + frame gen: feeding frames (canvas capture)"); }
+        rv.requestVideoFrameCallback(function seen() { rtxFrames++; rv.requestVideoFrameCallback(seen); });
+      }
+      void rv.play().catch((e: unknown) => log(`RTX + frame gen video: ${String(e)}`));
+      rtxSince = performance.now(); rtxFrames = 0;
+    };
+    const feed = (now: number) => {
+      if (genW) {
+        if (genW.desiredSize !== null && genW.desiredSize <= 0) return; // the video is behind: skip this frame
+        const f = new (window as any).VideoFrame(cv, { timestamp: Math.round(now * 1000) });
+        genW.write(f).catch(() => { try { f.close(); } catch { /* closed */ } });
+      } else capTrack?.requestFrame?.();
+    };
+    const direct = () => { const S = sRef.current; return !S.enabled || (!!S.vsr && !rtxFg()); };
     const onFrame = () => {
       if (!video) return;
       const now = performance.now(); sent.push(now); diagSent++;
@@ -212,7 +247,13 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         if (lastU) { const du = now - lastU; if (du < 250) uMs = uMs * 0.85 + du * 0.15; }
         lastU = now; uCount++; uniq.push(now);
         if (direct()) shown(now);
-        if (!direct()) { try { fg.push(video, cut, sRef.current.method === 2); } catch (e) { reportGta6Error("own player layer", e); } }
+        if (!direct()) {
+          try {
+            // Frame pacing: hold the new real frame and show it on an even clock (see paint()).
+            if (sRef.current.pace) { if (fg.stage(video, cut, sRef.current.method === 2)) { realN++; lateN++; shownAt = now; period = 1000 / srcN; } stagedAt = now; }
+            else { fg.push(video, cut, sRef.current.method === 2); shownAt = now; period = uMs; realN++; }
+          } catch (e) { reportGta6Error("own player layer", e); }
+        }
         else fg.reset();
       }
       video.requestVideoFrameCallback(onFrame);
@@ -230,11 +271,22 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       if (now - diagAt > 10000 && video) {
         if (diagAt) {
           const q = diagMotion.slice().sort((x, y) => x - y), at = (f: number) => q.length ? q[Math.min(q.length - 1, Math.floor(q.length * f))] : 0;
-          log(`frames last 10 s: Xbox sent ${diagSent}, shown ${recent(out, now)} FPS, ${diagNew} new (${diagEarly} right after another), ${diagDup} repeated, change p25 ${at(0.25)} p50 ${at(0.5)} p75 ${at(0.75)} max ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}, ${sRef.current.vsr ? "RTX" : `${sRef.current.mult}x m${sRef.current.method}`}`);
+          log(`frames last 10 s: Xbox sent ${diagSent}, shown ${recent(out, now)} FPS${sRef.current.pace ? `, pacing moved ${paced} frames, ${lateN} late` : ""}, ${diagNew} new (${diagEarly} right after another), ${diagDup} repeated, change p25 ${at(0.25)} p50 ${at(0.5)} p75 ${at(0.75)} max ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}, ${rtxFg() ? `RTX + ${sRef.current.mult}x m${sRef.current.method}, RTX video showed ${rtxFrames}` : sRef.current.vsr ? "RTX" : `${sRef.current.mult}x m${sRef.current.method}`}`);
         }
-        diagAt = now; diagSent = 0; diagMax = 0; diagDup = 0; diagNew = 0; diagEarly = 0; diagMotion.length = 0;
+        diagAt = now; paced = 0; lateN = 0; diagSent = 0; diagMax = 0; diagDup = 0; diagNew = 0; diagEarly = 0; diagMotion.length = 0;
       }
-      if (now - tick > 300) { tick = now; recent(uniq, now); setHud({ fps: recent(uniq, now), sent: recent(sent, now), out: recent(out, now), low: low1(), hz, draw: recent(raf1, now), eff: direct() ? 1 : effM, src: srcRes, dst: dstRes }); }
+      if (now - tick > 300) { tick = now; recent(uniq, now);
+        // Frame pacing: average time between frames on screen and how much it wobbles (lower = smoother).
+        const g = gaps.slice(-120); let ftMs = 0, jitterMs = 0;
+        if (g.length >= 10) { ftMs = g.reduce((a, b) => a + b, 0) / g.length; jitterMs = Math.sqrt(g.reduce((a, b) => a + (b - ftMs) ** 2, 0) / g.length); }
+        const st = { fps: recent(uniq, now), sent: recent(sent, now), out: recent(out, now), low: low1(), hz, draw: recent(raf1, now), eff: direct() ? 1 : effM, src: srcRes, dst: dstRes, fast: spinning, rtx: rtxFail && sRef.current.vsr ? "failed" : rtxFg() ? "fg" : "", ftMs, jitterMs };
+        setHud(st); statsCb.current?.(st);
+        const ca = connectedAt.current;
+        if (ca && video?.videoWidth && now - ca > 2500 && dts.length >= 60) {
+          connectedAt.current = 0;
+          const dpr = window.devicePixelRatio || 1, hdr = window.matchMedia?.("(dynamic-range: high)").matches;
+          setBadge({ until: Date.now() + 10000, text: `${hdr ? "HDR" : "SDR"} monitor · ${Math.round(screen.width * dpr)}×${Math.round(screen.height * dpr)} · ${hz} Hz|Xbox stream SDR ${video.videoHeight}p${recent(uniq, now) > 40 ? 60 : 30} · ${video.videoWidth}×${video.videoHeight}` });
+        } }
       const v = sess.current.player?.getVideoElement?.() as HTMLVideoElement | undefined;
       if (v && v !== video) { video = v; fg.reset(); prev = null; v.style.opacity = "0.001"; v.requestVideoFrameCallback(onFrame); }
       if (!v) video = null;
@@ -247,36 +299,97 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           if (b) { const dw = Math.min(b.width, b.height * va); dstRes = `${Math.round(dw * dpr)}x${Math.round((dw / va) * dpr)}`; }
         }
       }
-      if (!video || direct() || fg.frames < 2) { cv.style.display = "none"; if (video) video.style.opacity = direct() ? "1" : "0.001"; return; }
-      cv.style.display = "block"; video.style.opacity = "0.001";
+      if (!S.vsr) rtxFail = false;
+      const both = rtxFg();
+      if (both !== rtxWas) {
+        rtxWas = both;
+        if (both) { try { rtxStart(); } catch (e) { rtxFail = true; reportGta6Error("RTX + frame generation", e); } }
+        else if (rv) { rv.style.display = "none"; rv.pause(); }
+      }
+      if (both && rtxSince && now - rtxSince > 3000 && rtxFrames === 0) {
+        rtxFail = true; rtxWas = false; if (rv) { rv.style.display = "none"; rv.pause(); }
+        log("RTX + frame gen: the RTX video showed no frames in 3 s, falling back to RTX upscaling alone");
+      }
+      if (!video || direct()) { cv.style.display = "none"; if (rv) rv.style.display = "none"; if (video) video.style.opacity = direct() ? "1" : "0.001"; return; }
+      video.style.opacity = "0.001";
       // Keep the console's picture shape (no stretching in fullscreen on 16:10 or ultrawide screens).
       const bx = box.current?.getBoundingClientRect();
       if (!bx || bx.width < 2 || bx.height < 2) return;
       const va = (video.videoWidth || 16) / (video.videoHeight || 9);
       const dw = Math.min(bx.width, bx.height * va), dh = dw / va;
       const css = `${Math.round(dw)}px`;
-      if (cv.style.width !== css) { cv.style.width = css; cv.style.height = `${Math.round(dh)}px`; cv.style.left = `${Math.round((bx.width - dw) / 2)}px`; cv.style.top = `${Math.round((bx.height - dh) / 2)}px`; }
+      for (const el of rv ? [cv, rv] : [cv]) if (el.style.width !== css) { el.style.width = css; el.style.height = `${Math.round(dh)}px`; el.style.left = `${Math.round((bx.width - dw) / 2)}px`; el.style.top = `${Math.round((bx.height - dh) / 2)}px`; }
       const r = { width: dw, height: dh };
       let w: number, h: number;
-      if (S.out) { h = S.out; w = Math.round((h * r.width) / r.height); }
-      else { const dpr = (window.devicePixelRatio || 1) * S.scale; w = Math.round(r.width * dpr); h = Math.round(r.height * dpr); }
-      dstRes = `${w}x${h}`;
+      if (both) {
+        // RTX + frame gen: frames are made at the stream's own size; NVIDIA upscales them to the screen.
+        w = video.videoWidth; h = video.videoHeight;
+        const dpr = window.devicePixelRatio || 1; dstRes = `${Math.round(dw * dpr)}x${Math.round(dh * dpr)}`;
+      } else {
+        if (S.out) { h = S.out; w = Math.round((h * r.width) / r.height); }
+        else { const dpr = (window.devicePixelRatio || 1) * S.scale; w = Math.round(r.width * dpr); h = Math.round(r.height * dpr); }
+        dstRes = `${w}x${h}`;
+      }
+      curW = w; curH = h;
+      if (!spinning) paint(now);
+      cv.style.display = fg.frames >= 2 ? "block" : "none";
+      // RTX + frame gen: the RTX video sits on top; the canvas stays drawn underneath (nearly invisible) so it keeps producing frames.
+      // (An empty video is see-through, so the canvas stays visible until the RTX video shows its first frame.)
+      cv.style.opacity = both && rtxFrames > 0 ? "0.001" : "1";
+      if (rv) rv.style.display = both ? "block" : "none";
+      // Uncapped (Auto-limit off and more frames than the screen refresh): draw each frame at its own
+      // time instead of once per screen refresh, so the generated rate is game FPS x multiplier.
+      if (!S.autoLimit && effWanted() > hz * 1.02 && !spinning) { spinning = true; mc.port2.postMessage(0); }
+    };
+    let curW = 0, curH = 0;
+    const effWanted = () => srcN * Math.max(1, sRef.current.mult | 0);
+    const paint = (now: number) => {
+      const S = sRef.current;
+      if (!video || direct() || !curW) return;
       let m = Math.max(1, S.mult | 0);
       const src = recent(uniq, now) || 30;
       // Measured rates wobble (30 can read as 31), so snap to the console's real 30/60 first;
       // otherwise 2x would switch itself off on a 60 Hz monitor.
-      const srcN = Math.abs(src - 30) <= 3 ? 30 : Math.abs(src - 60) <= 4 ? 60 : src;
+      srcN = Math.abs(src - 30) <= 3 ? 30 : Math.abs(src - 60) <= 4 ? 60 : src;
       if (S.autoLimit && m > 1 && srcN * m > hz * 1.02) m = Math.max(1, Math.floor((hz * 1.02) / srcN));
       effM = m;
+      if (S.pace) {
+        // Frame pacing: real frames arrive unevenly (17 ms, 50 ms...). Show each one exactly one game
+        // frame after the last, on the same clock, so the in-between frames are evenly spaced too.
+        const P = 1000 / srcN, due = shownAt + P, half = spinning ? 0.5 : 500 / hz;
+        if (fg.pending && (now >= due - half || now - stagedAt > P * 1.5 || !shownAt)) {
+          fg.commit(S.method === 2); realN++;
+          const onClock = shownAt && Math.abs(now - due) < P * 0.5;
+          if (!onClock && shownAt) lateN++; else paced++;
+          shownAt = onClock ? due : now; period = P;
+        }
+      }
+      if (fg.frames < 2) return;
       // Each real frame is shown as m steps (1/m ... m/m); the screen FPS counts each step once.
-      const step = m > 1 ? Math.min(m, Math.max(1, Math.ceil(((now - lastU) / uMs) * m - 1e-4))) : 1;
-      const t = step / m;
-      try { fg.render({ t, method: S.method, sharpen: S.sharpen, w, h, videoW: video.videoWidth, videoH: video.videoHeight }); }
+      const step = m > 1 ? Math.min(m, Math.max(1, Math.ceil(((now - shownAt) / period) * m - 1e-4))) : 1;
+      nextAt = step < m ? shownAt + (step * period) / m : now + 2;
+      const key = realN + ":" + step;
+      if (spinning && key === lastKey) return;
+      try { fg.render({ t: step / m, method: S.method, sharpen: S.sharpen, w: curW, h: curH, videoW: video.videoWidth, videoH: video.videoHeight }); }
       catch (e) { reportGta6Error("own player layer", e); }
-      const key = uCount + ":" + step; if (key !== lastKey) { lastKey = key; shown(now); }
+      if (key !== lastKey) {
+        lastKey = key; shown(now);
+        if (rtxWas) { try { feed(now); } catch (e) { rtxFail = true; log(`RTX + frame gen feed: ${String(e)}`); } }
+      }
+    };
+    mc.port1.onmessage = () => {
+      const S = sRef.current;
+      if (S.autoLimit || direct() || !video || effWanted() <= hz * 1.02) { spinning = false; return; }
+      paint(performance.now());
+      const wait = nextAt - performance.now();
+      if (wait > 4) window.setTimeout(() => mc.port2.postMessage(0), wait - 3); else mc.port2.postMessage(0);
     };
     raf = requestAnimationFrame(draw);
-    return () => { cancelAnimationFrame(raf); fg.destroy(); };
+    return () => {
+      cancelAnimationFrame(raf); spinning = false; mc.port1.onmessage = null; mc.port1.close(); fg.destroy();
+      try { genW?.close?.(); gen?.stop?.(); capTrack?.stop?.(); } catch { /* already stopped */ }
+      if (rv) rv.srcObject = null;
+    };
   }, []);
 
   useEffect(() => {
@@ -315,20 +428,24 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         </div>
       )}
       <canvas ref={canvas} className="pointer-events-none absolute left-0 top-0" style={{ display: "none" }} />
-      {settings.hud && sess.current.player && (
-        // The GTA 6 styled counter (same look as the Microsoft page counter), always top right.
-        <div className="pointer-events-none absolute right-3 top-2.5 z-10 rounded-lg px-2.5 py-1.5 text-right text-[13px] font-bold leading-[1.35] text-white"
-          style={{ fontFamily: "Consolas, monospace", background: "rgba(29,0,46,.75)", border: "1px solid rgba(255,80,160,.5)" }} data-testid="gta6-own-fps">
-          {hud.fps === 0 && hud.sent > 0 ? (
-            <><div className="text-[18px] text-[#ff9a3d]">Still picture</div><div className="text-[11px] opacity-80">Nothing is moving (menu or paused)</div></>
-          ) : (
-            <><div className="text-[18px] text-[#ff9a3d]" data-testid="text-gta6-fps">FPS {hud.out}</div>
-              <div>1% LOW {hud.low.toFixed(1)}</div></>
+      <video ref={rtxV} muted playsInline autoPlay data-testid="gta6-rtx-fg-video" className="pointer-events-none absolute left-0 top-0" style={{ display: "none", objectFit: "fill" }} />
+      {sess.current.player && (settings.hud || (badge && badge.until > Date.now())) && (
+        // Top middle, small: GTA's own HUD uses the corners (wanted stars and money top right, map bottom left).
+        <div className="pointer-events-none absolute left-1/2 top-1.5 z-10 flex -translate-x-1/2 flex-col items-center gap-1">
+          {settings.hud && (
+            <div className="whitespace-nowrap rounded px-1.5 py-[1px] text-[10px] font-bold leading-[1.35] text-white" data-testid="gta6-own-fps"
+              style={{ fontFamily: "Consolas, monospace", background: "rgba(29,0,46,.6)", border: "1px solid rgba(255,80,160,.4)" }}>
+              {hud.fps === 0 && hud.sent > 0 ? <span className="text-[#ff9a3d]">Still picture</span> : (
+                <><span className="text-[#ff9a3d]" data-testid="text-gta6-fps">FPS {hud.out}</span> · 1% LOW {hud.low.toFixed(0)}{hud.eff > 1 ? ` · ${hud.eff}x` : ""}{hud.rtx === "fg" ? " · RTX" : ""}</>
+              )}
+            </div>
           )}
-          {/* One number everywhere: the screen FPS is the game's FPS times the multiplier in use. */}
-          <div className="text-[11px] opacity-80">Game {hud.fps} × {settings.vsr ? "1 (frame gen off while RTX is on)" : !settings.enabled ? "1 (layer off)" : `${hud.eff}x ${["Blend", "Motion-aware", "Motion tracking"][settings.method] ?? ""}${hud.eff < settings.mult ? ` (${settings.mult}x capped to your ${hud.hz} Hz)` : ""}`}</div>
-          {hud.src && <div className="text-[11px] opacity-80">Picture {hud.src} → {hud.dst || "?"} · {hud.src === hud.dst ? "no upscaling" : settings.vsr ? "NVIDIA RTX upscaling" : settings.enabled ? "Opti Gods upscaling" : "Windows stretch"}</div>}
-          <div className="text-[11px] opacity-80">{hud.hz} Hz screen{hud.draw < hud.hz * 0.85 ? ` · PC drawing only ${hud.draw}/s, lower Output size` : ""}</div>
+          {badge && badge.until > Date.now() && (
+            <div className="rounded px-1.5 py-[1px] text-center text-[10px] font-bold leading-[1.35] text-white" data-testid="gta6-connect-badge"
+              style={{ fontFamily: "Consolas, monospace", background: "rgba(0,0,0,.6)", border: "1px solid rgba(255,255,255,.25)" }}>
+              {badge.text.split("|").map(l => <div key={l}>{l}</div>)}
+            </div>
+          )}
         </div>
       )}
     </div>

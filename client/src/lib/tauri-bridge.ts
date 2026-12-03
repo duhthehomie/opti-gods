@@ -1065,7 +1065,10 @@ export const gta6StreamBounds = (b: Gta6Bounds) => invoke<void>("gta6_stream_bou
 export const gta6StreamClose = () => invoke<void>("gta6_stream_close");
 /** method: 0 Blend, 1 Motion-aware, 2 Motion tracking (Opti Gods player only; the Microsoft page treats 2 as 1).
  *  vsr: show the video directly so NVIDIA RTX Video Super Resolution can upscale it. out: output height (0 = fit screen). */
-export interface Gta6LayerSettings { enabled: boolean; mult: number; method: number; sharpen: number; scale: number; hud: boolean; autoLimit: boolean; vsr?: boolean; out?: number }
+/** pace: Frame pacing, shows the console's real frames on an even clock before generating in-between frames. */
+export interface Gta6LayerSettings { enabled: boolean; mult: number; method: number; sharpen: number; scale: number; hud: boolean; autoLimit: boolean; vsr?: boolean; out?: number; pace?: boolean }
+/** NVIDIA Smooth Motion on the global NVIDIA profile. on = undefined reads it; null = this driver has no Smooth Motion. */
+export const nvidiaSmoothMotion = (on?: boolean) => invoke<boolean | null>("nvidia_smooth_motion", { on: on ?? null });
 export const gta6StreamSettings = (s: Gta6LayerSettings) => invoke<void>("gta6_stream_settings", { enabled: s.enabled, mult: s.mult, method: Math.min(1, s.method), sharpen: s.sharpen, scale: s.scale, hud: s.hud, autoLimit: s.autoLimit });
 export const gta6StreamStart = () => invoke<void>("gta6_stream_start");
 export const gta6StreamUnfreeze = () => invoke<void>("gta6_stream_unfreeze");

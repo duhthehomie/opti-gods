@@ -113,6 +113,7 @@ pub fn run() {
             commands::gta6_stream::gta6_stream_fullscreen,
             commands::gta6_stream::gta6_stream_close,
             commands::gta6_stream::gta6_stream_settings,
+            commands::misc::nvidia_smooth_motion,
             commands::gta6_stream::gta6_stream_start,
             commands::gta6_stream::gta6_stream_focus,
             commands::gta6_stream::gta6_stream_unfreeze,

@@ -73,7 +73,7 @@ void main(){
 /** In-between frame at time t between real frames A (t=0) and B (t=1). */
 const FS_INTERP = `#version 300 es
 precision highp float; in vec2 uv;
-uniform sampler2D A; uniform sampler2D B; uniform sampler2D F; uniform float t; uniform int mode; uniform int cut; uniform int up; out vec4 o;
+uniform sampler2D A; uniform sampler2D B; uniform sampler2D F; uniform vec2 fpx; uniform float t; uniform int mode; uniform int cut; uniform int up; out vec4 o;
 // Catmull-Rom upscale in 9 reads (sharper than plain stretching); used when the output is bigger than the stream.
 vec3 cr(sampler2D T, vec2 p){
   vec2 ts = vec2(textureSize(T, 0)), sp = p * ts, tp = floor(sp - .5) + .5, f = sp - tp;
@@ -89,10 +89,28 @@ void main(){
   vec3 col;
   if (cut == 1 || t >= .999 || t <= .001) col = t < .5 ? S(A, uv) : S(B, uv);
   else if (mode == 2) {
-    vec2 v = texture(F, uv).xy;
+    // Edges of moving things (feet, arms): the vector here may belong to the background or to the
+    // moving part. Try this vector and the ones 2 flow cells around it, keep the one where both real
+    // frames agree best, so the in-between frame does not smear the edge.
+    vec2 v = texture(F, uv).xy; float be = 1e9;
+    const vec2 off[5] = vec2[5](vec2(0, 0), vec2(2, 0), vec2(-2, 0), vec2(0, 2), vec2(0, -2));
+    for (int k = 0; k < 5; k++) {
+      vec2 c = texture(F, uv + off[k] * fpx).xy;
+      float d = length(texture(A, uv - t * c).rgb - texture(B, uv + (1. - t) * c).rgb) + (k == 0 ? 0. : .01);
+      if (d < be) { be = d; v = c; }
+    }
     vec3 a = S(A, uv - t * v), b = S(B, uv + (1. - t) * v);
+    // Bright small things (headlights, signs, billboards) look watery when two slightly different
+    // copies are blended. Check agreement around this pixel too and use one real frame wherever the
+    // two copies disagree, instead of a soft mix of both.
+    vec2 q = 2. / vec2(textureSize(A, 0));
     float e = length(a - b);
-    col = mix(mix(a, b, t), t < .5 ? a : b, smoothstep(.15, .4, e));
+    e = max(e, length(texture(A, uv - t * v + vec2(q.x, 0)).rgb - texture(B, uv + (1. - t) * v + vec2(q.x, 0)).rgb));
+    e = max(e, length(texture(A, uv - t * v - vec2(q.x, 0)).rgb - texture(B, uv + (1. - t) * v - vec2(q.x, 0)).rgb));
+    e = max(e, length(texture(A, uv - t * v + vec2(0, q.y)).rgb - texture(B, uv + (1. - t) * v + vec2(0, q.y)).rgb));
+    e = max(e, length(texture(A, uv - t * v - vec2(0, q.y)).rgb - texture(B, uv + (1. - t) * v - vec2(0, q.y)).rgb));
+    vec3 m = mix(a, b, t);
+    col = mix(m, t < .5 ? a : b, smoothstep(.06, .18, e));
   } else {
     vec3 a0 = S(A, uv), b0 = S(B, uv);
     if (mode == 1) { float w = mix(t, step(.5, t), smoothstep(.06, .28, length(a0 - b0))); col = mix(a0, b0, w); }
@@ -126,10 +144,12 @@ export class FrameGen {
   readonly motionOk: boolean;
   private gl: WebGL2RenderingContext;
   private progs: Record<"luma" | "search" | "median" | "interp" | "out", Prog>;
-  private frame: (Target | null)[] = [null, null];
-  private pyr: Target[][] = [[], []];
+  // Three frame slots: the pair being shown (a, b) and one waiting to be shown (p), for frame pacing.
+  private frame: (Target | null)[] = [null, null, null];
+  private pyr: Target[][] = [[], [], []];
   /** Which real frame each pyramid was built from, so a stale one is never compared. */
-  private pyrOf = [-1, -1];
+  private pyrOf = [-1, -1, -1];
+  private a = 0; private p = -1; private pCut = false;
   private flow: Target[] = [];
   private flowFinal: Target | null = null;
   private flowStore: Target | null = null;
@@ -164,7 +184,9 @@ export class FrameGen {
 
   /** Real frames uploaded since the stream (re)started; in-between frames need two. */
   get frames() { return Math.min(2, this.count); }
-  reset() { this.count = 0; }
+  /** A real frame is uploaded and waiting to be shown. */
+  get pending() { return this.p >= 0; }
+  reset() { this.count = 0; this.p = -1; }
 
   private target(old: Target | null, w: number, h: number, fmt: "rgba8" | "r8" | "rgba16f"): Target {
     if (old && old.w === w && old.h === h) return old;
@@ -192,21 +214,36 @@ export class FrameGen {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
-  /** Uploads one new real frame from the console and, in Motion tracking mode, finds the motion. */
-  push(video: HTMLVideoElement, cut: boolean, motion: boolean) {
+  /** Uploads one new real frame and shows it right away. */
+  push(video: HTMLVideoElement, cut: boolean, motion: boolean) { this.stage(video, cut, motion); this.commit(motion); }
+
+  /** Uploads one new real frame from the console without showing it yet (frame pacing shows it on time).
+   *  Returns true when an older waiting frame had to be shown right away to make room. */
+  stage(video: HTMLVideoElement, cut: boolean, motion: boolean): boolean {
     const gl = this.gl;
     const vw = video.videoWidth, vh = video.videoHeight;
-    if (!vw || !vh) return;
-    if (vw !== this.vw || vh !== this.vh) { this.vw = vw; this.vh = vh; this.count = 0; }
-    this.cur ^= 1;
-    const i = this.cur;
+    if (!vw || !vh) return false;
+    if (vw !== this.vw || vh !== this.vh) { this.vw = vw; this.vh = vh; this.count = 0; this.p = -1; }
+    const forced = this.p >= 0;
+    if (forced) this.commit(motion); // two arrived within one step: show the older one now
+    const i = [0, 1, 2].find(k => k !== this.a && k !== this.cur)!;
     const f = this.target(this.frame[i], vw, vh, "rgba8");
     this.frame[i] = f;
     gl.bindTexture(gl.TEXTURE_2D, f.tex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, video);
+    this.p = i; this.pCut = cut;
+    return forced;
+  }
+
+  /** Shows the waiting real frame and, in Motion tracking mode, finds the motion from the last one. */
+  commit(motion: boolean) {
+    if (this.p < 0) return;
+    const gl = this.gl;
+    this.a = this.cur; this.cur = this.p; this.p = -1;
+    const i = this.cur, f = this.frame[i]!, vw = f.w, vh = f.h;
     this.count++;
-    this.cut = cut;
+    this.cut = this.pCut;
     if (!motion || !this.motionOk) { this.flowFinal = null; return; }
     // Luma pyramid for this frame: 480 wide, then halves.
     let src: Target = f, rgb = 1;
@@ -219,13 +256,14 @@ export class FrameGen {
       src = dst; rgb = 0;
     }
     this.pyrOf[i] = this.count;
-    if (this.count < 2 || cut || this.pyrOf[i ^ 1] !== this.count - 1) { this.flowFinal = null; return; }
-    const a = this.pyr[i ^ 1], b = this.pyr[i];
+    if (this.count < 2 || this.cut || this.pyrOf[this.a] !== this.count - 1) { this.flowFinal = null; return; }
+    const a = this.pyr[this.a], b = this.pyr[i];
     if (a.length < LEVELS || a[0].w !== b[0].w || a[0].h !== b[0].h) return;
-    // Coarse-to-fine motion search; one vector per 2x2 luma texels of each level.
+    // Coarse-to-fine motion search; one vector per 2x2 luma texels, and per texel on the finest
+    // level (about 4x4 screen pixels at 1080p) so small moving parts such as feet get their own.
     let prev: Target | null = null;
     for (let l = LEVELS - 1; l >= 0; l--) {
-      const lw = b[l].w, lh = b[l].h, gw = Math.max(4, lw >> 1), gh = Math.max(2, lh >> 1);
+      const lw = b[l].w, lh = b[l].h, gw = l === 0 ? lw : Math.max(4, lw >> 1), gh = l === 0 ? lh : Math.max(2, lh >> 1);
       const dst = this.target(this.flow[l] ?? null, gw, gh, "rgba16f");
       this.flow[l] = dst;
       const p = prev;
@@ -246,7 +284,7 @@ export class FrameGen {
   /** Draws one screen frame at time t (0 = previous real frame, 1 = newest real frame). */
   render(d: FrameGenDraw) {
     const gl = this.gl;
-    const a = this.frame[this.cur ^ 1], b = this.frame[this.cur];
+    const a = this.frame[this.a], b = this.frame[this.cur];
     if (!a || !b) return;
     const canvas = gl.canvas as HTMLCanvasElement;
     if (canvas.width !== d.w || canvas.height !== d.h) { canvas.width = d.w; canvas.height = d.h; }
@@ -255,6 +293,7 @@ export class FrameGen {
     this.mid = mid;
     this.pass(this.progs.interp, mid, d.w, d.h, [["A", a.tex], ["B", b.tex], ["F", this.flowFinal?.tex ?? null]], u => {
       gl.uniform1f(u("t"), d.t); gl.uniform1i(u("mode"), mode); gl.uniform1i(u("cut"), this.cut ? 1 : 0);
+      gl.uniform2f(u("fpx"), this.flowFinal ? 1 / this.flowFinal.w : 0, this.flowFinal ? 1 / this.flowFinal.h : 0);
       gl.uniform1i(u("up"), d.w > a.w * 1.05 || d.h > a.h * 1.05 ? 1 : 0);
     });
     this.pass(this.progs.out, null, d.w, d.h, [["M", mid.tex]], u => {
@@ -264,7 +303,7 @@ export class FrameGen {
 
   destroy() {
     const gl = this.gl;
-    for (const t of [...this.frame, ...this.pyr[0], ...this.pyr[1], ...this.flow, this.flowStore, this.mid]) if (t) { gl.deleteTexture(t.tex); gl.deleteFramebuffer(t.fb); }
+    for (const t of [...this.frame, ...this.pyr[0], ...this.pyr[1], ...this.pyr[2], ...this.flow, this.flowStore, this.mid]) if (t) { gl.deleteTexture(t.tex); gl.deleteFramebuffer(t.fb); }
     Object.values(this.progs).forEach(p => gl.deleteProgram(p.p));
   }
 }

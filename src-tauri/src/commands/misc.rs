@@ -926,6 +926,33 @@ pub async fn open_msi_utility(app: tauri::AppHandle, args: ProToolArgs) -> Resul
     }
 }
 
+/// NVIDIA Smooth Motion (driver frame generation, driver 571.86+), global profile setting
+/// "Smooth Motion - Enable" from NVIDIA Profile Inspector's Reference.xml: 0 off, 1 on.
+const SMOOTH_MOTION_ID: u32 = 0xB0D3_84C0;
+
+/// on = None reads the current state. Returns None when the driver has no Smooth Motion setting.
+#[tauri::command]
+pub async fn nvidia_smooth_motion(on: Option<bool>) -> Result<Option<bool>, String> {
+    #[cfg(windows)]
+    {
+        tokio::task::spawn_blocking(move || {
+            let _busy = match on { Some(_) => Some(acquire_nvidia_mutation()?), None => None };
+            let got = nvidia_profile::global_dword(SMOOTH_MOTION_ID, on.map(u32::from))?;
+            if let (Some(want), Some(value)) = (on, got) {
+                if (value != 0) != want {
+                    return Err("The NVIDIA driver did not keep the Smooth Motion change. It needs driver 571.86 or newer and a card that supports it.".into());
+                }
+            }
+            Ok(got.map(|value| value != 0))
+        }).await.map_err(|error| format!("Smooth Motion task failed: {error}"))?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = on;
+        Err("NVIDIA Smooth Motion needs the Windows app.".into())
+    }
+}
+
 #[tauri::command]
 pub fn reset_nvidia_preset_import_cancel() {
     NVIDIA_PRESET_IMPORT_CANCELLED.store(false, Ordering::SeqCst);
