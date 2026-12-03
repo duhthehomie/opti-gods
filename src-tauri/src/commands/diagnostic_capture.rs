@@ -395,6 +395,43 @@ pub fn read_fps_capture(app: AppHandle, game_pid: Option<u32>) -> FpsCaptureStat
     status
 }
 
+/// GTA 6 tab screen check: what the WebView2 browser (msedgewebview2.exe) hands to Windows and how
+/// Windows shows it. Only reads an already-running PresentMon capture; never starts or downloads it.
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct WebviewPresents {
+    pub active: bool,
+    pub presented: Option<f64>,
+    pub displayed: Option<f64>,
+    pub mode: Option<String>,
+    pub tearing: Option<bool>,
+    pub chains: usize,
+}
+
+#[tauri::command]
+pub fn read_webview_presents() -> WebviewPresents {
+    #[cfg(windows)]
+    {
+        let guard = FPS_CAPTURE.lock();
+        let Some(capture) = guard.as_ref() else { return WebviewPresents::default() };
+        let reading = capture.window.lock().app_presents("msedgewebview2.exe");
+        match reading {
+            Some(p) => WebviewPresents {
+                active: true,
+                presented: Some((p.presented * 10.0).round() / 10.0),
+                displayed: Some((p.displayed * 10.0).round() / 10.0),
+                mode: Some(p.mode),
+                tearing: Some(p.tearing),
+                chains: p.chains,
+            },
+            None => WebviewPresents { active: true, ..Default::default() },
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        WebviewPresents::default()
+    }
+}
+
 fn current_game_pid() -> Option<u32> {
     match LAST_GAME_PID.load(Ordering::SeqCst) {
         0 => None,

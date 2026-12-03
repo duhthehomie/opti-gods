@@ -1,3 +1,4 @@
+import { backupTweakState } from "./tweak-state-backup";
 import { apiUrl } from "@/lib/api-base";
 import { readRegistryAppliedState } from "@/lib/tweak-readback";
 import { applyTweak, cancelNvidiaPresetImport, createRestorePoint, detectAppliedTweaks, getNativeAuthToken, getRecordedAppliedTweaks, importNvidiaPreset, isNative, listenScriptTweakProgress, resetNvidiaPresetImportCancel, runTrustedScriptTweak } from "@/lib/tauri-bridge";
@@ -23,6 +24,22 @@ export const NATIVE_RUN_STATE_KEY = "optigods-native-run-state";
 export const NVIDIA_PRESET_ACTION_ID = "NvidiaControlPanelSettings";
 const NVIDIA_PRESET_TICKET_ID = "ImportNvidiaPresetPro";
 export const NVIDIA_UI_ACTION_IDS = ["NvidiaPreviewPerformance", "NvidiaPhysxGpu"] as const;
+/**
+ * NVIDIA steps drive NVIDIA Control Panel, and Windows only lets it come to the front while Opti Gods is in front
+ * (the 5.2.157 run failed with "did not allow NVIDIA Control Panel to become foreground" after a tab-out).
+ * Wait up to 3 minutes for the user to click back instead of failing; focus is never forced.
+ */
+async function waitForAppFocus(report: (message: string) => void, limitMs = 180_000): Promise<number> {
+  const start = Date.now();
+  while (typeof document !== "undefined" && !document.hasFocus()) {
+    if (stopRequested) throw new Error("Stopped by user.");
+    if (Date.now() - start > limitMs) throw new Error("Skipped: [SKIP] Opti Gods was not in front for 3 minutes. Click Opti Gods and re-run the NVIDIA preset.");
+    report("Click Opti Gods to finish the NVIDIA step, then stay on Opti Gods until it is done.");
+    await new Promise(resolve => window.setTimeout(resolve, 1000));
+  }
+  return Date.now() - start;
+}
+
 export function isNvidiaAction(id: string): boolean {
   return id === NVIDIA_PRESET_ACTION_ID;
 }
@@ -171,7 +188,7 @@ function readRunStateSafely(): NativeTweakRunState | null {
 }
 
 function writeRunState(state: NativeTweakRunState) {
-  try { localStorage.setItem(NATIVE_RUN_STATE_KEY, JSON.stringify({ ...state, lastProgressAt: Date.now() })); } catch { /* best effort */ }
+  try { const json = JSON.stringify({ ...state, lastProgressAt: Date.now() }); localStorage.setItem(NATIVE_RUN_STATE_KEY, json); if (state.finishedAt) backupTweakState(NATIVE_RUN_STATE_KEY, json); } catch { /* best effort */ }
   rememberNotApplicableTweaks(state.items);
   dispatchRunState();
 }
@@ -301,7 +318,9 @@ export function recordNativeToolResult(id: string, message: string, success: boo
     status: success ? "completed" : "failed",
     items: [{ id, index: 0, total: 1, status: success ? "skipped" : "failed", message }],
   };
-  localStorage.setItem(NATIVE_RUN_STATE_KEY, JSON.stringify(state));
+  const json = JSON.stringify(state);
+  localStorage.setItem(NATIVE_RUN_STATE_KEY, json);
+  backupTweakState(NATIVE_RUN_STATE_KEY, json);
   window.dispatchEvent(new Event(NATIVE_RUN_EVENT));
   return true;
 }
@@ -867,6 +886,10 @@ async function applyTweakBatchInternal(
         window.dispatchEvent(new Event("optigods:allowance-changed"));
         continue;
       }
+      if (isNvidiaAction(id)) {
+        const waited = await waitForAppFocus(message => emitProgress({ id, index: progressIndexById.get(id) ?? index, total: batchTotal, status: "running", message }));
+        if (waited > 1500) console.info(`nvidia: waited ${Math.round(waited / 1000)} s for focus`);
+      }
       const authorization = nextAuthorizationId === id && nextAuthorization
         ? await nextAuthorization
         : await authorize(id);
@@ -878,7 +901,8 @@ async function applyTweakBatchInternal(
       }
       ticket = authorizationBody.ticket;
       const nextId = supportedIds[index + 1];
-      if (nextId && !isScriptOnlyTweakId(nextId) && !stopRequested) {
+      // No look-ahead ticket for an NVIDIA step: it may wait for focus, and the ticket must not go stale meanwhile.
+      if (nextId && !isScriptOnlyTweakId(nextId) && !isNvidiaAction(nextId) && !stopRequested) {
         nextAuthorization = authorize(nextId);
         nextAuthorizationId = nextId;
       }
@@ -899,7 +923,24 @@ async function applyTweakBatchInternal(
         result = isNvidiaAction(id)
         ? {
           ok: true,
-          message: await importNvidiaPreset(ticket!, credential!),
+          message: await (async () => {
+            try { return await importNvidiaPreset(ticket!, credential!); }
+            catch (first) {
+              // Focus was lost during the step: once, release this ticket, wait for the user, and run it again on a new one.
+              if (!/become foreground/i.test(getThrownMessage(first, "")) || stopRequested) throw first;
+              const old = ticket; ticket = null;
+              await fetchWithTimeout(apiUrl("/api/performance-allowance/native-ticket/cancel"), {
+                method: "POST", headers: { "Content-Type": "application/json", ...getNativeAuthHeaders() }, body: JSON.stringify({ ticket: old }),
+              }, NATIVE_REQUEST_TIMEOUT_MS, `OG-NET-003 · Ticket cleanup timed out for ${id}.`).catch(() => {});
+              const waited = await waitForAppFocus(message => emitProgress({ id, index: progressIndexById.get(id) ?? index, total: batchTotal, status: "running", message }));
+              console.info(`nvidia: focus lost during the step; waited ${Math.round(waited / 1000)} s, retrying once`);
+              const again = await authorize(id);
+              const againBody = await again.json().catch(() => ({}));
+              if (!again.ok || typeof againBody.ticket !== "string") throw new Error(`${againBody.code || `OG-HTTP-${again.status}`} · ${againBody.error || "Authorization failed."}`);
+              ticket = againBody.ticket;
+              return await importNvidiaPreset(ticket!, credential!);
+            }
+          })(),
           error_kind: undefined,
           undo_token: null,
         }

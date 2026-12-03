@@ -28,20 +28,29 @@ export const CPU_POWER_TWEAKS: Record<string, CpuPowerTweak> = {
 };
 const HELPER = String.raw`
 function Get-OgAcIndex($sub, $set) {
-  $q = (powercfg /q SCHEME_CURRENT $sub $set | Out-String)
-  $m = [regex]::Match($q, 'Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)')
-  if ($m.Success) { return [Convert]::ToInt32($m.Groups[1].Value, 16) }
+  # /qh also lists settings Windows hides by default (Energy Performance Preference, cooling policy, ramp-up).
+  $q = (powercfg /qh SCHEME_CURRENT $sub $set 2>$null | Out-String)
+  $global:LASTEXITCODE = 0
+  # The last two 0x values are the current AC and DC index on every Windows language (the labels are translated).
+  $m = [regex]::Matches($q, '0x[0-9a-fA-F]{8}')
+  if ($m.Count -ge 2) { return [Convert]::ToInt32($m[$m.Count - 2].Value, 16) }
   return $null
 }
 $__ogUndoKey = 'HKCU:\Software\OptiGods\PowerUndo'
+# Each power plan keeps its own values, so the saved previous value is tied to the plan it came from.
+$__ogPlan = [regex]::Match((powercfg /getactivescheme | Out-String), '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}').Value
+$global:LASTEXITCODE = 0
 `;
 
 export function buildCpuPowerCommand(id: string): string | undefined {
   const tweak = CPU_POWER_TWEAKS[id];
   if (!tweak) return undefined;
-  const list = tweak.settings.map(s => `@('${s.subgroup}','${s.setting}',${s.value},'${s.label}')`).join(",");
+  // One ",@(...)" per setting: a plain @(@(...)) with a single setting is flattened by PowerShell, so the loop
+  // walked the characters of the GUID (5.2.157 log: "[SKIP] 3 is not exposed", then powercfg "Invalid Parameters").
+  const list = tweak.settings.map(s => `$items += ,@('${s.subgroup}','${s.setting}',${s.value},'${s.label}')`).join("\n");
   return String.raw`${HELPER}
-$items = @(${list})
+$items = @()
+${list}
 foreach ($item in $items) {
   if ($null -eq (Get-OgAcIndex $item[0] $item[1])) {
     Write-Host ('[SKIP] ' + $item[3] + ' is not exposed by Windows on this PC; nothing was changed.')
@@ -50,7 +59,7 @@ foreach ($item in $items) {
 }
 if (-not (Test-Path $__ogUndoKey)) { New-Item -Path $__ogUndoKey -Force | Out-Null }
 foreach ($item in $items) {
-  $name = '${id}_' + $item[1]
+  $name = '${id}_' + $__ogPlan + '_' + $item[1]
   if (-not (Get-ItemProperty -Path $__ogUndoKey -Name $name -ErrorAction Ignore)) {
     Set-ItemProperty -Path $__ogUndoKey -Name $name -Value (Get-OgAcIndex $item[0] $item[1]) -Type DWord
   }
@@ -69,12 +78,15 @@ Write-Host "[OK] ${tweak.label} - applied and verified in the active power plan"
 export function buildCpuPowerUndo(id: string): { label: string; commands: string[] } | undefined {
   const tweak = CPU_POWER_TWEAKS[id];
   if (!tweak) return undefined;
-  const list = tweak.settings.map(s => `@('${s.subgroup}','${s.setting}')`).join(",");
+  const list = tweak.settings.map(s => `,@('${s.subgroup}','${s.setting}')`).join(" + ");
   return {
     label: `${tweak.label} -> previous value`,
     commands: [
       String.raw`$__ogUndoKey = 'HKCU:\Software\OptiGods\PowerUndo'`,
-      String.raw`foreach ($item in @(${list})) { $prev = Get-ItemPropertyValue -Path $__ogUndoKey -Name ('${id}_' + $item[1]) -ErrorAction Ignore; if ($null -ne $prev) { powercfg -setacvalueindex SCHEME_CURRENT $item[0] $item[1] $prev; Remove-ItemProperty -Path $__ogUndoKey -Name ('${id}_' + $item[1]) -ErrorAction Ignore } }`,
+      String.raw`$__ogPlan = [regex]::Match((powercfg /getactivescheme | Out-String), '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}').Value; $global:LASTEXITCODE = 0`,
+      // Only the active plan's saved value is restored (older builds saved without the plan, so that name is the fallback).
+      // Get-ItemPropertyValue still errors on Windows PowerShell 5.1 when the value is missing, so Get-ItemProperty is used.
+      String.raw`foreach ($item in (@() + ${list})) { foreach ($name in @(('${id}_' + $__ogPlan + '_' + $item[1]), ('${id}_' + $item[1]))) { $prev = (Get-ItemProperty -Path $__ogUndoKey -Name $name -ErrorAction Ignore).$name; if ($null -ne $prev) { powercfg -setacvalueindex SCHEME_CURRENT $item[0] $item[1] $prev; Remove-ItemProperty -Path $__ogUndoKey -Name $name -ErrorAction Ignore; break } } }`,
       `powercfg -setactive SCHEME_CURRENT`,
       `Write-Host "[OK] ${tweak.label} restored to the value this PC had before" -ForegroundColor Green`,
     ],

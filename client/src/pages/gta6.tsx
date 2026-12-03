@@ -4,7 +4,7 @@ import { AppLayout } from "@/components/layout/app-layout";
 import { useAuth } from "@/hooks/use-auth";
 import { useGta6Access } from "@/hooks/use-gta6-access";
 import {
-  isNative, gta6StreamBounds, gta6StreamClose, gta6StreamFullscreen, gta6StreamOpen, gta6StreamSettings, gta6StreamStart, gta6StreamFocus, gta6StreamReload, gta6StreamController, gta6StreamSignIn, gta6StreamSignOut, gta6GamingFocus, gta6StreamUnfreeze, gta6StreamHudMove, gta6XboxStatus, gta6XboxSignout, gta6UncappedStatus, gta6UncappedRestart, type Gta6UncappedStatus, nvidiaSmoothMotion, nvidiaSmoothMotionRestore, type XboxAuthState, gamingModeStatus, enableGamingMode, disableGamingMode,
+  isNative, gta6StreamBounds, gta6StreamClose, gta6StreamFullscreen, gta6StreamOpen, gta6StreamSettings, gta6StreamStart, gta6StreamFocus, gta6StreamReload, gta6StreamController, gta6StreamSignIn, gta6StreamSignOut, gta6GamingFocus, gta6StreamUnfreeze, gta6StreamHudMove, gta6XboxStatus, gta6XboxSignout, gta6UncappedStatus, gta6UncappedRestart, type Gta6UncappedStatus, readFpsCapture, startFpsCapture, stopFpsCapture, readWebviewPresents, nvidiaSmoothMotion, nvidiaSmoothMotionRestore, type XboxAuthState, gamingModeStatus, enableGamingMode, disableGamingMode,
   listenGta6Fullscreen, listenGta6LayerError, listenGta6LayerLog, listenGta6LayerUser, type Gta6LayerSettings,
 } from "@/lib/tauri-bridge";
 import {
@@ -141,6 +141,7 @@ export default function Gta6Page() {
   // later = what "Not now" applies (null = nothing changes).
   const [rsAsk, setRsAsk] = useState<{ on: boolean; p: Partial<Gta6LayerSettings>; later: Partial<Gta6LayerSettings> | null } | null>(null);
   const [restarting, setRestarting] = useState(false);
+  const [scrOn, setScrOn] = useState(false);
   useEffect(() => { if (isNative()) gta6UncappedStatus().then(setUnc).catch(e => logGta6Action(`Uncapped mode status: ${String(e)}`)); }, []);
   const [notice, setNotice] = useState<{ text: string; actions?: { label: string; run: () => void }[] } | null>(null);
   useEffect(() => { if (!notice || notice.actions) return; const t = window.setTimeout(() => setNotice(null), 8000); return () => window.clearTimeout(t); }, [notice]);
@@ -304,6 +305,27 @@ export default function Gta6Page() {
   // Capped / Uncapped button: shows the mode the app is really running in; a click asks to restart into the other one.
   const uncActive = !!unc?.active;
   const toggleUnc = () => { if (unc) setRsAsk({ on: !uncActive, p: {}, later: null }); };
+  // Screen check (5.2.159): Intel PresentMon (already used by the performance recorder; first use downloads the pinned
+  // official tool) measures for 60 s what the WebView2 browser really hands to Windows and how Windows shows it.
+  // "Composed" = Windows draws it with the desktop (never above the screen's Hz); "Independent Flip" = the app owns the screen.
+  const screenCheck = async () => {
+    if (scrOn) return;
+    setScrOn(true);
+    try {
+      const before = await readFpsCapture().catch(() => null);
+      const ours = !before?.active;
+      if (ours) { logGta6Action(`screen check: starting PresentMon${before?.tool_ready ? "" : " (first use: downloading the official Intel tool)"}`); await startFpsCapture(); }
+      for (let i = 0; i < 12; i++) {
+        await new Promise(r => window.setTimeout(r, 5000));
+        const p = await readWebviewPresents();
+        const fs = window.innerWidth >= window.screen.width - 2 && window.innerHeight >= window.screen.height - 2;
+        const where = `${fs ? "fullscreen" : "windowed"}, ${document.hasFocus() ? "in front" : "tabbed out"}`;
+        logGta6Action(p?.presented ? `screen check: sent to Windows ${Math.round(p.presented)}/s, reached the screen ${Math.round(p.displayed ?? 0)}/s, mode "${p.mode}", tearing ${p.tearing ? "allowed" : "not allowed"}, ${where} (${p.chains} WebView2 swap chains)` : `screen check: no WebView2 frames seen${p?.active ? "" : " (capture not running)"}, ${where}`);
+      }
+      if (ours) await stopFpsCapture();
+      logGta6Action("screen check: done");
+    } finally { setScrOn(false); }
+  };
   // Motion blur button: strong RSMB-style blur (60%) on top of whatever presets are lit; off goes back to the
   // preset's own blur (Smoothest keeps its light 15%). Presets stay lit.
   const blurOn = (s.blur ?? 0) >= 0.4;
@@ -347,6 +369,7 @@ export default function Gta6Page() {
                 {rtxOk && <button type="button" data-testid="button-gta6-quick-rtx" aria-pressed={!!s.vsr} title={RTX_TIP} onClick={guard("quick NVIDIA RTX upscaling", () => set({ vsr: !s.vsr }))} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white", s.vsr ? "" : "bg-white/10 hover:bg-white/20")} style={s.vsr ? { background: "#76b900" } : undefined}>RTX {s.vsr ? "ON" : "OFF"}</button>}
                 {ownMode && <button type="button" data-testid="button-gta6-preset-smooth" aria-pressed={smoothOn} title="Smoothest: one new frame per screen refresh, a 10 ms pacing buffer so every frame lands evenly, and light 15% motion blur. Works together with the other presets. RTX stays as it is." onClick={guard("preset smoothest", () => togglePreset(1))} className={presetCls(smoothOn)} style={presetStyle(smoothOn)}>Smoothest</button>}
                 {ownMode && unc && <button type="button" data-testid="button-gta6-uncapped" aria-pressed={uncActive} title={uncActive ? `Uncapped: screen sync is off, frames can go above your ${hzL || ""} Hz screen (up to 240 from 30, some tearing possible). Click to restart into Capped.` : `Capped: frames stop at your ${hzL || ""} Hz screen (no tearing). Click to restart into Uncapped (up to 240 from 30).`} onClick={guard("capped/uncapped button", toggleUnc)} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white", uncActive ? "" : "bg-zinc-600 hover:bg-zinc-500")} style={uncActive ? { background: "#d4121f", boxShadow: "0 0 12px rgba(255,30,50,.6)" } : undefined}>{uncActive ? "Uncapped" : "Capped"}</button>}
+                {ownMode && isNative() && <button type="button" data-testid="button-gta6-screen-check" disabled={scrOn} title="Screen check: for 60 s, measures how many frames really reach your screen (Intel PresentMon; the first use downloads the official tool). Results go in the log." onClick={guard("screen check", screenCheck)} className="rounded-full bg-zinc-600 px-3 py-1 text-xs font-bold text-white hover:bg-zinc-500 disabled:opacity-60">{scrOn ? "Checking..." : "Screen check"}</button>}
                 {ownMode && <button type="button" data-testid="button-gta6-preset-max" aria-pressed={maxOn} title={`Max FPS: 8x frame generation (8 new frames per game frame). ${uncActive ? "Uncapped: up to 240 from a 30 FPS game." : `Capped: tops out at your ${hzL || "screen's"} fps; switch to Uncapped for 240.`} Works together with the other presets.`} onClick={guard("preset max fps", () => togglePreset(2))} className={presetCls(maxOn)} style={presetStyle(maxOn)}>Max FPS</button>}
                 {ownMode && <button type="button" data-testid="button-gta6-preset-fast" aria-pressed={fastOn} title="Lowest delay: one new frame per screen refresh with only a 2 ms pacing buffer and no motion blur. Works together with the other presets. RTX stays as it is." onClick={guard("preset lowest delay", () => togglePreset(4))} className={presetCls(fastOn)} style={presetStyle(fastOn)}>Lowest delay</button>}
                 {ownMode && v2 && <button type="button" data-testid="button-gta6-preset-lowend" aria-pressed={lowOn} title="Low-end GPU: keeps auto quality at level 2 or lighter (a smaller motion search) and lighter sharpening, for GTX 1650-class cards. Works together with the other presets." onClick={guard("preset low-end gpu", () => togglePreset(8))} className={presetCls(lowOn)} style={presetStyle(lowOn)}>Low-end GPU</button>}
@@ -419,7 +442,7 @@ export default function Gta6Page() {
               {quick}
               <button type="button" data-testid="button-gta6-unfreeze" onClick={guard("unfreeze", async () => { if (ownMode) own.current?.unfreeze(); else await gta6StreamUnfreeze(); })} className={pill} style={{ background: "#0e7a3a" }}><Zap className="w-4 h-4" />Unfreeze</button>
               <button type="button" data-testid="button-gta6-refresh" onClick={guard("refresh stream page", async () => { setPlaying(false); if (ownMode) await own.current?.stop(); else await gta6StreamReload(); })} className={cn(pill, "border border-white/25 hover:bg-white/10")}><RefreshCw className="w-4 h-4" />Refresh</button>
-              <button type="button" data-testid="button-gta6-controller" aria-pressed={pad} onClick={guard("controller switch", async () => { const next = !pad; if (ownMode) own.current?.controller(next); else await gta6StreamController(next); setPad(next); })} className={cn(pill, pad ? "" : "border border-white/25 hover:bg-white/10")} style={pad ? { backgroundImage: GRAD } : undefined}><Gamepad2 className="w-4 h-4" />Controller {pad ? "ON" : "OFF"}</button>
+              <button type="button" data-testid="button-gta6-controller" aria-pressed={pad} title="Controller OFF works for a controller connected to this PC. A controller plugged into or paired with the console stays active (the console reads it directly)." onClick={guard("controller switch", async () => { const next = !pad; if (ownMode) own.current?.controller(next); else await gta6StreamController(next); setPad(next); })} className={cn(pill, pad ? "" : "border border-white/25 hover:bg-white/10")} style={pad ? { backgroundImage: GRAD } : undefined}><Gamepad2 className="w-4 h-4" />Controller {pad ? "ON" : "OFF"}</button>
               <button type="button" data-testid="button-gta6-fullscreen" onClick={guard("fullscreen", async () => { if (ownMode) own.current?.fullscreen(true); else await gta6StreamFullscreen(true); })} className={cn(pill, "border border-white/25 hover:bg-white/10")}><Maximize2 className="w-4 h-4" />Fullscreen</button>
               <button type="button" data-testid="button-gta6-settings" onClick={() => setShowSettings(v => !v)} className={cn(pill, "border border-white/25 hover:bg-white/10")}><SlidersHorizontal className="w-4 h-4" />Settings</button>
               <button type="button" data-testid="button-gta6-download-log-top" onClick={guard("download error log", () => downloadGta6Log({ settings: s, fullscreen: fs }))} className={cn(pill, "border border-white/25 hover:bg-white/10")}><Download className="w-4 h-4" />Error log</button>

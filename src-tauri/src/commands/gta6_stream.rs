@@ -142,7 +142,7 @@ pub async fn gta6_stream_open(app: AppHandle, x: f64, y: f64, w: f64, h: f64) ->
                     "denied" => {
                         if DENIED_RESETS.fetch_add(1, Ordering::SeqCst) < 3 {
                             if let Some(v) = app.get_webview(LABEL) {
-                                let _ = v.clear_all_browsing_data();
+                                let _ = clear_xbox_login(&v);
                                 let _ = v.eval(&format!("location.href={:?};", XBOX_URL));
                             }
                         }
@@ -244,6 +244,25 @@ pub async fn gta6_stream_controller(app: AppHandle, on: bool) -> Result<(), Stri
     Ok(())
 }
 
+/// Clears only the Microsoft/Xbox login. The Xbox view shares the app's WebView2 profile, so
+/// clear_all_browsing_data() also wiped the app's own saved data (tweak history, the "can't apply on this
+/// PC" list, settings): 5.2.157 log re-queued 21 tweaks that had already been reported as impossible.
+/// Cookies of the app itself (localhost / tauri.localhost) are kept. Must run off the main thread (async
+/// command or spawned task): reading cookies from a synchronous handler deadlocks WebView2.
+fn clear_xbox_login<R: tauri::Runtime>(v: &tauri::Webview<R>) -> Result<(), String> {
+    let cookies = v.cookies().map_err(|e| format!("Could not read the saved login: {e}"))?;
+    let mut n = 0u32;
+    for c in cookies {
+        let d = c.domain().unwrap_or("").trim_start_matches('.').to_ascii_lowercase();
+        if d.is_empty() || d == "localhost" || d.ends_with("tauri.localhost") { continue; }
+        if v.delete_cookie(c).is_ok() { n += 1; }
+    }
+    // Storage of the Xbox page itself (only that site's origin; the app's own storage is untouched).
+    let _ = v.eval("try{localStorage.clear();sessionStorage.clear();}catch(e){}");
+    log::info!("[gta6] cleared {n} Microsoft/Xbox login cookies");
+    Ok(())
+}
+
 /// Opens Microsoft's sign-in (the Remote Play page shows it when signed out) and focuses the view.
 #[tauri::command]
 pub async fn gta6_stream_signin(app: AppHandle) -> Result<(), String> {
@@ -256,7 +275,7 @@ pub async fn gta6_stream_signin(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn gta6_stream_signout(app: AppHandle) -> Result<(), String> {
     let v = app.get_webview(LABEL).ok_or("The Xbox view is not open.")?;
-    v.clear_all_browsing_data().map_err(|e| format!("Could not clear the saved login: {e}"))?;
+    clear_xbox_login(&v)?;
     v.eval(&format!("location.href={:?};", XBOX_URL)).map_err(|e| e.to_string())
 }
 

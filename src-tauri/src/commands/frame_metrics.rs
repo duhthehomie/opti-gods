@@ -24,6 +24,10 @@ pub struct FrameWindow {
     columns: Vec<String>,
     // Separate swap chains: summing a launcher/overlay's frames inflates FPS.
     chains: HashMap<(u32, String), VecDeque<(Instant, f64)>>,
+    // Per swap chain: application name, latest PresentMode, AllowsTearing, and when each present was
+    // dropped (never reached the screen), for the GTA 6 tab's screen check.
+    meta: HashMap<(u32, String), (String, String, bool)>,
+    dropped: HashMap<(u32, String), VecDeque<(Instant, bool)>>,
     frames_seen: u64,
     header_seen: bool,
 }
@@ -52,7 +56,20 @@ impl FrameWindow {
         let now = Instant::now();
         // Bound process/swap-chain churn, as well as samples within each chain.
         self.chains.retain(|_, q| q.back().map(|(t, _)| now.duration_since(*t) < Duration::from_secs(3)).unwrap_or(false));
+        let chains = &self.chains;
+        self.meta.retain(|k, _| chains.contains_key(k));
+        self.dropped.retain(|k, _| chains.contains_key(k));
         if !self.chains.contains_key(&key) && self.chains.len() >= 32 { return; }
+        let app = column(&["Application"]).cloned().unwrap_or_default();
+        let mode = column(&["PresentMode"]).cloned().unwrap_or_default();
+        let tearing = column(&["AllowsTearing"]).map(|v| v.trim() == "1").unwrap_or(false);
+        let was_dropped = column(&["Dropped"]).map(|v| v.trim() == "1").unwrap_or(false);
+        self.meta.insert(key.clone(), (app, mode, tearing));
+        let drops = self.dropped.entry(key.clone()).or_default();
+        drops.push_back((now, was_dropped));
+        while drops.len() > 4096 || drops.front().map(|(t, _)| now.duration_since(*t) > Duration::from_secs(2)).unwrap_or(false) {
+            drops.pop_front();
+        }
         let queue = self.chains.entry(key).or_default();
         queue.push_back((now, ms));
         while queue.len() > 4096 || queue.front().map(|(t, _)| now.duration_since(*t) > Duration::from_secs(2)).unwrap_or(false) {
@@ -75,6 +92,42 @@ impl FrameWindow {
         }).filter(|q| q.len() >= 2).max_by_key(|q| q.len())?;
         let mean = rows.iter().map(|(_, ms)| ms).sum::<f64>() / rows.len() as f64;
         Some((1000.0 / mean, mean))
+    }
+}
+
+/// Busiest swap chain of one application over the last 2 s.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppPresents {
+    /// Presents per second (frames handed to Windows).
+    pub presented: f64,
+    /// Presents per second that reached the screen (not marked Dropped).
+    pub displayed: f64,
+    pub mode: String,
+    pub tearing: bool,
+    pub chains: usize,
+}
+
+impl FrameWindow {
+    pub fn app_presents(&self, app: &str) -> Option<AppPresents> {
+        let now = Instant::now();
+        let recent = Duration::from_secs(2);
+        let keys: Vec<_> = self.meta.iter().filter(|(_, m)| m.0.eq_ignore_ascii_case(app)).map(|(k, _)| k.clone()).collect();
+        let best = keys.iter().filter_map(|k| {
+            let q = self.chains.get(k)?;
+            let rows: Vec<_> = q.iter().filter(|(t, _)| now.duration_since(*t) < recent).collect();
+            if rows.len() < 2 { return None; }
+            Some((k, rows))
+        }).max_by_key(|(_, rows)| rows.len())?;
+        let (key, rows) = best;
+        let mean = rows.iter().map(|(_, ms)| ms).sum::<f64>() / rows.len() as f64;
+        let presented = 1000.0 / mean;
+        let (shown, total) = self.dropped.get(key).map(|d| {
+            let r: Vec<_> = d.iter().filter(|(t, _)| now.duration_since(*t) < recent).collect();
+            (r.iter().filter(|(_, dropped)| !*dropped).count(), r.len())
+        }).unwrap_or((0, 0));
+        let displayed = if total > 0 { presented * shown as f64 / total as f64 } else { presented };
+        let meta = self.meta.get(key)?;
+        Some(AppPresents { presented, displayed, mode: meta.1.clone(), tearing: meta.2, chains: keys.len() })
     }
 }
 
@@ -108,6 +161,20 @@ mod tests {
         for _ in 0..5 { w.ingest("FortniteClient-Win64-Shipping.exe,14060,0x1,DXGI,0,0,1,Hardware: Independent Flip,0,1.0,0.1,6.25"); }
         let (fps, ms) = w.reading(14060).unwrap();
         assert!((fps - 160.0).abs() < 0.01 && (ms - 6.25).abs() < 0.001);
+    }
+    #[test]
+    fn summarises_webview_presents() {
+        let mut w = FrameWindow::default();
+        w.ingest("Application,ProcessID,SwapChainAddress,Runtime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,Dropped,TimeInSeconds,msInPresentAPI,msBetweenPresents");
+        for i in 0..20 { w.ingest(&format!("msedgewebview2.exe,7,0x1,DXGI,0,512,1,Hardware: Independent Flip,{},1.0,0.1,4.0", u8::from(i % 4 == 0))); }
+        for _ in 0..3 { w.ingest("msedgewebview2.exe,8,0x2,DXGI,1,0,0,Composed: Flip,0,1.0,0.1,16.0"); }
+        let p = w.app_presents("MSEdgeWebView2.exe").unwrap();
+        assert!((p.presented - 250.0).abs() < 0.01);
+        assert!((p.displayed - 187.5).abs() < 0.01);
+        assert_eq!(p.mode, "Hardware: Independent Flip");
+        assert!(p.tearing);
+        assert_eq!(p.chains, 2);
+        assert_eq!(w.app_presents("other.exe"), None);
     }
     #[test]
     fn reports_missing_frame_column() {

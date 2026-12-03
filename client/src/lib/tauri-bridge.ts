@@ -412,6 +412,14 @@ export async function readFpsCapture(gamePid?: number | null): Promise<NativeFps
   return invoke<NativeFpsCaptureStatus>("read_fps_capture", { gamePid: gamePid ?? null });
 }
 
+export interface WebviewPresents { active: boolean; presented: number | null; displayed: number | null; mode: string | null; tearing: boolean | null; chains: number }
+
+/** GTA 6 screen check: frames the WebView2 browser hands to Windows (needs a running FPS capture). */
+export async function readWebviewPresents(): Promise<WebviewPresents | null> {
+  if (!isNative()) return null;
+  return invoke<WebviewPresents>("read_webview_presents");
+}
+
 /** Native 1-second live monitor; keeps sampling while a game has focus. */
 export async function startLiveMonitor(): Promise<void> {
   if (!isNative()) return;

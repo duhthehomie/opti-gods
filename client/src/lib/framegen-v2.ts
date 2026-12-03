@@ -943,6 +943,12 @@ export class DisplayPacer {
    *  5.2.156 log: with a 4 ms buffer, 5x capped made ~120 a second instead of 150 and 3x ~84 instead of 90,
    *  because frames arriving a few ms late used up the newest frame and the next steps were skipped. */
   get bufferMs() { return Math.max(this.jitterBufferMs, Math.min(this.jitterBufferMs + 12, this.autoMs)); }
+  /** How late real frames arrive compared with the fastest one (for the log). */
+  get lateText() {
+    const s = [...this.lateness].sort((a, b) => a - b);
+    const at = (f: number) => s.length ? s[Math.min(s.length - 1, Math.floor(s.length * f))].toFixed(1) : "-";
+    return `late p50 ${at(0.5)} p95 ${at(0.95)} max ${at(1)} ms`;
+  }
   /** 0 = every refresh gets a unique frame; 2..8 = cap generated frames per real frame; 1 = real frames only. */
   multiplierCap = 0;
   /** Uncapped mode (screen sync off): there is no refresh to wait for, so use this frame time instead (0 = measure). */

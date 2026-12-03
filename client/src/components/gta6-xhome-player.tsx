@@ -225,7 +225,14 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     // Frames per game frame in this run: Uncapped = 8; in Uncapped mode the chosen multiplier is used as is
     // (no refresh rate limits it), and Max FPS = the screen's refresh rate.
     const runMult = (mult: number) => mult === UNCAPPED ? 8 : mult === 0 ? Math.max(1, Math.round(hz / Math.max(1, srcN))) : Math.max(1, mult);
+    // 5.2.159: the Uncapped clock runs on its own worker thread (pace-clock.worker.ts). If the worker can't start,
+    // the old message-channel loop is used.
+    let clock: Worker | null = null;
+    try { clock = new Worker(new URL("../lib/pace-clock.worker.ts", import.meta.url), { type: "module" }); }
+    catch (e) { log(`clock worker could not start, using the page loop: ${String(e)}`); }
+    let tickN = 0, tickSum = 0, tickMax = 0;
     const uncCh = new MessageChannel();
+    const kick = () => { if (clock) clock.postMessage({ wait: 1 }); else uncCh.port2.postMessage(0); };
     const mkTex = () => fg2 ? [0, 1, 2, 3].map(() => {
       const t = gl2.createTexture()!;
       gl2.bindTexture(gl2.TEXTURE_2D, t);
@@ -324,6 +331,12 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     // change-only check missed many of them there: game FPS read 15-25, 2x fell under 60, 1% low under 30).
     const chg = [0, 0], cnt = [0, 0];
     let par = -1, flipVotes = 0, all60 = false, v60 = 0, lastSlot = -1, slotSrc = "none", resyncs = 0;
+    // 5.2.159: in Uncapped, once the cadence is locked only 3 of every 12 frames get the picture check (it read
+    // back pixels on the main thread for every frame: ~3.9 ms x 560 per 10 s); the rest go by their RTP slot.
+    let chkPhase = 0;
+    // RTP step check (log only): if the Xbox's frame steps are not exactly 1500 (e.g. 1501/1502 at 59.94 FPS),
+    // rounding rtp / 1500 slips a slot now and then, which would explain the climbing "resyncs".
+    let rtpPrev = -1, rtpOddN = 0, rtpOdd = 0, rtpStepN = 0;
     let lastArrive = 0, rafN = 0, rafT0 = 0, shownT0 = 0;
     const onFrame = (_t: number, meta?: any) => {
       if (!video) return;
@@ -335,10 +348,19 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       let dup = false, cut = false;
       const rtp = meta?.rtpTimestamp, pf = meta?.presentedFrames;
       const slot = typeof rtp === "number" ? Math.round(rtp / 1500) : typeof pf === "number" ? pf : -1;
+      if (typeof rtp === "number") {
+        if (rtpPrev >= 0) { const dt = (rtp - rtpPrev) >>> 0; if (dt > 0 && dt < 2000) { rtpStepN++; if (dt !== 1500) { rtpOddN++; rtpOdd = dt; } } }
+        rtpPrev = rtp;
+      }
+      const locked = uncappedRun && par >= 0 && slot >= 0;
+      const doCheck = !locked || (chkPhase++ % 12) < 3;
       try {
-        const c0 = performance.now(); sctx.drawImage(video, 0, 0, SW, SH); const d = sctx.getImageData(0, 0, SW, SH).data;
-        { const c = performance.now() - c0; perf.chk += c; perf.chkN++; if (c > perf.chkMax) perf.chkMax = c; }
-        if (prev) {
+        let d: Uint8ClampedArray | null = null;
+        if (doCheck) {
+          const c0 = performance.now(); sctx.drawImage(video, 0, 0, SW, SH); d = sctx.getImageData(0, 0, SW, SH).data;
+          const c = performance.now() - c0; perf.chk += c; perf.chkN++; if (c > perf.chkMax) perf.chkMax = c;
+        }
+        if (d && prev) {
           cell.fill(0); let s = 0;
           for (let y = 0; y < SH; y++) for (let x = 0; x < SW; x++) {
             const i = (y * SW + x) * 4;
@@ -358,14 +380,14 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           if (slot >= 0) {
             slotSrc = typeof rtp === "number" ? "rtp" : "presented";
             const p = slot & 1, sc = Math.max(motion, md);
-            chg[p] = cnt[p] < 1 ? sc : chg[p] * 0.92 + sc * 0.08; cnt[p]++;
+            chg[p] = cnt[p] < 1 ? sc : locked ? chg[p] * 0.7 + sc * 0.3 : chg[p] * 0.92 + sc * 0.08; cnt[p]++;
             if (par < 0 && cnt[0] > 10 && cnt[1] > 10) par = chg[0] >= chg[1] ? 0 : 1;
             if (par >= 0) {
               const o = 1 - par, hi = Math.max(chg[0], chg[1]), lo = Math.min(chg[0], chg[1]);
               // The other slot changes clearly more for half a second: the game's frames moved to it.
-              if (chg[o] > chg[par] * 1.6 + 0.3) { if (++flipVotes > 30) { par = o; flipVotes = 0; resyncs++; } } else flipVotes = 0;
+              if (chg[o] > chg[par] * 1.6 + 0.3) { if (++flipVotes > (locked ? 5 : 30)) { par = o; flipVotes = 0; resyncs++; } } else flipVotes = 0;
               // Both slots change about the same for a second: the game runs at 60, every frame is new.
-              if (hi > 1.5 && lo > hi * 0.75) { if (++v60 > 60) all60 = true; } else { v60 = 0; if (lo < hi * 0.5) all60 = false; }
+              if (hi > 1.5 && lo > hi * 0.75) { if (++v60 > (locked ? 10 : 60)) all60 = true; } else { v60 = 0; if (lo < hi * 0.5) all60 = false; }
               // A slot the stream skipped (lost frame): its repeat on the other slot is the new game frame.
               const missed = lastSlot >= 0 && p !== par && slot - lastSlot > 1;
               dup = !(all60 || p === par || cut || missed);
@@ -375,6 +397,13 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           } else dup = early ? !(motion > 6 || md > 6) : !(motion > 1.2 || md > 2.5);
           diagMax = Math.max(diagMax, mx); if (dup) diagDup++; else { diagNew++; if (early) diagEarly++; }
           if (diagMotion.length < 1200) diagMotion.push(Math.round(motion * 10) / 10);
+        } else if (locked) {
+          // Unchecked frame in Uncapped: the locked slot decides (same rule as above, without the picture).
+          const p = slot & 1;
+          const missed = lastSlot >= 0 && p !== par && slot - lastSlot > 1;
+          dup = slot === lastSlot || !(all60 || p === par || missed);
+          lastSlot = slot;
+          if (dup) diagDup++; else diagNew++;
         }
         prev = d;
       } catch { /* first frames */ }
@@ -434,6 +463,14 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           const ls = fg2?.lastStats;
           log(`frames last 10 s: engine ${v2() ? `v2 (delay about ${Math.round(latMs)} ms, jitter buffer ${sRef.current.jitterMs ?? 6} ms (using ${pacer.bufferMs.toFixed(1)}), waited for the Xbox ${pacer.starved - starvedD}x, quality ${(sRef.current.autoQ ?? true) ? `L${tuner.level}` : "manual"}, scene cuts ${cuts}${ls ? `, motion ${Math.round(ls.motionPx)} px, strength ${Math.round(ls.strength * 100)}%, bad match ${Math.round(ls.badFraction * 100)}%` : ""})` : "v1"}${glLost ? ", WebGL context LOST (picture shown directly)" : ""}, Xbox sent ${diagSent}, shown ${recent(out, now)} FPS (made ${Math.round((madeTot - madeD) / 10)}/s)${(() => { const o = outMs + (outAt ? now - Math.max(outAt, diagAt) : 0); return o > 200 ? `, tabbed out ${(o / 1000).toFixed(1)} s of these 10 s` : ""; })()}${sRef.current.pace ? `, pacing moved ${paced} frames, ${lateN} late` : ""}, ${diagNew} new (${diagEarly} right after another), ${diagDup} repeated, cadence ${slotSrc} slot ${par} ${all60 ? "60" : "30"} change ${chg[0].toFixed(1)}/${chg[1].toFixed(1)} resyncs ${resyncs}, change p25 ${at(0.25)} p50 ${at(0.5)} p75 ${at(0.75)} max ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}, ${rtxFg() ? `RTX + ${sRef.current.mult}x mix${mixOf(sRef.current)}, RTX video showed ${rtxFrames}` : sRef.current.vsr ? "RTX" : `${sRef.current.mult === 0 ? "match screen" : `${sRef.current.mult}x`} ${v2() ? "v2" : `mix${mixOf(sRef.current)}`}`}`);
           madeD = madeTot; outMs = 0; starvedD = pacer.starved;
+          log(`pacing check: frame arrival ${pacer.lateText}, rtp steps ${rtpStepN} (${rtpOddN} not 1500${rtpOddN ? `, last ${rtpOdd}` : ""})${uncappedRun ? `, clock ${clock ? `worker ${Math.round(tickN / 10)} ticks/s, late avg ${(tickSum / Math.max(1, tickN)).toFixed(2)} ms max ${tickMax.toFixed(1)}` : "page loop"}` : ""}`);
+          rtpStepN = rtpOddN = 0; tickN = tickSum = tickMax = 0;
+          // Freeze cause: WebRTC's own counters (totals; compare with the previous line). lost/nack rising = network,
+          // dropped rising with no loss = this PC's decoder.
+          const pc = (sess.current.player as any)?._peerConnection as RTCPeerConnection | undefined;
+          if (pc && typeof pc.getStats === "function") void pc.getStats().then(r => r.forEach((x: any) => {
+            if (x.type === "inbound-rtp" && x.kind === "video") log(`rtc: received ${x.framesReceived ?? "?"} decoded ${x.framesDecoded ?? "?"} dropped ${x.framesDropped ?? "?"} lost ${x.packetsLost ?? "?"} nack ${x.nackCount ?? "?"} pli ${x.pliCount ?? "?"} freezes ${x.freezeCount ?? "?"} decode ${typeof x.totalDecodeTime === "number" ? x.totalDecodeTime.toFixed(1) : "?"} s, jitter ${typeof x.jitter === "number" ? Math.round(x.jitter * 1000) : "?"} ms`);
+          })).catch(() => {});
         }
         if (diagAt) { const av = (a: number, n: number) => (n ? (a / n).toFixed(1) : "-");
           log(`timing last 10 s: page draws ${Math.round(perf.rafs / 10)}/s (${perf.miss} late for the screen), frame work avg ${av(perf.cpu, perf.cpuN)} ms max ${perf.cpuMax.toFixed(1)}, Xbox frame check avg ${av(perf.chk, perf.chkN)} ms max ${perf.chkMax.toFixed(1)} (${perf.chkN}x), upload avg ${av(perf.up, perf.upN)} ms, graphics card per made frame ${gpuTimer ? `${av(perf.gpu, perf.gpuN)} ms` : "not measurable"}, output ${curW}x${curH}`); }
@@ -563,7 +600,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       // Uncapped: keep making frames between refreshes (stops by itself when Uncapped is turned off).
       // Uncapped mode run (5.2.152 log: the page only drew 60-113 times a second there, in uneven bursts, so 4x showed
       // ~60): every frame gen multiplier makes its frames on this even clock instead of waiting for page draws.
-      if ((uncappedRun ? mult !== 1 : mult === UNCAPPED) && !uncOn && !document.hidden) { uncOn = true; uncCh.port2.postMessage(0); }
+      if ((uncappedRun ? mult !== 1 : mult === UNCAPPED) && !uncOn && !document.hidden) { uncOn = true; kick(); }
     };
     // One frame for this exact moment. Called every screen refresh, and in Uncapped also between refreshes.
     const render2 = (now: number) => {
@@ -628,6 +665,16 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       const wait = Math.min(20, pacer.msToNextStep(performance.now()) + 0.3);
       if (wait > 6) uncTimer = window.setTimeout(() => uncCh.port2.postMessage(0), wait - 5); else uncCh.port2.postMessage(0);
     };
+    if (clock) {
+      clock.onmessage = (e: MessageEvent<number>) => {
+        const m = sRef.current.mult | 0;
+        if (!(uncappedRun ? m !== 1 : m === UNCAPPED) || !v2() || direct() || document.hidden || !raf) { uncOn = false; return; }
+        tickN++; tickSum += e.data; if (e.data > tickMax) tickMax = e.data;
+        render2(performance.now());
+        clock?.postMessage({ wait: Math.min(20, pacer.msToNextStep(performance.now()) + 0.3) });
+      };
+      clock.onerror = (e) => { log(`clock worker failed, using the page loop: ${e.message || "blocked"}`); clock?.terminate(); clock = null; uncOn = false; };
+    }
     const paint = (now: number) => {
       const S = sRef.current;
       if (!video || direct() || !curW) return;
@@ -695,7 +742,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     layerReset.current = () => { fg.reset(); pacer.reset(); fg2?.reset(); pairKey2 = ""; statCutKey = ""; v2Ready = false; prev = null; lastKey = ""; log("unfreeze: frame generation and pacing reset"); };
     raf = requestAnimationFrame(draw);
     return () => {
-      layerReset.current = null; window.clearTimeout(uncTimer); window.clearTimeout(rafHold); uncCh.port1.onmessage = null; uncCh.port1.close();
+      layerReset.current = null; window.clearTimeout(uncTimer); window.clearTimeout(rafHold); uncCh.port1.onmessage = null; uncCh.port1.close(); clock?.terminate(); clock = null;
       cv.removeEventListener("webglcontextlost", onLost); cv.removeEventListener("webglcontextrestored", onRestored); document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener("blur", onBlur); window.removeEventListener("focus", onFocus);
       cancelAnimationFrame(raf); fg.destroy(); try { fg2?.dispose(); ftex.forEach(t => gl2.deleteTexture(t)); } catch { /* context gone */ }
