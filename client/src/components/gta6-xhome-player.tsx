@@ -3,6 +3,7 @@ import { Player, ApiClient, Gamepad } from "@/lib/xcloud-player.js";
 import { gta6XhomeLogin, gta6XhomeRequest, gta6XhomeTransferToken, type Gta6LayerSettings } from "@/lib/tauri-bridge";
 import { logGta6Action, reportGta6Error } from "@/lib/gta6-errors";
 import { FrameGen, mixOf, MIX_TRACK } from "@/lib/gta6-framegen";
+import { FramegenV2, DisplayPacer, RtpClock, DEFAULT_FG2, GTA_HUD_ZONES, type FramegenV2Settings, type HudZone } from "@/lib/framegen-v2";
 
 /**
  * Opti Gods' own Xbox Remote Play player. Signs in with the saved code sign-in (no Microsoft web
@@ -10,9 +11,11 @@ import { FrameGen, mixOf, MIX_TRACK } from "@/lib/gta6-framegen";
  * drawn through the Opti Gods layer (sharpen, render scale, frame multiplier). Session protocol from
  * the MIT-licensed xbox-xcloud-player; every server call goes through the native app.
  */
-export type XhomePlayerHandle = { start: () => Promise<void>; stop: () => Promise<void>; unfreeze: () => void; fullscreen: (on: boolean) => void; controller: (on: boolean) => void };
+export type XhomePlayerHandle = { start: () => Promise<void>; stop: () => Promise<void>; unfreeze: () => void; fullscreen: (on: boolean) => void; controller: (on: boolean) => void; snapshot: () => string | null };
+/** Frame generation is on: a multiplier of 2x or more, or 0 = "Match screen" (one new frame per screen refresh). */
+export const fgOn = (mult: number) => (mult | 0) === 0 || (mult | 0) > 1;
 /** Live numbers for the frame rate and pacing panel shown under the picture (outside fullscreen). */
-export type Gta6Stats = { fps: number; sent: number; out: number; low: number; hz: number; draw: number; eff: number; src: string; dst: string; fast: boolean; rtx: string; ftMs: number; jitterMs: number };
+export type Gta6Stats = { fps: number; sent: number; out: number; low: number; hz: number; draw: number; eff: number; src: string; dst: string; fast: boolean; rtx: string; ftMs: number; jitterMs: number; eng: string; latMs: number };
 type Props = { settings: Gta6LayerSettings; controllerOn: boolean; onPlaying: (on: boolean) => void; onStatus: (text: string) => void; onFullscreen: (on: boolean) => void; onGpu?: (gpu: string, motionOk: boolean) => void; onStats?: (st: Gta6Stats) => void; bar?: ReactNode };
 
 type Json = Record<string, any>;
@@ -43,7 +46,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
   const rtxV = useRef<HTMLVideoElement>(null);
   const sRef = useRef(settings); sRef.current = settings;
   const sess = useRef<{ api?: any; stream?: any; player?: any; pad?: any; timers: number[]; stopped: boolean }>({ timers: [], stopped: true });
-  const [hud, setHud] = useState<Gta6Stats>({ fps: 0, sent: 0, out: 0, low: 0, hz: 60, draw: 60, eff: 1, src: "", dst: "", fast: false, rtx: "", ftMs: 0, jitterMs: 0 });
+  const [hud, setHud] = useState<Gta6Stats>({ fps: 0, sent: 0, out: 0, low: 0, hz: 60, draw: 60, eff: 1, src: "", dst: "", fast: false, rtx: "", ftMs: 0, jitterMs: 0, eng: "", latMs: 0 });
   // Shown for a few seconds after the stream connects: monitor SDR/HDR, resolution and refresh rate.
   const [badge, setBadge] = useState<{ until: number; text: string } | null>(null);
   const connectedAt = useRef(0);
@@ -166,6 +169,28 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     try { fg = new FrameGen(cv); } catch (e) { reportGta6Error("own player layer", e); return; }
     log(`layer on ${fg.gpu}; motion tracking ${fg.motionOk ? "available" : "not available on this card"}`);
     onGpu?.(fg.gpu, fg.motionOk);
+    // Frame generation v2 (default): motion both ways with an occlusion check, HUD protection and
+    // vsync-locked pacing (every screen refresh gets the frame for its own moment). It shares the canvas'
+    // WebGL2 context with v1, so the engine can be switched while streaming; if it can't start, v1 is used.
+    const gl2 = cv.getContext("webgl2") as WebGL2RenderingContext;
+    let fg2: FramegenV2 | null = null;
+    try { fg2 = new FramegenV2(gl2, 4); } catch (e) { log(`frame gen v2 could not start, using v1: ${String(e)}`); }
+    const pacer = new DisplayPacer(4), rtpClock = new RtpClock();
+    const ftex: WebGLTexture[] = fg2 ? [0, 1, 2, 3].map(() => {
+      const t = gl2.createTexture()!;
+      gl2.bindTexture(gl2.TEXTURE_2D, t);
+      for (const [k, v] of [[gl2.TEXTURE_MIN_FILTER, gl2.LINEAR], [gl2.TEXTURE_MAG_FILTER, gl2.LINEAR], [gl2.TEXTURE_WRAP_S, gl2.CLAMP_TO_EDGE], [gl2.TEXTURE_WRAP_T, gl2.CLAMP_TO_EDGE]] as const) gl2.texParameteri(gl2.TEXTURE_2D, k, v);
+      return t;
+    }) : [];
+    const v2 = () => !!fg2 && (sRef.current.engine ?? "v2") === "v2";
+    let engWas = "", pairKey2 = "", v2Ready = false, latMs = 0, glErrs = 0;
+    const fg2Settings = (): FramegenV2Settings => {
+      const S = sRef.current;
+      return { ...DEFAULT_FG2, occlusionStrictness: S.occl ?? 0.5, ghostSuppression: S.ghost ?? 5, characterLock: S.charLock ?? 0.015, sharpen: S.sharpen,
+        hudAuto: S.hudAuto ?? true, hudZones: (S.hudZones ?? GTA_HUD_ZONES) as HudZone[], searchRange: S.searchRange ?? 10, temporalPredictor: S.temporal ?? true,
+        flowSmoothing: S.flowSmooth ?? true, debugView: (S.debugView ?? 0) as FramegenV2Settings["debugView"], blur: S.blur ?? 0 };
+    };
+    log(`frame gen v2 ${fg2 ? "ready" : "not available"}`);
     // 96x54 sample split into 12x6 areas: a frame counts as new when any one area changed, so small
     // movement (a walking character far away) is not mistaken for a repeated frame.
     const SW = 96, SH = 54, GX = 12, GY = 6;
@@ -179,8 +204,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     const sent: number[] = [], uniq: number[] = [], out: number[] = [], dts: number[] = [], raf1: number[] = [], gaps: number[] = [];
     let lastOut = 0, diagSent = 0;
     // shownAt: when the newest real frame started being shown; period: time each real frame is shown.
-    let shownAt = 0, period = 33.3, realN = 0, stagedAt = 0, srcN = 30, nextAt = 0, spinning = false, paced = 0, lateN = 0;
-    const mc = new MessageChannel();
+    let shownAt = 0, period = 33.3, realN = 0, stagedAt = 0, srcN = 30, paced = 0, lateN = 0;
     // 1% low: the slowest 1% of frame-to-frame gaps on screen over the last few seconds.
     const shown = (now: number) => { if (lastOut && now - lastOut < 500) { gaps.push(now - lastOut); if (gaps.length > 600) gaps.shift(); } lastOut = now; out.push(now); };
     const low1 = () => { if (gaps.length < 20) return 0; const q = gaps.slice().sort((x, y) => y - x); return 1000 / q[Math.floor(q.length / 100)]; };
@@ -191,7 +215,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     // frames within 3 seconds, it falls back to RTX alone and says so on the counter.
     const rv = rtxV.current;
     let gen: any = null, genW: any = null, capTrack: any = null, rtxFail = false, rtxWas = false, rtxSince = 0, rtxFrames = 0;
-    const rtxFg = () => { const S = sRef.current; return !!S.vsr && S.enabled && (S.mult | 0) > 1 && !rtxFail && !!rv; };
+    const rtxFg = () => { const S = sRef.current; return !!S.vsr && S.enabled && fgOn(S.mult) && !rtxFail && !!rv; };
     // Canvas capture: the fallback when the track generator can't make video frames on this PC.
     let seenTok = 0;
     const watchRtx = () => { if (!rv) return; const tok = ++seenTok; rv.requestVideoFrameCallback(function seen() { if (tok !== seenTok) return; rtxFrames++; rv.requestVideoFrameCallback(seen); }); };
@@ -291,12 +315,22 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         if (direct()) shown(now);
         if (!direct()) {
           try {
+            if (v2() && fg2) {
+              // v2: upload into a free slot, build its motion pyramid, and queue it on the media clock.
+              const slot = pacer.freeSlot();
+              gl2.bindTexture(gl2.TEXTURE_2D, ftex[slot]); gl2.pixelStorei(gl2.UNPACK_FLIP_Y_WEBGL, false);
+              gl2.texImage2D(gl2.TEXTURE_2D, 0, gl2.RGBA8, gl2.RGBA, gl2.UNSIGNED_BYTE, video);
+              fg2.resize(video.videoWidth, video.videoHeight, curW || video.videoWidth, curH || video.videoHeight);
+              fg2.buildPyramid(slot, ftex[slot]);
+              const sec = typeof rtp === "number" ? rtpClock.toSeconds(rtp) : typeof meta?.mediaTime === "number" ? meta.mediaTime : now / 1000;
+              pacer.push(slot, sec, now, cut); realN++;
+            }
             // Frame pacing: hold the new real frame and show it on an even clock (see paint()).
-            if (sRef.current.pace) { if (fg.stage(video, cut, (mixOf(sRef.current) & MIX_TRACK) !== 0)) { realN++; lateN++; shownAt = now; period = 1000 / srcN; } stagedAt = now; }
+            else if (sRef.current.pace) { if (fg.stage(video, cut, (mixOf(sRef.current) & MIX_TRACK) !== 0)) { realN++; lateN++; shownAt = now; period = 1000 / srcN; } stagedAt = now; }
             else { fg.push(video, cut, (mixOf(sRef.current) & MIX_TRACK) !== 0); shownAt = now; period = uMs; realN++; }
           } catch (e) { reportGta6Error("own player layer", e); }
         }
-        else fg.reset();
+        else { fg.reset(); pacer.reset(); fg2?.reset(); v2Ready = false; }
       }
       video.requestVideoFrameCallback(onFrame);
     };
@@ -313,7 +347,8 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       if (now - diagAt > 10000 && video) {
         if (diagAt) {
           const q = diagMotion.slice().sort((x, y) => x - y), at = (f: number) => q.length ? q[Math.min(q.length - 1, Math.floor(q.length * f))] : 0;
-          log(`frames last 10 s: Xbox sent ${diagSent}, shown ${recent(out, now)} FPS${sRef.current.pace ? `, pacing moved ${paced} frames, ${lateN} late` : ""}, ${diagNew} new (${diagEarly} right after another), ${diagDup} repeated, cadence ${slotSrc} slot ${par} ${all60 ? "60" : "30"} change ${chg[0].toFixed(1)}/${chg[1].toFixed(1)} resyncs ${resyncs}, change p25 ${at(0.25)} p50 ${at(0.5)} p75 ${at(0.75)} max ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}, ${rtxFg() ? `RTX + ${sRef.current.mult}x mix${mixOf(sRef.current)}, RTX video showed ${rtxFrames}` : sRef.current.vsr ? "RTX" : `${sRef.current.mult}x mix${mixOf(sRef.current)}`}`);
+          if (v2() && glErrs < 5) { const er = gl2.getError(); if (er) { glErrs++; log(`frame gen v2 WebGL error ${er}`); } }
+          log(`frames last 10 s: engine ${v2() ? `v2 (delay about ${Math.round(latMs)} ms, jitter buffer ${sRef.current.jitterMs ?? 6} ms)` : "v1"}, Xbox sent ${diagSent}, shown ${recent(out, now)} FPS${sRef.current.pace ? `, pacing moved ${paced} frames, ${lateN} late` : ""}, ${diagNew} new (${diagEarly} right after another), ${diagDup} repeated, cadence ${slotSrc} slot ${par} ${all60 ? "60" : "30"} change ${chg[0].toFixed(1)}/${chg[1].toFixed(1)} resyncs ${resyncs}, change p25 ${at(0.25)} p50 ${at(0.5)} p75 ${at(0.75)} max ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}, ${rtxFg() ? `RTX + ${sRef.current.mult}x mix${mixOf(sRef.current)}, RTX video showed ${rtxFrames}` : sRef.current.vsr ? "RTX" : `${sRef.current.mult === 0 ? "match screen" : `${sRef.current.mult}x`} ${v2() ? "v2" : `mix${mixOf(sRef.current)}`}`}`);
         }
         diagAt = now; paced = 0; lateN = 0; diagSent = 0; diagMax = 0; diagDup = 0; diagNew = 0; diagEarly = 0; diagMotion.length = 0;
       }
@@ -321,7 +356,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         // Frame pacing: average time between frames on screen and how much it wobbles (lower = smoother).
         const g = gaps.slice(-120); let ftMs = 0, jitterMs = 0;
         if (g.length >= 10) { ftMs = g.reduce((a, b) => a + b, 0) / g.length; jitterMs = Math.sqrt(g.reduce((a, b) => a + (b - ftMs) ** 2, 0) / g.length); }
-        const st = { fps: recent(uniq, now), sent: recent(sent, now), out: recent(out, now), low: low1(), hz, draw: recent(raf1, now), eff: direct() ? 1 : effM, src: srcRes, dst: dstRes, fast: spinning, rtx: rtxFail && sRef.current.vsr ? "failed" : rtxFg() ? "fg" : "", ftMs, jitterMs };
+        const st = { fps: recent(uniq, now), sent: recent(sent, now), out: recent(out, now), low: low1(), hz, draw: recent(raf1, now), eff: direct() ? 1 : effM, src: srcRes, dst: dstRes, fast: false, rtx: rtxFail && sRef.current.vsr ? "failed" : rtxFg() ? "fg" : "", ftMs, jitterMs, eng: v2() ? "v2" : "v1", latMs: v2() ? latMs : 0 };
         setHud(st); statsCb.current?.(st);
         if (video?.videoWidth && dts.length >= 60) {
           const dpr = window.devicePixelRatio || 1, hdr = window.matchMedia?.("(dynamic-range: high)").matches;
@@ -331,7 +366,9 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         if (ca && badgeText.current && now - ca > 2500) { connectedAt.current = 0; setBadge({ until: Date.now() + 10000, text: badgeText.current }); }
       }
       const v = sess.current.player?.getVideoElement?.() as HTMLVideoElement | undefined;
-      if (v && v !== video) { video = v; fg.reset(); prev = null; v.style.opacity = "0.001"; v.requestVideoFrameCallback(onFrame); }
+      const eng = v2() ? "v2" : "v1";
+      if (eng !== engWas) { if (engWas) log(`frame gen engine ${eng}`); engWas = eng; fg.reset(); pacer.reset(); fg2?.reset(); v2Ready = false; pairKey2 = ""; }
+      if (v && v !== video) { video = v; fg.reset(); pacer.reset(); fg2?.reset(); v2Ready = false; prev = null; v.style.opacity = "0.001"; v.requestVideoFrameCallback(onFrame); }
       if (!v) video = null;
       const S = sRef.current;
       if (video && video.videoWidth) {
@@ -374,32 +411,58 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         dstRes = `${w}x${h}`;
       }
       curW = w; curH = h;
-      if (!spinning) paint(now);
-      cv.style.display = fg.frames >= 2 ? "block" : "none";
+      if (v2()) paint2(now); else paint(now);
+      cv.style.display = (v2() ? v2Ready : fg.frames >= 2) ? "block" : "none";
       // RTX + frame gen: the RTX video sits on top; the canvas stays drawn underneath (nearly invisible) so it keeps producing frames.
       // (An empty video is see-through, so the canvas stays visible until the RTX video shows its first frame.)
       cv.style.opacity = both && rtxFrames > 0 ? "0.001" : "1";
       if (rv) rv.style.display = both ? "block" : "none";
-      // Uncapped (Auto-limit off and more frames than the screen refresh): draw each frame at its own
-      // time instead of once per screen refresh, so the generated rate is game FPS x multiplier.
-      if (!S.autoLimit && effWanted() > hz * 1.02 && !spinning) { spinning = true; mc.port2.postMessage(0); }
     };
     let curW = 0, curH = 0;
-    const effWanted = () => srcN * Math.max(1, sRef.current.mult | 0);
+    const snapSrc = (now: number) => { const src = recent(uniq, now) || 30; srcN = Math.abs(src - 30) <= 3 ? 30 : Math.abs(src - 60) <= 4 ? 60 : src; };
+    // v2: one frame per screen refresh, for that refresh's exact moment in game time (165 Hz from a 30 FPS
+    // game = 5.5 per game frame, evenly). The multiplier is a cap (0 = Match screen). Frames beyond the
+    // screen's refresh rate are never shown, so there is no uncapped mode.
+    const paint2 = (now: number) => {
+      const S = sRef.current;
+      if (!video || direct() || !curW || !fg2) return;
+      snapSrc(now);
+      const mult = S.mult | 0;
+      pacer.multiplierCap = mult === 0 ? 0 : mult === 1 ? 1 : mult;
+      pacer.jitterBufferMs = S.jitterMs ?? 6;
+      pacer.onRaf(now);
+      const smp = pacer.sample(now);
+      if (!smp) return;
+      const st = fg2Settings();
+      if (cv.width !== curW || cv.height !== curH) { cv.width = curW; cv.height = curH; }
+      try {
+        fg2.resize(video.videoWidth, video.videoHeight, curW, curH);
+        if (smp.a !== smp.b && smp.key !== pairKey2) { if (!smp.cut) fg2.estimate(smp.a, smp.b, ftex[smp.a], ftex[smp.b], st); pairKey2 = smp.key; }
+        const t = smp.a === smp.b ? 0 : smp.t;
+        fg2.render(ftex[smp.a], ftex[smp.b], t, smp.cut ? { ...st, blur: 0 } : st, { fbo: null, w: curW, h: curH, flipY: true });
+        v2Ready = true; latMs = smp.latencyMs;
+        effM = mult === 1 ? 1 : mult === 0 ? Math.round((hz / srcN) * 10) / 10 : Math.min(mult, Math.round((hz / srcN) * 10) / 10);
+        const key = `${smp.key}:${t.toFixed(4)}`;
+        if (key !== lastKey) {
+          lastKey = key; shown(now);
+          if (rtxWas) { try { feed(now); } catch (e) { rtxFail = true; log(`RTX + frame gen feed: ${String(e)}`); } }
+        }
+      } catch (e) { reportGta6Error("frame gen v2", e); }
+    };
     const paint = (now: number) => {
       const S = sRef.current;
       if (!video || direct() || !curW) return;
-      let m = Math.max(1, S.mult | 0);
-      const src = recent(uniq, now) || 30;
+      // v1: 0 = Match screen = 8x capped to the screen. Always capped (frames beyond the refresh are never shown).
+      let m = (S.mult | 0) === 0 ? 8 : Math.max(1, S.mult | 0);
       // Measured rates wobble (30 can read as 31), so snap to the console's real 30/60 first;
       // otherwise 2x would switch itself off on a 60 Hz monitor.
-      srcN = Math.abs(src - 30) <= 3 ? 30 : Math.abs(src - 60) <= 4 ? 60 : src;
-      if (S.autoLimit && m > 1 && srcN * m > hz * 1.02) m = Math.max(1, Math.floor((hz * 1.02) / srcN));
+      snapSrc(now);
+      if (m > 1 && srcN * m > hz * 1.02) m = Math.max(1, Math.floor((hz * 1.02) / srcN));
       effM = m;
       if (S.pace) {
         // Frame pacing: real frames arrive unevenly (17 ms, 50 ms...). Show each one exactly one game
         // frame after the last, on the same clock, so the in-between frames are evenly spaced too.
-        const P = 1000 / srcN, due = shownAt + P, half = spinning ? 0.5 : 500 / hz;
+        const P = 1000 / srcN, due = shownAt + P, half = 500 / hz;
         // Lowest delay with pacing: only frames that come in far too early (bunched up) are held back,
         // and only until about 1/3 of a game frame before their slot, so pacing adds much less delay.
         const early = S.lowDelay ? Math.max(half, P * 0.35) : half;
@@ -413,9 +476,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       if (fg.frames < 2) return;
       // Each real frame is shown as m steps (1/m ... m/m); the screen FPS counts each step once.
       const step = m > 1 ? Math.min(m, Math.max(1, Math.ceil(((now - shownAt) / period) * m - 1e-4))) : 1;
-      nextAt = step < m ? shownAt + (step * period) / m : now + 2;
       const key = realN + ":" + step;
-      if (spinning && key === lastKey) return;
       try { fg.render({ t: step / m, mix: mixOf(S), blur: S.blur ?? 0, sharpen: S.sharpen, w: curW, h: curH, videoW: video.videoWidth, videoH: video.videoHeight }); }
       catch (e) { reportGta6Error("own player layer", e); }
       if (key !== lastKey) {
@@ -423,16 +484,9 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         if (rtxWas) { try { feed(now); } catch (e) { rtxFail = true; log(`RTX + frame gen feed: ${String(e)}`); } }
       }
     };
-    mc.port1.onmessage = () => {
-      const S = sRef.current;
-      if (S.autoLimit || direct() || !video || effWanted() <= hz * 1.02) { spinning = false; return; }
-      paint(performance.now());
-      const wait = nextAt - performance.now();
-      if (wait > 4) window.setTimeout(() => mc.port2.postMessage(0), wait - 3); else mc.port2.postMessage(0);
-    };
     raf = requestAnimationFrame(draw);
     return () => {
-      cancelAnimationFrame(raf); spinning = false; mc.port1.onmessage = null; mc.port1.close(); fg.destroy();
+      cancelAnimationFrame(raf); fg.destroy(); try { fg2?.dispose(); ftex.forEach(t => gl2.deleteTexture(t)); } catch { /* context gone */ }
       try { genW?.close?.(); gen?.stop?.(); capTrack?.stop?.(); } catch { /* already stopped */ }
       if (rv) rv.srcObject = null;
     };
@@ -450,6 +504,13 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     unfreeze: () => { const v = sess.current.player?.getVideoElement?.() as HTMLVideoElement | undefined; void v?.play().catch(() => {}); try { sess.current.player?._channels?.control?.requestKeyframeRequest?.(true); } catch { /* optional */ } box.current?.focus(); },
     fullscreen: on => { if (on) void box.current?.requestFullscreen().catch(e => reportGta6Error("fullscreen", e)); else if (document.fullscreenElement) void document.exitFullscreen(); },
     controller: on => { padOn.current = on; },
+    // A still picture of the stream for the HUD zone editor (the video element itself, not the canvas).
+    snapshot: () => {
+      const v = sess.current.player?.getVideoElement?.() as HTMLVideoElement | undefined;
+      if (!v?.videoWidth) return null;
+      const c = document.createElement("canvas"); c.width = 640; c.height = Math.round((640 * v.videoHeight) / v.videoWidth);
+      try { c.getContext("2d")!.drawImage(v, 0, 0, c.width, c.height); return c.toDataURL("image/jpeg", 0.8); } catch { return null; }
+    },
   }), [start, cleanup, onStatus]);
 
   return (

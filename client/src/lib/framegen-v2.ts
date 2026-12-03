@@ -1,0 +1,811 @@
+// framegen-v2.ts — Opti Gods frame generation, v2 (design from Claude, wired in by Opti Gods).
+// WebGL2 only (needs EXT_color_buffer_float). Source-agnostic: takes WebGL textures only, so the same
+// engine works for Xbox and (later) PlayStation Remote Play.
+//
+// Opti Gods changes to the original: output-size changes no longer throw away the motion data,
+// reset() for a new stream, motion blur (RSMB style) along the chosen motion, and the pacer keeps a
+// frame id (slots are reused) and a scene-cut flag per frame.
+//
+// What changes vs v1:
+//  1. Two flow fields (A→B and B→A) instead of one symmetric field, so every generated pixel can be
+//     checked for occlusion (forward-backward consistency). This is the main fix for ghosting/halos
+//     around the character and legs vanishing.
+//  2. Temporal predictor: last pair's flow seeds this pair's search. Camera turns are continuous, so
+//     fast pans that exceed the search range get locked on anyway.
+//  3. Texture-aware search: flat areas (road, sky) and compression blocks lean on neighbours instead of
+//     returning noise. Confidence-weighted, edge-aware flow smoothing replaces the 3x3 median.
+//  4. HUD protection: an auto mask (pixels that stay static while the world moves) plus fixed zones.
+//     HUD pixels are crossfaded in place, never warped.
+//  5. Ghost suppression: where the match is poor, blending goes to the nearer frame instead of a
+//     50/50 double image.
+//  6. Real frames go through the exact same resample + sharpen as generated ones → no sharpness pulse.
+//  7. DisplayPacer: t is computed from the real vsync time, not a fixed step, so any refresh rate
+//     (165 Hz / 30 fps = 5.5x) is perfectly even. The 2x–8x multiplier becomes a cap.
+
+// ───────────────────────────────── shaders ─────────────────────────────────
+
+const VS = `#version 300 es
+out vec2 v_uv;
+void main() {
+  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  v_uv = p;
+  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}`;
+
+// Luma downsample. Level 0 reads RGBA video, others read R8 luma. 4 bilinear taps = box filter,
+// which also knocks down H.264/H.265 block noise before the search.
+const FS_LUMA = `#version 300 es
+precision highp float;
+uniform sampler2D u_src;
+uniform vec2 u_dstTexel;
+uniform int u_isColor;
+in vec2 v_uv;
+out vec4 o;
+float L(vec2 uv) {
+  vec4 c = texture(u_src, uv);
+  return u_isColor == 1 ? dot(c.rgb, vec3(0.299, 0.587, 0.114)) : c.r;
+}
+void main() {
+  vec2 d = u_dstTexel * 0.25;
+  float l = 0.25 * (L(v_uv + vec2(-d.x, -d.y)) + L(v_uv + vec2(d.x, -d.y)) +
+                    L(v_uv + vec2(-d.x,  d.y)) + L(v_uv + vec2(d.x,  d.y)));
+  o = vec4(l, 0.0, 0.0, 1.0);
+}`;
+
+// Hierarchical block search, one direction (cur → ref). Flow stored in UV units (resolution-free).
+// Output: xy = vector, z = SAD of best match (lower = more confident), w = flatness.
+const FS_SEARCH = `#version 300 es
+precision highp float;
+uniform sampler2D u_cur;
+uniform sampler2D u_ref;
+uniform sampler2D u_coarse;
+uniform sampler2D u_temporal;
+uniform vec2 u_texel;
+uniform int u_coarsest;
+uniform int u_range;
+uniform int u_half;
+uniform int u_useTemporal;
+uniform float u_lambda;
+in vec2 v_uv;
+out vec4 o;
+
+float g_lam;
+vec2 g_pred;
+
+const vec2 RING[8] = vec2[8](vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0),
+                             vec2(1.0, 1.0), vec2(-1.0, 1.0), vec2(1.0, -1.0), vec2(-1.0, -1.0));
+
+float sad(vec2 v) {
+  float s = 0.0;
+  for (int j = -u_half; j < u_half; j++) {
+    for (int i = -u_half; i < u_half; i++) {
+      vec2 off = (vec2(float(i), float(j)) + 0.5) * u_texel;
+      s += abs(texture(u_cur, v_uv + off).r - texture(u_ref, v_uv + off + v).r);
+    }
+  }
+  vec2 q = v_uv + v;
+  float oob = (q.x < 0.0 || q.y < 0.0 || q.x > 1.0 || q.y > 1.0) ? 0.25 : 0.0;
+  return s / float(4 * u_half * u_half) + oob;
+}
+
+float cost(vec2 v) { return sad(v) + g_lam * length((v - g_pred) / u_texel); }
+
+void main() {
+  float m = 0.0, m2 = 0.0;
+  for (int j = -u_half; j < u_half; j++) {
+    for (int i = -u_half; i < u_half; i++) {
+      float l = texture(u_cur, v_uv + (vec2(float(i), float(j)) + 0.5) * u_texel).r;
+      m += l; m2 += l * l;
+    }
+  }
+  float n = float(4 * u_half * u_half);
+  m /= n;
+  float sd = sqrt(max(m2 / n - m * m, 0.0));
+  float flatness = 1.0 - smoothstep(0.01, 0.05, sd);
+  // Flat patches can't be matched reliably: make them follow their neighbours/predictor.
+  g_lam = u_lambda * (1.0 + 10.0 * flatness);
+
+  vec2 temporal = u_useTemporal == 1 ? texture(u_temporal, v_uv).xy : vec2(0.0);
+  vec2 best;
+  float bc;
+
+  if (u_coarsest == 1) {
+    g_pred = temporal;
+    g_lam *= 0.25;
+    best = vec2(0.0);
+    bc = cost(best);
+    for (int j = -u_range; j <= u_range; j++) {
+      for (int i = -u_range; i <= u_range; i++) {
+        vec2 v = vec2(float(i), float(j)) * u_texel;
+        float c = cost(v);
+        if (c < bc) { bc = c; best = v; }
+      }
+    }
+    // Second window around last pair's motion: catches pans faster than the search range.
+    if (u_useTemporal == 1) {
+      for (int j = -2; j <= 2; j++) {
+        for (int i = -2; i <= 2; i++) {
+          vec2 v = temporal + vec2(float(i), float(j)) * u_texel;
+          float c = cost(v);
+          if (c < bc) { bc = c; best = v; }
+        }
+      }
+    }
+  } else {
+    vec2 c0 = texture(u_coarse, v_uv).xy;
+    g_pred = c0;
+    vec2 cand[7];
+    cand[0] = c0;
+    cand[1] = texture(u_coarse, v_uv + vec2( 2.0, 0.0) * u_texel).xy;
+    cand[2] = texture(u_coarse, v_uv + vec2(-2.0, 0.0) * u_texel).xy;
+    cand[3] = texture(u_coarse, v_uv + vec2(0.0,  2.0) * u_texel).xy;
+    cand[4] = texture(u_coarse, v_uv + vec2(0.0, -2.0) * u_texel).xy;
+    cand[5] = temporal;
+    cand[6] = vec2(0.0);
+    best = cand[0];
+    bc = cost(best);
+    for (int k = 1; k < 7; k++) {
+      float c = cost(cand[k]);
+      if (c < bc) { bc = c; best = cand[k]; }
+    }
+  }
+
+  // Refinement: two integer rings, then a half-texel ring.
+  for (int it = 0; it < 3; it++) {
+    float stepSize = it < 2 ? 1.0 : 0.5;
+    vec2 center = best;
+    for (int k = 0; k < 8; k++) {
+      vec2 v = center + RING[k] * stepSize * u_texel;
+      float c = cost(v);
+      if (c < bc) { bc = c; best = v; }
+    }
+  }
+
+  o = vec4(best, sad(best), flatness);
+}`;
+
+// Confidence-weighted, edge-aware (joint bilateral) flow smoothing. Kills block-shaped outliers from
+// compression without dragging background motion across the character's silhouette.
+const FS_REFINE = `#version 300 es
+precision highp float;
+uniform sampler2D u_flow;
+uniform sampler2D u_luma;
+uniform vec2 u_texel;
+uniform int u_enable;
+in vec2 v_uv;
+out vec4 o;
+void main() {
+  vec4 c = texture(u_flow, v_uv);
+  if (u_enable == 0) { o = c; return; }
+  float lc = texture(u_luma, v_uv).r;
+  vec2 acc = vec2(0.0);
+  float wsum = 0.0;
+  for (int j = -2; j <= 2; j++) {
+    for (int i = -2; i <= 2; i++) {
+      vec2 uv = v_uv + vec2(float(i), float(j)) * u_texel;
+      vec4 f = texture(u_flow, uv);
+      float l = texture(u_luma, uv).r;
+      float w = exp(-float(i * i + j * j) / 4.5)
+              * exp(-abs(l - lc) * 30.0)
+              / (f.z * 40.0 + 0.02);
+      acc += f.xy * w;
+      wsum += w;
+    }
+  }
+  o = vec4(acc / wsum, c.z, c.w);
+}`;
+
+// Auto HUD mask (half video res, ping-pong). A pixel becomes "HUD" if it has a sharp edge, stays
+// unchanged between frames, while the scene around it is clearly moving. Rises slowly, drops fast.
+const FS_HUD = `#version 300 es
+precision highp float;
+uniform sampler2D u_prev;
+uniform sampler2D u_A;
+uniform sampler2D u_B;
+uniform sampler2D u_coarse;
+uniform vec2 u_videoPx;
+uniform float u_rise;
+uniform float u_fall;
+in vec2 v_uv;
+out vec4 o;
+float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+void main() {
+  vec2 px = 1.0 / u_videoPx;
+  vec3 a = texture(u_A, v_uv).rgb;
+  vec3 d = abs(a - texture(u_B, v_uv).rgb);
+  float diff = max(d.r, max(d.g, d.b));
+  float edge = abs(luma(texture(u_A, v_uv + vec2(px.x, 0.0)).rgb) - luma(texture(u_A, v_uv - vec2(px.x, 0.0)).rgb))
+             + abs(luma(texture(u_A, v_uv + vec2(0.0, px.y)).rgb) - luma(texture(u_A, v_uv - vec2(0.0, px.y)).rgb));
+  float scene = length(texture(u_coarse, v_uv).xy * u_videoPx);
+  float m = texture(u_prev, v_uv).r;
+  if (diff > 0.10) m -= u_fall;
+  else if (diff < 0.03 && edge > 0.12 && scene > 4.0) m += u_rise;
+  o = vec4(clamp(m, 0.0, 1.0), 0.0, 0.0, 1.0);
+}`;
+
+// Interpolation at time t. Super-SloMo style flow-at-t approximation from both flow fields,
+// candidate selection (keeps the character), occlusion-aware blending, HUD hold, Catmull-Rom resample.
+const FS_INTERP = `#version 300 es
+precision highp float;
+uniform sampler2D u_A;
+uniform sampler2D u_B;
+uniform sampler2D u_fwd;
+uniform sampler2D u_bwd;
+uniform sampler2D u_hud;
+uniform vec2 u_videoPx;
+uniform vec2 u_flowTexel;
+uniform float u_t;
+uniform float u_occStrict;
+uniform float u_ghost;
+uniform float u_tieTol;
+uniform int u_hudAuto;
+uniform vec4 u_zones[4];
+uniform int u_zoneCount;
+uniform int u_uploadFlipY;
+uniform int u_debug;
+uniform float u_blur;
+in vec2 v_uv;
+out vec4 o;
+
+float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+
+vec4 catmull(sampler2D tex, vec2 uv) {
+  vec2 size = u_videoPx;
+  vec2 sp = uv * size;
+  vec2 tp1 = floor(sp - 0.5) + 0.5;
+  vec2 f = sp - tp1;
+  vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+  vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+  vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+  vec2 w3 = f * f * (-0.5 + 0.5 * f);
+  vec2 w12 = w1 + w2;
+  vec2 t0 = (tp1 - 1.0) / size;
+  vec2 t3 = (tp1 + 2.0) / size;
+  vec2 t12 = (tp1 + w2 / w12) / size;
+  vec4 r = texture(tex, vec2(t0.x,  t0.y))  * w0.x  * w0.y
+         + texture(tex, vec2(t12.x, t0.y))  * w12.x * w0.y
+         + texture(tex, vec2(t3.x,  t0.y))  * w3.x  * w0.y
+         + texture(tex, vec2(t0.x,  t12.y)) * w0.x  * w12.y
+         + texture(tex, vec2(t12.x, t12.y)) * w12.x * w12.y
+         + texture(tex, vec2(t3.x,  t12.y)) * w3.x  * w12.y
+         + texture(tex, vec2(t0.x,  t3.y))  * w0.x  * w3.y
+         + texture(tex, vec2(t12.x, t3.y))  * w12.x * w3.y
+         + texture(tex, vec2(t3.x,  t3.y))  * w3.x  * w3.y;
+  return clamp(r, 0.0, 1.0);
+}
+
+float matchErr(vec2 p, vec2 a, vec2 b) {
+  vec2 px = 2.0 / u_videoPx;
+  float e = abs(luma(texture(u_A, p + a).rgb) - luma(texture(u_B, p + b).rgb));
+  e += abs(luma(texture(u_A, p + a + vec2(px.x, 0.0)).rgb) - luma(texture(u_B, p + b + vec2(px.x, 0.0)).rgb));
+  e += abs(luma(texture(u_A, p + a - vec2(px.x, 0.0)).rgb) - luma(texture(u_B, p + b - vec2(px.x, 0.0)).rgb));
+  e += abs(luma(texture(u_A, p + a + vec2(0.0, px.y)).rgb) - luma(texture(u_B, p + b + vec2(0.0, px.y)).rgb));
+  e += abs(luma(texture(u_A, p + a - vec2(0.0, px.y)).rgb) - luma(texture(u_B, p + b - vec2(0.0, px.y)).rgb));
+  return e * 0.2;
+}
+
+// 1 = pixel at qa in frame A is visible in B too (A→B then B→A returns home).
+float visA(vec2 qa) {
+  vec2 f = texture(u_fwd, qa).xy;
+  vec2 g = texture(u_bwd, qa + f).xy;
+  float d = length((f + g) * u_videoPx);
+  float thr = mix(6.0, 2.0, u_occStrict) + 0.06 * length(f * u_videoPx);
+  return 1.0 - smoothstep(thr, thr * 2.5, d);
+}
+float visB(vec2 qb) {
+  vec2 g = texture(u_bwd, qb).xy;
+  vec2 f = texture(u_fwd, qb + g).xy;
+  float d = length((f + g) * u_videoPx);
+  float thr = mix(6.0, 2.0, u_occStrict) + 0.06 * length(g * u_videoPx);
+  return 1.0 - smoothstep(thr, thr * 2.5, d);
+}
+
+const vec2 OFFS[9] = vec2[9](vec2(0.0), vec2(2.0, 0.0), vec2(-2.0, 0.0), vec2(0.0, 2.0), vec2(0.0, -2.0),
+                             vec2(6.0, 0.0), vec2(-6.0, 0.0), vec2(0.0, 6.0), vec2(0.0, -6.0));
+
+void main() {
+  vec2 uv = v_uv;
+  vec2 uvTop = u_uploadFlipY == 1 ? vec2(uv.x, 1.0 - uv.y) : uv;
+
+  // HUD weight: auto mask (dilated a little) + fixed zones.
+  float hud = 0.0;
+  if (u_hudAuto == 1) {
+    vec2 hp = 2.0 / u_videoPx;
+    float h = texture(u_hud, uv).r;
+    h = max(h, texture(u_hud, uv + vec2(hp.x, 0.0)).r);
+    h = max(h, texture(u_hud, uv - vec2(hp.x, 0.0)).r);
+    h = max(h, texture(u_hud, uv + vec2(0.0, hp.y)).r);
+    h = max(h, texture(u_hud, uv - vec2(0.0, hp.y)).r);
+    hud = smoothstep(0.35, 0.8, h);
+  }
+  for (int i = 0; i < 4; i++) {
+    if (i >= u_zoneCount) break;
+    vec4 z = u_zones[i];
+    vec2 e = smoothstep(z.xy, z.xy + 0.004, uvTop) * (1.0 - smoothstep(z.zw - 0.004, z.zw, uvTop));
+    hud = max(hud, e.x * e.y);
+  }
+
+  if (u_debug == 4) { o = vec4(mix(catmull(u_A, uv).rgb * 0.5, vec3(1.0, 0.2, 0.8), hud), 1.0); return; }
+  if (u_debug == 1) {
+    vec2 f = texture(u_fwd, uv).xy * u_videoPx / 40.0;
+    o = vec4(0.5 + 0.5 * clamp(f.x, -1.0, 1.0), 0.5 + 0.5 * clamp(f.y, -1.0, 1.0),
+             0.5 + 0.25 * clamp(length(f), 0.0, 2.0), 1.0);
+    return;
+  }
+
+  // Real frames take the same resample path as generated ones → no sharpness pulse.
+  // (With motion blur on they go through the blur too, so every frame has the same blur.)
+  if (u_blur <= 0.001) {
+    if (u_t <= 0.0001) { o = catmull(u_A, uv); return; }
+    if (u_t >= 0.9999) { o = catmull(u_B, uv); return; }
+  }
+
+  float t = u_t;
+  float errs[10];
+  vec2 fa[10];
+  vec2 fb[10];
+  float mot[10];
+  float bestE = 1e9;
+  for (int k = 0; k < 10; k++) {
+    vec2 f01 = vec2(0.0), f10 = vec2(0.0);
+    if (k < 9) {
+      vec2 q = uv + OFFS[k] * u_flowTexel;
+      f01 = texture(u_fwd, q).xy;
+      f10 = texture(u_bwd, q).xy;
+    }
+    vec2 a = -(1.0 - t) * t * f01 + t * t * f10;           // flow t → A
+    vec2 b = (1.0 - t) * (1.0 - t) * f01 - t * (1.0 - t) * f10; // flow t → B
+    float e = matchErr(uv, a, b);
+    errs[k] = e; fa[k] = a; fb[k] = b;
+    mot[k] = length(f01 * u_videoPx);
+    bestE = min(bestE, e);
+  }
+  // Among near-best candidates, least motion wins (keeps the centred character pinned).
+  int pick = 0;
+  float pickMot = 1e9;
+  for (int k = 0; k < 10; k++) {
+    if (errs[k] <= bestE + u_tieTol && mot[k] < pickMot) { pick = k; pickMot = mot[k]; }
+  }
+
+  vec2 a = fa[pick], b = fb[pick];
+  float err = errs[pick];
+  float vA = 1.0, vB = 1.0;
+  if (pick < 9) { vA = visA(uv + a); vB = visB(uv + b); }
+
+  if (u_debug == 2) { o = vec4(vec3(clamp(err * 8.0, 0.0, 1.0)), 1.0); return; }
+  if (u_debug == 3) { o = vec4(1.0 - vA, 1.0 - vB, 0.0, 1.0); return; }
+
+  // Occlusion-aware weights; poor matches collapse toward the nearer frame instead of ghosting.
+  float conf = 1.0 - smoothstep(0.03, 0.12, err);
+  float kexp = mix(u_ghost, 1.0, conf);
+  float wA = pow((1.0 - t) * vA + 1e-3, kexp);
+  float wB = pow(t * vB + 1e-3, kexp);
+  vec4 col = (catmull(u_A, uv + a) * wA + catmull(u_B, uv + b) * wB) / (wA + wB);
+
+  // Motion blur along the motion (like RSMB): 5 samples over a window of u_blur * 0.5 game frames
+  // around t, each placed and weighted the same way as the main sample.
+  if (u_blur > 0.001 && pick < 9) {
+    vec2 q = uv + OFFS[pick] * u_flowTexel;
+    vec2 f01 = texture(u_fwd, q).xy, f10 = texture(u_bwd, q).xy;
+    vec4 acc = vec4(0.0);
+    for (int k = 0; k < 5; k++) {
+      float tk = clamp(t + (float(k) - 2.0) * 0.125 * u_blur, 0.0, 1.0);
+      vec2 ak = -(1.0 - tk) * tk * f01 + tk * tk * f10;
+      vec2 bk = (1.0 - tk) * (1.0 - tk) * f01 - tk * (1.0 - tk) * f10;
+      float ka = pow((1.0 - tk) * vA + 1e-3, kexp), kb = pow(tk * vB + 1e-3, kexp);
+      acc += (texture(u_A, uv + ak) * ka + texture(u_B, uv + bk) * kb) / (ka + kb);
+    }
+    col = mix(col, acc * 0.2, clamp(u_blur * 1.5, 0.0, 1.0));
+  }
+
+  if (hud > 0.0) {
+    vec4 still = mix(catmull(u_A, uv), catmull(u_B, uv), t);
+    col = mix(col, still, hud);
+  }
+  o = col;
+}`;
+
+// CAS-style sharpen, applied to EVERY output frame (real and generated).
+const FS_CAS = `#version 300 es
+precision highp float;
+uniform sampler2D u_src;
+uniform vec2 u_texel;
+uniform float u_sharp;
+uniform int u_flip;
+in vec2 v_uv;
+out vec4 o;
+void main() {
+  vec2 uv = u_flip == 1 ? vec2(v_uv.x, 1.0 - v_uv.y) : v_uv;
+  vec3 b = texture(u_src, uv + vec2(0.0, -u_texel.y)).rgb;
+  vec3 d = texture(u_src, uv + vec2(-u_texel.x, 0.0)).rgb;
+  vec3 e = texture(u_src, uv).rgb;
+  vec3 f = texture(u_src, uv + vec2(u_texel.x, 0.0)).rgb;
+  vec3 h = texture(u_src, uv + vec2(0.0, u_texel.y)).rgb;
+  vec3 mn = min(e, min(min(b, d), min(f, h)));
+  vec3 mx = max(e, max(max(b, d), max(f, h)));
+  vec3 amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, vec3(1e-4)), 0.0, 1.0));
+  vec3 w = amp * (-1.0 / mix(8.0, 5.0, clamp(u_sharp, 0.0, 1.0))) * step(0.001, u_sharp);
+  o = vec4(clamp((b * w + d * w + f * w + h * w + e) / (1.0 + 4.0 * w), 0.0, 1.0), 1.0);
+}`;
+
+// ───────────────────────────────── settings ─────────────────────────────────
+
+export type HudZone = [x0: number, y0: number, x1: number, y1: number]; // 0..1, origin top-left
+
+export interface FramegenV2Settings {
+  /** 0..1 — higher = treats more pixels as occluded (less ghosting, slightly more nearest-frame snapping). */
+  occlusionStrictness: number;
+  /** 1..8 — how hard poor matches collapse to the nearer frame instead of blending (anti-ghost). */
+  ghostSuppression: number;
+  /** 0..0.05 — candidate tie tolerance; bigger keeps the character pinned more aggressively. */
+  characterLock: number;
+  /** 0..1 — CAS sharpen applied to all frames. */
+  sharpen: number;
+  hudAuto: boolean;
+  hudZones: HudZone[];
+  /** Coarse exhaustive search radius in coarse texels (6..12). 10 ≈ ±320 px at 1080p. */
+  searchRange: number;
+  temporalPredictor: boolean;
+  flowSmoothing: boolean;
+  /** Set true only if you upload frames with UNPACK_FLIP_Y_WEBGL = true. */
+  uploadFlipY: boolean;
+  /** 0 off, 1 flow, 2 match error, 3 occlusion (red = hidden in A, green = hidden in B), 4 HUD mask. */
+  debugView: 0 | 1 | 2 | 3 | 4;
+  /** 0..1 — motion blur along the motion (RSMB style); 0 = off. */
+  blur: number;
+}
+
+/** Starting guesses for a GTA-style HUD (minimap bottom-left, money/wanted top-right). Tune in the UI. */
+export const GTA_HUD_ZONES: HudZone[] = [
+  [0.0, 0.74, 0.22, 1.0],
+  [0.74, 0.0, 1.0, 0.14],
+];
+
+export const DEFAULT_FG2: FramegenV2Settings = {
+  occlusionStrictness: 0.5,
+  ghostSuppression: 5,
+  characterLock: 0.015,
+  sharpen: 0.35,
+  hudAuto: true,
+  hudZones: GTA_HUD_ZONES,
+  searchRange: 10,
+  temporalPredictor: true,
+  flowSmoothing: true,
+  uploadFlipY: false,
+  debugView: 0,
+  blur: 0,
+};
+
+// ───────────────────────────────── engine ─────────────────────────────────
+
+type Tex = { tex: WebGLTexture; fbo: WebGLFramebuffer; w: number; h: number };
+const LEVELS = 4;
+
+export class FramegenV2 {
+  private gl: WebGL2RenderingContext;
+  private progs: Record<string, WebGLProgram> = {};
+  private locs = new Map<WebGLProgram, Map<string, WebGLUniformLocation | null>>();
+  private vao: WebGLVertexArrayObject;
+  private zero: Tex;
+  private pyr: Tex[][] = [];          // [slot][level]  R8 luma
+  private flow: Tex[][] = [[], []];   // [dir][level]   RGBA16F, dir 0 = A→B, 1 = B→A
+  private refined: Tex[][] = [[], []];// [dir][pingpong]
+  private cur = 0;
+  private hud: Tex[] = [];
+  private hudIdx = 0;
+  private mid: Tex | null = null;
+  private hasPrevFlow = false;
+  private vw = 0; private vh = 0; private ow = 0; private oh = 0;
+
+  constructor(gl: WebGL2RenderingContext, private slotCount = 4) {
+    this.gl = gl;
+    if (!gl.getExtension('EXT_color_buffer_float')) throw new Error('FramegenV2: EXT_color_buffer_float missing');
+    this.program('luma', FS_LUMA);
+    this.program('search', FS_SEARCH);
+    this.program('refine', FS_REFINE);
+    this.program('hud', FS_HUD);
+    this.program('interp', FS_INTERP);
+    this.program('cas', FS_CAS);
+    this.vao = gl.createVertexArray()!;
+    this.zero = this.makeTex(1, 1, gl.RGBA16F);
+  }
+
+  /** Call whenever video or output size changes (cheap no-op otherwise). */
+  resize(videoW: number, videoH: number, outW: number, outH: number) {
+    if (videoW === this.vw && videoH === this.vh && outW === this.ow && outH === this.oh) return;
+    if (videoW === this.vw && videoH === this.vh && this.mid) {
+      // Only the window/output size changed: keep the frames' motion data, remake the output texture.
+      this.freeTex(this.mid); this.mid = this.makeTex(outW, outH, this.gl.RGBA8); this.ow = outW; this.oh = outH;
+      return;
+    }
+    this.freeSized();
+    const gl = this.gl;
+    this.vw = videoW; this.vh = videoH; this.ow = outW; this.oh = outH;
+    const sizes: [number, number][] = [];
+    let w = Math.min(480, videoW), h = Math.max(8, Math.round((w * videoH) / videoW));
+    for (let l = 0; l < LEVELS; l++) { sizes.push([w, h]); w = Math.max(8, w >> 1); h = Math.max(8, h >> 1); }
+    for (let s = 0; s < this.slotCount; s++) this.pyr.push(sizes.map(([a, b]) => this.makeTex(a, b, gl.R8)));
+    for (let d = 0; d < 2; d++) {
+      this.flow[d] = sizes.map(([a, b]) => this.makeTex(a, b, gl.RGBA16F));
+      this.refined[d] = [0, 1].map(() => this.makeTex(sizes[0][0], sizes[0][1], gl.RGBA16F));
+    }
+    const hw = Math.ceil(videoW / 2), hh = Math.ceil(videoH / 2);
+    this.hud = [this.makeTex(hw, hh, gl.R8), this.makeTex(hw, hh, gl.R8)];
+    this.mid = this.makeTex(outW, outH, gl.RGBA8);
+    this.hasPrevFlow = false;
+  }
+
+  /** A new stream (or engine switch): the next pair starts without last pair's motion. */
+  reset() { this.hasPrevFlow = false; }
+
+  /** Call once per NEW real game frame, right after uploading it into frameTex[slot]. */
+  buildPyramid(slot: number, frameTex: WebGLTexture) {
+    const gl = this.gl, p = this.use('luma');
+    const levels = this.pyr[slot];
+    for (let l = 0; l < LEVELS; l++) {
+      this.bind(p, 'u_src', 0, l === 0 ? frameTex : levels[l - 1].tex);
+      gl.uniform2f(this.u(p, 'u_dstTexel'), 1 / levels[l].w, 1 / levels[l].h);
+      gl.uniform1i(this.u(p, 'u_isColor'), l === 0 ? 1 : 0);
+      this.draw(levels[l]);
+    }
+  }
+
+  /** Call once when the displayed pair (A,B) changes. */
+  estimate(slotA: number, slotB: number, texA: WebGLTexture, texB: WebGLTexture, s: FramegenV2Settings) {
+    const gl = this.gl;
+    const next = 1 - this.cur;
+    const useTemporal = s.temporalPredictor && this.hasPrevFlow;
+    for (let dir = 0; dir < 2; dir++) {
+      const curP = this.pyr[dir === 0 ? slotA : slotB];
+      const refP = this.pyr[dir === 0 ? slotB : slotA];
+      let p = this.use('search');
+      for (let l = LEVELS - 1; l >= 0; l--) {
+        const coarsest = l === LEVELS - 1;
+        this.bind(p, 'u_cur', 0, curP[l].tex);
+        this.bind(p, 'u_ref', 1, refP[l].tex);
+        this.bind(p, 'u_coarse', 2, coarsest ? this.zero.tex : this.flow[dir][l + 1].tex);
+        this.bind(p, 'u_temporal', 3, useTemporal ? this.refined[dir][this.cur].tex : this.zero.tex);
+        gl.uniform2f(this.u(p, 'u_texel'), 1 / curP[l].w, 1 / curP[l].h);
+        gl.uniform1i(this.u(p, 'u_coarsest'), coarsest ? 1 : 0);
+        gl.uniform1i(this.u(p, 'u_range'), Math.round(s.searchRange));
+        gl.uniform1i(this.u(p, 'u_half'), coarsest ? 3 : 2);
+        gl.uniform1i(this.u(p, 'u_useTemporal'), useTemporal ? 1 : 0);
+        gl.uniform1f(this.u(p, 'u_lambda'), 0.004);
+        this.draw(this.flow[dir][l]);
+      }
+      p = this.use('refine');
+      this.bind(p, 'u_flow', 0, this.flow[dir][0].tex);
+      this.bind(p, 'u_luma', 1, curP[0].tex);
+      gl.uniform2f(this.u(p, 'u_texel'), 1 / curP[0].w, 1 / curP[0].h);
+      gl.uniform1i(this.u(p, 'u_enable'), s.flowSmoothing ? 1 : 0);
+      this.draw(this.refined[dir][next]);
+    }
+    this.cur = next;
+    this.hasPrevFlow = true;
+
+    if (s.hudAuto) {
+      const p = this.use('hud');
+      const dst = this.hud[1 - this.hudIdx];
+      this.bind(p, 'u_prev', 0, this.hud[this.hudIdx].tex);
+      this.bind(p, 'u_A', 1, texA);
+      this.bind(p, 'u_B', 2, texB);
+      this.bind(p, 'u_coarse', 3, this.flow[0][2].tex);
+      gl.uniform2f(this.u(p, 'u_videoPx'), this.vw, this.vh);
+      gl.uniform1f(this.u(p, 'u_rise'), 0.12);
+      gl.uniform1f(this.u(p, 'u_fall'), 0.5);
+      this.draw(dst);
+      this.hudIdx = 1 - this.hudIdx;
+    }
+  }
+
+  /** Render one output frame at time t ∈ [0,1] between A and B (t=0 → A, t=1 → B). */
+  render(texA: WebGLTexture, texB: WebGLTexture, t: number, s: FramegenV2Settings,
+         out: { fbo: WebGLFramebuffer | null; w: number; h: number; flipY: boolean }) {
+    const gl = this.gl;
+    let p = this.use('interp');
+    this.bind(p, 'u_A', 0, texA);
+    this.bind(p, 'u_B', 1, texB);
+    this.bind(p, 'u_fwd', 2, this.refined[0][this.cur].tex);
+    this.bind(p, 'u_bwd', 3, this.refined[1][this.cur].tex);
+    this.bind(p, 'u_hud', 4, this.hud[this.hudIdx].tex);
+    const f0 = this.refined[0][this.cur];
+    gl.uniform2f(this.u(p, 'u_videoPx'), this.vw, this.vh);
+    gl.uniform2f(this.u(p, 'u_flowTexel'), 1 / f0.w, 1 / f0.h);
+    gl.uniform1f(this.u(p, 'u_t'), this.hasPrevFlow ? t : t < 0.5 ? 0 : 1);
+    gl.uniform1f(this.u(p, 'u_occStrict'), s.occlusionStrictness);
+    gl.uniform1f(this.u(p, 'u_ghost'), Math.max(1, s.ghostSuppression));
+    gl.uniform1f(this.u(p, 'u_tieTol'), s.characterLock);
+    gl.uniform1i(this.u(p, 'u_hudAuto'), s.hudAuto ? 1 : 0);
+    const zones = new Float32Array(16);
+    const zc = Math.min(4, s.hudZones.length);
+    s.hudZones.slice(0, 4).forEach((z, i) => zones.set(z, i * 4));
+    gl.uniform4fv(this.u(p, 'u_zones'), zones);
+    gl.uniform1i(this.u(p, 'u_zoneCount'), zc);
+    gl.uniform1i(this.u(p, 'u_uploadFlipY'), s.uploadFlipY ? 1 : 0);
+    gl.uniform1i(this.u(p, 'u_debug'), s.debugView);
+    gl.uniform1f(this.u(p, 'u_blur'), s.debugView ? 0 : Math.max(0, Math.min(1, s.blur)));
+    this.draw(this.mid!);
+
+    p = this.use('cas');
+    this.bind(p, 'u_src', 0, this.mid!.tex);
+    gl.uniform2f(this.u(p, 'u_texel'), 1 / this.mid!.w, 1 / this.mid!.h);
+    gl.uniform1f(this.u(p, 'u_sharp'), s.debugView ? 0 : s.sharpen);
+    gl.uniform1i(this.u(p, 'u_flip'), out.flipY ? 1 : 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo);
+    gl.viewport(0, 0, out.w, out.h);
+    gl.bindVertexArray(this.vao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  dispose() {
+    this.freeSized();
+    const gl = this.gl;
+    this.freeTex(this.zero);
+    Object.values(this.progs).forEach((p) => gl.deleteProgram(p));
+    gl.deleteVertexArray(this.vao);
+  }
+
+  // ── helpers ──
+  private program(name: string, fs: string) {
+    const gl = this.gl;
+    const mk = (type: number, src: string) => {
+      const sh = gl.createShader(type)!;
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(`FramegenV2 ${name}: ${gl.getShaderInfoLog(sh)}`);
+      return sh;
+    };
+    const p = gl.createProgram()!;
+    gl.attachShader(p, mk(gl.VERTEX_SHADER, VS));
+    gl.attachShader(p, mk(gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(`FramegenV2 ${name}: ${gl.getProgramInfoLog(p)}`);
+    this.progs[name] = p;
+  }
+  private use(name: string) {
+    const gl = this.gl, p = this.progs[name];
+    gl.useProgram(p);
+    gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST); gl.disable(gl.SCISSOR_TEST);
+    return p;
+  }
+  private u(p: WebGLProgram, n: string) {
+    let m = this.locs.get(p);
+    if (!m) { m = new Map(); this.locs.set(p, m); }
+    if (!m.has(n)) m.set(n, this.gl.getUniformLocation(p, n));
+    return m.get(n)!;
+  }
+  private bind(p: WebGLProgram, name: string, unit: number, tex: WebGLTexture) {
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.uniform1i(this.u(p, name), unit);
+  }
+  private draw(target: Tex) {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+    gl.viewport(0, 0, target.w, target.h);
+    gl.bindVertexArray(this.vao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+  private makeTex(w: number, h: number, internal: number): Tex {
+    const gl = this.gl;
+    const tex = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, internal, w, h);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const fbo = gl.createFramebuffer()!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    return { tex, fbo, w, h };
+  }
+  private freeTex(t: Tex) { this.gl.deleteTexture(t.tex); this.gl.deleteFramebuffer(t.fbo); }
+  private freeSized() {
+    this.pyr.flat().forEach((t) => this.freeTex(t));
+    this.flow.flat().forEach((t) => this.freeTex(t));
+    this.refined.flat().forEach((t) => this.freeTex(t));
+    this.hud.forEach((t) => this.freeTex(t));
+    if (this.mid) this.freeTex(this.mid);
+    this.pyr = []; this.flow = [[], []]; this.refined = [[], []]; this.hud = []; this.mid = null;
+  }
+}
+
+// ───────────────────────────────── pacing ─────────────────────────────────
+
+/** Unwraps the 32-bit 90 kHz RTP clock from requestVideoFrameCallback metadata into seconds. */
+export class RtpClock {
+  private last = -1;
+  private wraps = 0;
+  toSeconds(rtp: number) {
+    if (this.last >= 0 && rtp < this.last && this.last - rtp > 2 ** 31) this.wraps++;
+    this.last = rtp;
+    return (rtp + this.wraps * 2 ** 32) / 90000;
+  }
+}
+
+/**
+ * Vsync-locked pacing. Each display refresh gets the frame for its own exact moment in game time,
+ * so 30 fps → 165 Hz (5.5x) is perfectly even. Latency = one game frame + jitterBufferMs
+ * (interpolation can never be lower than one game frame).
+ */
+export class DisplayPacer {
+  private frames: { slot: number; ms: number; id: number; cut: boolean }[] = [];
+  private nextId = 1;
+  private offset: number | null = null;
+  private vsync = 1000 / 60;
+  private lastRaf = 0;
+  private deltas: number[] = [];
+  /** Smoothest ≈ 10, Balanced ≈ 6, Lowest delay ≈ 2. */
+  jitterBufferMs = 6;
+  /** 0 = every refresh gets a unique frame; 2..8 = cap generated frames per real frame; 1 = real frames only. */
+  multiplierCap = 0;
+
+  reset() { this.frames = []; this.offset = null; }
+
+  constructor(private slotCount = 4) {}
+
+  /** A slot not referenced by any queued frame — upload the next real frame here. */
+  freeSlot(): number {
+    for (let s = 0; s < this.slotCount; s++) if (!this.frames.some((f) => f.slot === s)) return s;
+    return this.frames[0].slot;
+  }
+
+  push(slot: number, mediaSec: number, arrivalMs: number, cut = false) {
+    const ms = mediaSec * 1000;
+    const off = arrivalMs - ms;
+    // Track the fastest arrival; relax slowly upward so a lasting network delay change is absorbed.
+    this.offset = this.offset === null ? off : Math.min(off, this.offset + 0.05);
+    const last = this.frames[this.frames.length - 1];
+    if (last && ms - last.ms > 250) this.frames = []; // stall/scene jump: restart cleanly
+    this.frames.push({ slot, ms, id: this.nextId++, cut });
+    while (this.frames.length > this.slotCount - 1) this.frames.shift();
+  }
+
+  /** Call at the top of each requestAnimationFrame. */
+  onRaf(now: number) {
+    if (this.lastRaf) {
+      const d = now - this.lastRaf;
+      if (d > 3 && d < 40) {
+        this.deltas.push(d);
+        if (this.deltas.length > 30) this.deltas.shift();
+        const sorted = [...this.deltas].sort((a, b) => a - b);
+        this.vsync = sorted[sorted.length >> 1];
+      }
+    }
+    this.lastRaf = now;
+  }
+
+  get refreshHz() { return 1000 / this.vsync; }
+
+  private get frameMs() {
+    const f = this.frames;
+    if (f.length < 2) return 1000 / 30;
+    const d: number[] = [];
+    for (let i = 1; i < f.length; i++) d.push(f[i].ms - f[i - 1].ms);
+    d.sort((a, b) => a - b);
+    return Math.min(100, Math.max(8, d[d.length >> 1]));
+  }
+
+  /** Which pair to show at the next vblank, and t. Same a/b ⇒ just show a. key changes with every new pair
+   *  (slots are reused, ids are not); cut = B starts a new scene (show the real frames only). */
+  sample(now: number): { a: number; b: number; t: number; key: string; cut: boolean; latencyMs: number } | null {
+    const f = this.frames;
+    if (!f.length || this.offset === null) return null;
+    const latencyMs = this.vsync + this.frameMs + this.jitterBufferMs;
+    if (f.length === 1) return { a: f[0].slot, b: f[0].slot, t: 0, key: `${f[0].id}`, cut: false, latencyMs };
+    const display = now + this.vsync;
+    const target = display - this.offset - this.frameMs - this.jitterBufferMs;
+    for (let i = f.length - 2; i >= 0; i--) {
+      if (target >= f[i].ms || i === 0) {
+        const A = f[i], B = f[i + 1];
+        let t = Math.min(1, Math.max(0, (target - A.ms) / Math.max(1, B.ms - A.ms)));
+        if (this.multiplierCap >= 2) t = Math.floor(t * this.multiplierCap) / this.multiplierCap;
+        else if (this.multiplierCap === 1 || B.cut) t = t >= 0.9999 ? 1 : 0;
+        return { a: A.slot, b: B.slot, t, key: `${A.id}:${B.id}`, cut: B.cut, latencyMs };
+      }
+    }
+    return null;
+  }
+}

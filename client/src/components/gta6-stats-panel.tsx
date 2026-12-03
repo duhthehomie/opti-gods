@@ -9,14 +9,17 @@ export function Gta6StatsPanel({ st, s, side }: { st: Gta6Stats; s: Gta6LayerSet
   const ratio = st.ftMs ? st.jitterMs / st.ftMs : 0;
   const pacing = !st.ftMs ? "Measuring" : ratio < 0.1 ? "Even" : ratio < 0.25 ? "Slightly uneven" : "Uneven";
   const pacingColor = !st.ftMs ? "#ffffff99" : ratio < 0.1 ? "#3ee07a" : ratio < 0.25 ? "#ffcf3d" : "#ff5a6a";
-  const fg = !s.enabled ? "Layer off" : s.vsr && s.mult <= 1 ? "Off (RTX upscaling only)" : s.vsr && st.rtx !== "fg" ? "RTX only (RTX + frame gen could not start)" : st.eff > 1 ? `${st.eff}x ${mixName(mixOf(s))}${st.eff < s.mult ? ` (${s.mult}x capped to ${st.hz} Hz)` : ""}` : "Off";
+  const v2 = st.eng === "v2";
+  const fg = !s.enabled ? "Layer off" : s.vsr && s.mult === 1 ? "Off (RTX upscaling only)" : s.vsr && st.rtx !== "fg" ? "RTX only (RTX + frame gen could not start)" : st.eff > 1
+    ? (v2 ? `v2 ${s.mult === 0 ? "match screen" : `${s.mult}x cap`} (${st.eff}x)` : `${st.eff}x ${mixName(mixOf(s))}${s.mult > 1 && st.eff < s.mult ? ` (${s.mult}x capped to ${st.hz} Hz)` : ""}`) : "Off";
   const up = st.src && st.src === st.dst ? "No upscaling" : s.vsr ? (st.rtx === "fg" ? "Opti Gods frame gen → NVIDIA RTX" : "NVIDIA RTX") : s.enabled ? "Opti Gods" : "Windows stretch";
   const rows: { label: string; value: string; color?: string; testId: string }[] = [
     { label: "Game", value: `${st.fps} FPS`, testId: "text-gta6-panel-game" },
     { label: "1% low", value: st.low ? st.low.toFixed(0) : "–", testId: "text-gta6-panel-low" },
     { label: "Frame gen", value: fg, testId: "text-gta6-panel-fg" },
-    { label: `Pacing ${s.pace ? "ON" : "OFF"}`, value: pacing, color: pacingColor, testId: "text-gta6-panel-pacing" },
+    { label: v2 ? "Pacing v2" : `Pacing ${s.pace ? "ON" : "OFF"}`, value: pacing, color: pacingColor, testId: "text-gta6-panel-pacing" },
     { label: "Frame time", value: st.ftMs ? `${st.ftMs.toFixed(1)} ± ${st.jitterMs.toFixed(1)} ms` : "–", testId: "text-gta6-panel-ft" },
+    ...(v2 && st.latMs ? [{ label: "Added delay", value: `≈ ${Math.round(st.latMs)} ms`, testId: "text-gta6-panel-delay" }] : []),
     { label: st.src ? `${st.src} → ${st.dst || "?"}` : "Picture", value: up, testId: "text-gta6-panel-up" },
   ];
   // Compact box: beside the picture when the window has room on the side, otherwise one short row under it.
@@ -25,7 +28,7 @@ export function Gta6StatsPanel({ st, s, side }: { st: Gta6Stats; s: Gta6LayerSet
       style={{ background: "rgba(29,0,46,.85)", border: "1px solid rgba(180,92,255,.35)", fontFamily: "Consolas, monospace" }}>
       <div className={side ? "flex items-baseline justify-between" : "flex items-baseline gap-1.5"}>
         <span className="text-lg font-black leading-none text-[#ff9a3d]" data-testid="text-gta6-panel-fps">{still ? "Still" : st.out}<span className="ml-1 text-[10px] text-white/60">FPS</span></span>
-        <span className="text-[10px] text-white/60">{st.fast && st.out > st.hz ? `uncapped · screen ${st.hz} Hz` : `${st.hz} Hz screen`}</span>
+        <span className="text-[10px] text-white/60">{`${st.hz} Hz screen`}</span>
       </div>
       {rows.map(r => (
         <div key={r.testId} className={side ? "flex items-baseline justify-between gap-2 text-[11px]" : "flex items-baseline gap-1 text-[11px]"}>
