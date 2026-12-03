@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { useVersionInfo, compareVersions } from "@/hooks/use-auth";
 import { BRAND } from "@/components/branding/assets";
-import { CheckCircle2, Download, RefreshCw } from "lucide-react";
+import { CheckCircle2, Download, RefreshCw, X } from "lucide-react";
+import { UPDATE_DISMISSED_KEY } from "@/hooks/use-update-available";
 import { simpleUpdateNotes } from "@/lib/update-notes";
 import { useInstalledVersion } from "@/hooks/use-installed-version";
 import { checkForUpdate, downloadAndRunInstaller, isNative, performUpdate, type UpdateInfo } from "@/lib/tauri-bridge";
@@ -36,6 +37,8 @@ function NativeUpdateModal() {
       setPhase(null);
       return;
     }
+    // Closed with the X for this version: stay on the current version (Updates tab still offers it).
+    try { if (localStorage.getItem(UPDATE_DISMISSED_KEY) === latestVersion) return; } catch { /* storage unavailable */ }
 
     setDetectedVersion(latestVersion);
     setDetectedNotes(data.notes ?? null);
@@ -90,6 +93,12 @@ function NativeUpdateModal() {
     }
   }
 
+  function closePrompt() {
+    try { localStorage.setItem(UPDATE_DISMISSED_KEY, detectedVersion ?? data?.latestVersion ?? ""); } catch { /* storage unavailable */ }
+    setFadeOut(true);
+    window.setTimeout(() => setDismissed(true), 250);
+  }
+
   function openUpdateCenter() {
     setFadeOut(true);
     window.setTimeout(() => {
@@ -119,6 +128,16 @@ function NativeUpdateModal() {
           className="relative w-[340px] rounded-2xl border border-white/8 bg-zinc-950 shadow-2xl p-6 flex flex-col items-center gap-4"
           style={{ boxShadow: "0 0 60px 0 rgba(220,38,38,0.12), 0 24px 48px rgba(0,0,0,0.7)" }}
         >
+          <button
+            type="button"
+            data-testid="button-update-close"
+            aria-label="Close and stay on this version"
+            title="Stay on this version. You can update any time from the Updates tab."
+            onClick={closePrompt}
+            className="absolute right-3 top-3 flex h-7 w-7 items-center justify-center rounded-full text-zinc-500 transition-colors hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
           {/* Logo */}
           <img
             src={BRAND.goldPng}
@@ -130,10 +149,10 @@ function NativeUpdateModal() {
           <div className="text-center space-y-1">
             <h2 className="text-base font-black text-white tracking-tight">A new Opti Gods build is ready</h2>
             <p className="text-sm text-zinc-400">
-              Required update · v{detectedVersion ?? data?.latestVersion ?? "latest"}
+              New update · v{detectedVersion ?? data?.latestVersion ?? "latest"}
             </p>
             <p className="text-xs text-zinc-600 mt-1">
-              Update now to continue using Opti Gods.
+              Update now, or close this and update later from the Updates tab.
             </p>
           </div>
 
@@ -141,7 +160,7 @@ function NativeUpdateModal() {
             {[
               ["Protected", "Your settings stay intact"],
               ["Verified", "Delivered by Opti Gods"],
-              ["Required", "Keeps every build current"],
+              ["Your choice", "Update now or later"],
             ].map(([label, copy]) => (
               <div key={label} className="rounded-lg border border-white/8 bg-white/[0.02] px-2 py-2 text-center">
                 <p className="text-[9px] font-bold uppercase tracking-wider text-zinc-300">{label}</p>

@@ -24,6 +24,7 @@ import { apiUrl } from "@/lib/api-base";
 import { NATIVE_TOKEN_KEY, NATIVE_ADMIN_KEY, queryClient } from "@/lib/queryClient";
 import { GUEST_MODE_KEY } from "@/pages/welcome";
 import { cn } from "@/lib/utils";
+import { useUpdateAvailable } from "@/hooks/use-update-available";
 import { showLoginError, showLoginSuccess } from "@/lib/auth-feedback";
 import { beginAuthTransition, clearAuthTransition } from "@/lib/auth-transition";
 import { useState, useRef, useCallback, useEffect, useMemo } from "react";
@@ -78,6 +79,7 @@ function clearAdminKey() {
 }
 
 export function AppSidebar() {
+  const updateWaiting = useUpdateAvailable();
   const [location] = useLocation();
   const native = isNative();
   const { tweaks } = useOptimizationStore();
@@ -240,6 +242,8 @@ export function AppSidebar() {
   const renderItem = (item: NavItem, index: number) => {
     const Icon = item.icon;
     const active = isActive(item.url);
+    // Updates tab: red heartbeat glow while a newer version is waiting to be installed.
+    const updateBeat = item.url === "/updates" && !!updateWaiting;
     const isProAccent = item.accent === "pro";
     const isAdminAccent = item.accent === "admin";
     return (
@@ -250,6 +254,7 @@ export function AppSidebar() {
           tabIndex={0}
           className={cn(
             "h-10 transition-all",
+            updateBeat && "og-update-heartbeat text-red-300",
             active && !isAdminAccent && "bg-red-500/10 text-red-300 border-l-2 border-red-500",
             active && isAdminAccent && "bg-purple-500/10 text-purple-300 border-l-2 border-purple-500",
             isProAccent && !active && !isPro && "text-amber-300 hover:text-amber-200",
@@ -272,6 +277,9 @@ export function AppSidebar() {
               "text-zinc-500"
             )} />
             <span className="text-sm font-semibold">{item.title}</span>
+            {updateBeat && (
+              <span className="ml-auto text-[8px] font-bold bg-red-500/20 text-red-300 border border-red-500/40 px-1.5 py-0.5 rounded uppercase tracking-wider" data-testid="badge-update-waiting">v{updateWaiting}</span>
+            )}
             {isProAccent && isPro && (
               <span className="ml-auto text-[8px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/25 px-1.5 py-0.5 rounded uppercase tracking-wider">ON</span>
             )}
