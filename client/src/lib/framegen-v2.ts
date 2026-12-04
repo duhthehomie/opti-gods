@@ -106,7 +106,7 @@ void main() {
   float sd = sqrt(max(m2 / n - m * m, 0.0));
   float flatness = 1.0 - smoothstep(0.01, 0.05, sd);
   // Flat patches can't be matched reliably: make them follow their neighbours/predictor.
-  g_lam = u_lambda * (1.0 + 10.0 * flatness);
+  g_lam = u_lambda * (1.0 + 1.0 * flatness); // 5.2.169: 10x held dim road and sky at zero motion
 
   vec2 temporal = u_useTemporal == 1 ? texture(u_temporal, v_uv).xy : vec2(0.0);
   vec2 best;
@@ -249,6 +249,7 @@ uniform int u_debug;
 uniform float u_blur;
 uniform float u_strength;
 uniform int u_lite;
+uniform float u_pan; // 0 = still scene, 1 = the whole picture is moving
 in vec2 v_uv;
 out vec4 o;
 
@@ -390,10 +391,14 @@ void main() {
   // character pinned).
   float bestNear = 1e9;
   for (int k = 0; k < 10; k++) { if (k < 5 || k == 9) bestNear = min(bestNear, errs[k]); }
+  // 5.2.169: while the camera moves, "least motion" may only break very close ties, and "no motion" has to match
+  // as well as the best. Flat road and night scenes were all "ties", so they were cross-faded in place (ghosting).
+  float tie = u_tieTol * (1.0 - 0.8 * u_pan);
   int pick = 0;
   float pickMot = 1e9;
   for (int k = 0; k < 10; k++) {
-    if ((k < 5 || k == 9) && errs[k] <= bestNear + u_tieTol && mot[k] < pickMot) { pick = k; pickMot = mot[k]; }
+    float lim = bestNear + (k == 9 ? mix(u_tieTol, 0.002, u_pan) : tie);
+    if ((k < 5 || k == 9) && errs[k] <= lim && mot[k] < pickMot) { pick = k; pickMot = mot[k]; }
   }
   // Far ring (6 texels, off with Low-end GPU): only when it matches clearly better, never on "least motion".
   // 5.2.156 log: artifacts came back with Low-end GPU off; motion borrowed from 6 texels away (often the still
@@ -406,7 +411,7 @@ void main() {
   // Menus, the phone and pause-menu fades: when the spot only faded or stayed put, use no motion at all
   // (a clean cross-fade) instead of a guessed motion that makes the picture ripple like water.
   float ez = fadeErr(uv);
-  if (pick != 9 && ez < 0.02 && ez <= errs[pick] + 0.01) { pick = 9; errs[9] = ez; }
+  if (pick != 9 && ez < 0.02 * (1.0 - u_pan) && ez <= errs[pick] + 0.01) { pick = 9; errs[9] = ez; }
   // Ripple guard: neighbouring motion that disagrees a lot (sliding phone, scrolling menu, flat panels)
   // is not trusted; the spot leans to the nearer real frame instead of being warped.
   vec2 vMean = vSum / vN;
@@ -428,6 +433,15 @@ void main() {
   float wA = pow((1.0 - t) * vA + 1e-3, kexp);
   float wB = pow(t * vB + 1e-3, kexp);
   vec4 col = (catmull(u_A, uv + a) * wA + catmull(u_B, uv + b) * wB) / (wA + wB);
+
+  // 5.2.169: where the two moved pictures still disagree, show one of them instead of a double image:
+  // the side that can see the spot, otherwise the nearer real frame.
+  if (pick < 9 && t > 0.0001 && t < 0.9999) {
+    vec3 sa = catmull(u_A, uv + a).rgb, sb = catmull(u_B, uv + b).rgb;
+    float dis = smoothstep(0.08, 0.20, abs(luma(sa) - luma(sb)));
+    bool useA = abs(vA - vB) > 0.2 ? vA > vB : t < 0.5;
+    col = mix(col, vec4(useA ? sa : sb, 1.0), dis);
+  }
 
   // Motion blur (like RSMB): 7 samples in a straight line along this spot's motion, around the made frame,
   // so real and made frames get the same blur (no pulsing). Only where the motion is trusted: a poor match,
@@ -714,7 +728,7 @@ export class FramegenV2 {
         gl.uniform1i(this.u(p, 'u_range'), Math.round(s.searchRange));
         gl.uniform1i(this.u(p, 'u_half'), coarsest ? 3 : 2);
         gl.uniform1i(this.u(p, 'u_useTemporal'), useTemporal ? 1 : 0);
-        gl.uniform1f(this.u(p, 'u_lambda'), 0.004);
+        gl.uniform1f(this.u(p, 'u_lambda'), 0.001);
         this.draw(this.flow[dir][l]);
       }
       p = this.use('refine');
@@ -785,6 +799,7 @@ export class FramegenV2 {
     gl.uniform1i(this.u(p, 'u_debug'), s.debugView);
     gl.uniform1f(this.u(p, 'u_blur'), s.debugView ? 0 : Math.max(0, Math.min(1, s.blur)));
     gl.uniform1i(this.u(p, 'u_lite'), s.lite ? 1 : 0);
+    gl.uniform1f(this.u(p, 'u_pan'), smooth(4, 16, this.lastStats?.motionPx ?? 0));
     gl.uniform1f(this.u(p, 'u_strength'), s.adaptiveStrength === false ? 1 : this.strength);
     this.draw(this.mid!);
 
@@ -963,6 +978,9 @@ export class DisplayPacer {
   private frames: { slot: number; ms: number; id: number; cut: boolean }[] = [];
   private nextId = 1;
   private offset: number | null = null;
+  /** 5.2.169: arrival offsets of the last 3 s, so a lasting delay change is absorbed in seconds, not half a minute. */
+  private recent: { at: number; off: number }[] = [];
+  private lastTarget = -Infinity;
   private vsync = 1000 / 60;
   private lastRaf = 0;
   private deltas: number[] = [];
@@ -1004,7 +1022,7 @@ export class DisplayPacer {
   /** Uncapped mode (screen sync off): there is no refresh to wait for, so use this frame time instead (0 = measure). */
   fixedVsyncMs = 0;
 
-  reset() { this.frames = []; this.offset = null; }
+  reset() { this.frames = []; this.offset = null; this.recent = []; this.lastTarget = -Infinity; }
 
   constructor(private slotCount = 4) {}
 
@@ -1018,14 +1036,19 @@ export class DisplayPacer {
     const ms = mediaSec * 1000;
     const off = arrivalMs - ms;
     // Track the fastest arrival; relax slowly upward so a lasting network delay change is absorbed.
-    this.offset = this.offset === null ? off : Math.min(off, this.offset + 0.05);
+    this.recent.push({ at: arrivalMs, off });
+    while (this.recent.length && arrivalMs - this.recent[0].at > 3000) this.recent.shift();
+    let floor = off;
+    for (const r of this.recent) if (r.off < floor) floor = r.off;
+    // Faster path: take it at once. Slower path: follow at 0.7 ms per frame (about 20 ms per second), no jump.
+    this.offset = this.offset === null ? off : floor < this.offset ? floor : Math.min(floor, this.offset + 0.7);
     // 5.2.168: frames held up by a freeze (over 150 ms late) are left out, so one freeze doesn't raise the delay for
     // the next few seconds.
     const late = off - this.offset;
     if (late <= 150) { this.lateness.push(late); if (this.lateness.length > 90) this.lateness.shift(); }
     if (this.lateness.length >= 30) { const s = [...this.lateness].sort((a, b) => a - b); this.autoMs = s[Math.min(s.length - 1, Math.floor(s.length * this.autoPct))] + 1; }
     const last = this.frames[this.frames.length - 1];
-    if (last && ms - last.ms > 250) this.frames = []; // stall/scene jump: restart cleanly
+    if (last && ms - last.ms > 250) { this.frames = []; this.lastTarget = -Infinity; } // stall/scene jump: restart cleanly
     this.frames.push({ slot, ms, id: this.nextId++, cut });
     while (this.frames.length > this.slotCount - 1) this.frames.shift();
   }
@@ -1086,7 +1109,10 @@ export class DisplayPacer {
     const latencyMs = vs + this.frameMs + this.bufferMs;
     if (f.length === 1) return { a: f[0].slot, b: f[0].slot, t: 0, key: `${f[0].id}`, cut: false, latencyMs };
     const display = now + vs;
-    const target = display - this.offset - this.frameMs - this.bufferMs;
+    let target = display - this.offset - this.frameMs - this.bufferMs;
+    // Never step back in time by a small amount (a clock correction would replay a step).
+    if (target < this.lastTarget && this.lastTarget - target < 50) target = this.lastTarget;
+    this.lastTarget = target;
     const over = target > f[f.length - 1].ms;
     if (over && !this.starving) this.starved++;
     this.starving = over;

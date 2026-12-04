@@ -281,6 +281,10 @@ export default function Gta6Page() {
     if (allowed && native && platform === "xbox") void gta6StreamSettings(pageSettings(s)).catch(() => { /* view not open yet */ });
   }, [s, allowed, native, platform]);
 
+  // Must stay above the `if (!allowed) return` (5.2.168 crash: React #310 when access loads after the first render).
+  // Last Screen check result, shown in the stats panel (Uncapped: frames that really reached the screen).
+  const [scrLast, setScrLast] = useState<{ shown: number; tearing: boolean } | null>(null);
+
   if (!allowed) {
     return (
       <AppLayout>
@@ -361,8 +365,6 @@ export default function Gta6Page() {
   // Screen check (5.2.159): Intel PresentMon (already used by the performance recorder; first use downloads the pinned
   // official tool) measures for 60 s what the WebView2 browser really hands to Windows and how Windows shows it.
   // "Composed" = Windows draws it with the desktop (never above the screen's Hz); "Independent Flip" = the app owns the screen.
-  // Last Screen check result, shown in the stats panel (Uncapped: frames that really reached the screen).
-  const [scrLast, setScrLast] = useState<{ shown: number; tearing: boolean } | null>(null);
   const screenCheck = async () => {
     if (scrOn) return;
     setScrOn(true);

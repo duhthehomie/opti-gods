@@ -254,7 +254,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     let gpuQ: WebGLQuery | null = null;
     // Frames per game frame in this run: Uncapped = 8; in Uncapped mode the chosen multiplier is used as is
     // (no refresh rate limits it), and Max FPS = the screen's refresh rate.
-    const runMult = (mult: number) => mult === UNCAPPED ? 8 : mult === 0 ? Math.max(1, Math.round(hz / Math.max(1, srcN))) : Math.max(1, mult);
+    const runMult = (mult: number) => rtxWas && mult !== 1 ? 2 : mult === UNCAPPED ? 8 : mult === 0 ? Math.max(1, Math.round(hz / Math.max(1, srcN))) : Math.max(1, mult);
     // 5.2.159: the Uncapped clock runs on its own worker thread (pace-clock.worker.ts). If the worker can't start,
     // the old message-channel loop is used.
     let clock: Worker | null = null;
@@ -366,7 +366,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     let chkPhase = 0;
     // RTP step check (log only): if the Xbox's frame steps are not exactly 1500 (e.g. 1501/1502 at 59.94 FPS),
     // rounding rtp / 1500 slips a slot now and then, which would explain the climbing "resyncs".
-    let rtpPrev = -1, rtpOddN = 0, rtpOdd = 0, rtpStepN = 0;
+    let rtpPrev = -1, rtpOddN = 0, rtpOdd = 0, rtpStepN = 0, rtpSlot = 0;
     let lastArrive = 0, rafN = 0, rafT0 = 0, shownT0 = 0, rafNewN = 0;
     // 5.2.164 freeze evidence: WebRTC's network counters every second (packets and data that reached this PC, loss,
     // round trip), so each freeze line can say whether the Xbox stopped sending or the frames were stuck on the way.
@@ -381,6 +381,8 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     const netTimer = window.setInterval(() => {
       const pc = (sess.current.player as any)?._peerConnection as RTCPeerConnection | undefined;
       if (!pc || typeof pc.getStats !== "function" || pc.connectionState !== "connected") return;
+      // 5.2.169: ask WebRTC for the smallest video buffer (a preference; the browser may keep more).
+      for (const rx of pc.getReceivers()) { const r = rx as any; if (rx.track?.kind === "video" && "jitterBufferTarget" in r && r.jitterBufferTarget !== 0) { r.jitterBufferTarget = 0; log("video jitterBufferTarget set to 0"); } }
       void pc.getStats().then(r => {
         let v: any = null, rtt = -1;
         r.forEach((x: any) => { if (x.type === "inbound-rtp" && x.kind === "video") v = x; if (x.type === "candidate-pair" && x.nominated && typeof x.currentRoundTripTime === "number") rtt = x.currentRoundTripTime * 1000; });
@@ -416,13 +418,16 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       lastArrive = now;
       let dup = false, cut = false;
       const rtp = meta?.rtpTimestamp, pf = meta?.presentedFrames;
-      const slot = typeof rtp === "number" ? Math.round(rtp / 1500) : typeof pf === "number" ? pf : -1;
+      // 5.2.169: count slots from the step between frames. The Xbox's steps are never exactly 1500 (1440/1530 in every log),
+      // so rounding the absolute rtp / 1500 can slip a slot.
+      if (typeof rtp === "number" && rtpPrev >= 0) { const d = (rtp - rtpPrev) >>> 0; if (d > 0) rtpSlot += d < 180000 ? Math.max(1, Math.round(d / 1500)) : 1; }
+      const slot = typeof rtp === "number" ? rtpSlot : typeof pf === "number" ? pf : -1;
       if (typeof rtp === "number") {
         if (rtpPrev >= 0) { const dt = (rtp - rtpPrev) >>> 0; if (dt > 0 && dt < 2000) { rtpStepN++; if (dt !== 1500) { rtpOddN++; rtpOdd = dt; } } }
         rtpPrev = rtp;
       }
       const locked = uncappedRun && par >= 0 && slot >= 0;
-      const doCheck = !locked || (chkPhase++ % 12) < 3;
+      const doCheck = !locked || (chkPhase++ % (rtxWas ? 60 : 12)) < 3; // 5.2.169: RTX log, 15-25 ms per check
       try {
         let d: Uint8ClampedArray | null = null;
         if (doCheck) {
@@ -544,7 +549,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           // dropped rising with no loss = this PC's decoder.
           const pc = (sess.current.player as any)?._peerConnection as RTCPeerConnection | undefined;
           if (pc && typeof pc.getStats === "function") void pc.getStats().then(r => r.forEach((x: any) => {
-            if (x.type === "inbound-rtp" && x.kind === "video") log(`rtc: received ${x.framesReceived ?? "?"} decoded ${x.framesDecoded ?? "?"} dropped ${x.framesDropped ?? "?"} lost ${x.packetsLost ?? "?"} nack ${x.nackCount ?? "?"} pli ${x.pliCount ?? "?"} freezes ${x.freezeCount ?? "?"} decode ${typeof x.totalDecodeTime === "number" ? x.totalDecodeTime.toFixed(1) : "?"} s, jitter ${typeof x.jitter === "number" ? Math.round(x.jitter * 1000) : "?"} ms`);
+            if (x.type === "inbound-rtp" && x.kind === "video") log(`rtc: received ${x.framesReceived ?? "?"} decoded ${x.framesDecoded ?? "?"} dropped ${x.framesDropped ?? "?"} lost ${x.packetsLost ?? "?"} nack ${x.nackCount ?? "?"} pli ${x.pliCount ?? "?"} freezes ${x.freezeCount ?? "?"} decode ${typeof x.totalDecodeTime === "number" ? x.totalDecodeTime.toFixed(1) : "?"} s, jitter ${typeof x.jitter === "number" ? Math.round(x.jitter * 1000) : "?"} ms, held in WebRTC avg ${x.jitterBufferEmittedCount ? Math.round(1000 * x.jitterBufferDelay / x.jitterBufferEmittedCount) : "?"} ms since start`);
           })).catch(() => {});
         }
         if (diagAt) { const av = (a: number, n: number) => (n ? (a / n).toFixed(1) : "-");
@@ -672,11 +677,12 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       const mult = S.mult | 0;
       // Uncapped mode: every frame is a fixed step in game time (8x = 8 per game frame), so frames are only
       // made when the step changes, at the chosen rate rather than as fast as the loop spins.
-      pacer.multiplierCap = uncappedRun ? (mult === 1 ? 1 : runMult(mult)) : mult === 0 ? 0 : mult === 1 ? 1 : mult === UNCAPPED ? 8 : mult;
+      pacer.multiplierCap = uncappedRun ? (mult === 1 ? 1 : runMult(mult)) : rtxWas && mult !== 1 ? 2 : mult === 0 ? 0 : mult === 1 ? 1 : mult === UNCAPPED ? 8 : mult;
       pacer.fixedVsyncMs = uncappedRun ? 1000 / (Math.max(1, srcN) * runMult(mult)) : 0;
       pacer.jitterBufferMs = S.jitterMs ?? 6;
       const smoothest = ((S.presets ?? 0) & 1) !== 0;
-      pacer.autoExtraMs = smoothest ? 36 : 12; pacer.autoPct = smoothest ? 0.9 : 0.95;
+      const lowest = ((S.presets ?? 0) & 4) !== 0; // 5.2.169: with both lit, Lowest delay limits the buffer
+      pacer.autoExtraMs = smoothest ? (lowest ? 20 : 36) : 12; pacer.autoPct = smoothest ? 0.9 : 0.95;
       pacer.onRaf(now);
       const dRaf = lastRaf2 ? now - lastRaf2 : 0; lastRaf2 = now;
       // Low-end GPU preset: auto quality never goes above level 2 (L2 = search range 7).
@@ -734,7 +740,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           gl2.deleteQuery(gpuQ); gpuQ = null;
         }
         v2Ready = true; latMs = smp.latencyMs;
-        effM = mult === 1 ? 1 : uncappedRun ? runMult(mult) : mult === UNCAPPED ? 8 : mult === 0 ? Math.round((hz / srcN) * 10) / 10 : Math.min(mult, Math.round((hz / srcN) * 10) / 10);
+        effM = mult === 1 ? 1 : rtxWas ? 2 : uncappedRun ? runMult(mult) : mult === UNCAPPED ? 8 : mult === 0 ? Math.round((hz / srcN) * 10) / 10 : Math.min(mult, Math.round((hz / srcN) * 10) / 10);
         if (pic !== lastKey) {
           lastKey = pic; madeTot++; picDirty = true;
           if (uncSend) shown(now);
