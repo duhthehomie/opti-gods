@@ -102,6 +102,19 @@ export default function Gta6Page() {
   const area = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ w: 640, h: 360 });
   const [areaW, setAreaW] = useState(0);
+  const [areaH, setAreaH] = useState(0);
+  // Height of the stats box when it sits under the picture (tallest seen at this window width), so the picture's
+  // size never depends on where the box is or on how wide its numbers are.
+  const [panelH, setPanelH] = useState(0);
+  const panelW = useRef(0);
+  const sideNow = useRef(false);
+  const panelRo = useRef<ResizeObserver | null>(null);
+  const panelRef = useCallback((el: HTMLDivElement | null) => {
+    panelRo.current?.disconnect(); panelRo.current = null;
+    if (!el) return;
+    const ro = new ResizeObserver(() => { const h = Math.ceil(el.getBoundingClientRect().height); setPanelH(p => (h > p ? h : p)); });
+    ro.observe(el); panelRo.current = ro;
+  }, []);
   const sRef = useRef(s); sRef.current = s;
   // The Xbox view is a separate native window that always draws above the app, so any
   // app popup (update prompt etc., marked data-og-blocks-native) must close it while shown.
@@ -224,7 +237,8 @@ export default function Gta6Page() {
     const a = area.current; if (!a) return;
     const fit = () => {
       const r = a.getBoundingClientRect();
-      setAreaW(r.width);
+      setAreaW(r.width); setAreaH(r.height);
+      if (Math.abs(r.width - panelW.current) > 20) { panelW.current = r.width; setPanelH(0); }
       const w = Math.max(320, Math.min(r.width, (r.height * 16) / 9));
       setBox({ w: Math.floor(w), h: Math.floor((w * 9) / 16) });
     };
@@ -434,7 +448,13 @@ export default function Gta6Page() {
     </>
   );
   // Stats box beside the picture when there is room on the side, so the picture keeps its full height.
-  const statsSide = areaW - box.w >= 440;
+  // 5.2.167: decided from the picture size it would have with the box beside it (full height), not the current
+  // picture. Before, the box under the picture shrank the picture, which made room for the box beside it, which
+  // grew the picture again: the window size flipped between two sizes (1138x640 and 1250x703 on a 1080p screen).
+  const panelOn = ownMode && playing && !fs && !!stats;
+  const fullH = areaH + (panelOn && !sideNow.current ? panelH + 8 : 0);
+  const statsSide = areaW - Math.min(areaW, (fullH * 16) / 9) >= 440;
+  sideNow.current = statsSide;
   const pill = "flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold text-white";
   return (
     <AppLayout>
@@ -522,9 +542,9 @@ export default function Gta6Page() {
                     {!playing && <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-white/60" data-testid="gta6-own-status">{ownStatus}</div>}
                   </div>
                 ) : !usePage ? null : blocked ? "Paused while a popup is open" : null}</div>
-              {ownMode && playing && !fs && stats && statsSide && <div className="absolute left-0 bottom-0 z-10"><Gta6StatsPanel st={stats} s={s} side unc={uncActive} scr={scrLast} /></div>}
+              {panelOn && statsSide && <div className="absolute left-0 bottom-0 z-10"><Gta6StatsPanel st={stats!} s={s} side unc={uncActive} scr={scrLast} /></div>}
             </div>
-            {ownMode && playing && !fs && stats && !statsSide && <Gta6StatsPanel st={stats} s={s} unc={uncActive} scr={scrLast} />}
+            {panelOn && !statsSide && <div ref={panelRef} className="shrink-0 flex justify-center" style={{ minHeight: panelH || undefined }}><Gta6StatsPanel st={stats!} s={s} unc={uncActive} scr={scrLast} /></div>}
             {showSettings && (
             <div className="shrink-0 overflow-auto grid sm:grid-cols-2 gap-4 rounded-2xl p-4" style={{ maxHeight: "36vh", background: "rgba(255,255,255,.04)", border: "1px solid rgba(180,92,255,.35)" }}>
               <div className="sm:col-span-2 flex flex-wrap items-end gap-x-6 gap-y-3" data-testid="gta6-simple-settings">
