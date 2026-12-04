@@ -230,8 +230,10 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     const gl2 = cv.getContext("webgl2") as WebGL2RenderingContext;
     let fg2: FramegenV2 | null = null;
     let ghud: GlHud | null = null, ghudOn = false, ghudFail = false;
-    try { fg2 = new FramegenV2(gl2, 4); } catch (e) { log(`frame gen v2 could not start, using v1: ${String(e)}`); noticeCb.current?.("legacy"); }
-    let pacer = new DisplayPacer(4);
+    // 5.2.168: 6 real frames kept (was 4), so the bigger Smoothest buffer always has an older frame to blend from.
+    const SLOTS = 6;
+    try { fg2 = new FramegenV2(gl2, SLOTS); } catch (e) { log(`frame gen v2 could not start, using v1: ${String(e)}`); noticeCb.current?.("legacy"); }
+    let pacer = new DisplayPacer(SLOTS);
     const rtpClock = new RtpClock();
     // Auto quality: steps the motion search down when the screen misses refreshes (session only, not saved).
     let tuner = new AutoTuner();
@@ -261,7 +263,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     let tickN = 0, tickSum = 0, tickMax = 0;
     const uncCh = new MessageChannel();
     const kick = () => { if (clock) clock.postMessage({ wait: 1 }); else uncCh.port2.postMessage(0); };
-    const mkTex = () => fg2 ? [0, 1, 2, 3].map(() => {
+    const mkTex = () => fg2 ? Array.from({ length: SLOTS }, () => {
       const t = gl2.createTexture()!;
       gl2.bindTexture(gl2.TEXTURE_2D, t);
       for (const [k, v] of [[gl2.TEXTURE_MIN_FILTER, gl2.LINEAR], [gl2.TEXTURE_MAG_FILTER, gl2.LINEAR], [gl2.TEXTURE_WRAP_S, gl2.CLAMP_TO_EDGE], [gl2.TEXTURE_WRAP_T, gl2.CLAMP_TO_EDGE]] as const) gl2.texParameteri(gl2.TEXTURE_2D, k, v);
@@ -371,7 +373,9 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     type NetS = { t: number; pk: number; kb: number; lost: number; pli: number; fr: number; rtt: number };
     const net: NetS[] = []; let lastKfReq = 0, burstAt = 0, burstN = 0, maxRafGap = 0, lastRafAt = 0;
     const askKeyframe = (why: string) => {
-      const now = performance.now(); if (now - lastKfReq < 1000) return; lastKfReq = now;
+      // 5.2.168: at most one every 5 s. Leaq's log: during a bad network patch we asked every 1-2 s; each keyframe is a
+      // very large frame, which adds to the congestion, and the Xbox then dropped the stream from 1080p to 720p.
+      const now = performance.now(); if (now - lastKfReq < 5000) return; lastKfReq = now;
       try { (sess.current.player as any)?._channels?.control?.requestKeyframeRequest?.(true); log(`keyframe asked from the Xbox (${why})`); } catch { /* optional */ }
     };
     const netTimer = window.setInterval(() => {
@@ -383,7 +387,9 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         if (!v) return;
         const cur: NetS = { t: performance.now(), pk: v.packetsReceived ?? 0, kb: (v.bytesReceived ?? 0) / 1024, lost: v.packetsLost ?? 0, pli: v.pliCount ?? 0, fr: v.framesReceived ?? 0, rtt };
         const last = net[net.length - 1];
-        if (last && (cur.lost > last.lost || cur.pli > last.pli)) askKeyframe(cur.lost > last.lost ? `${cur.lost - last.lost} packets lost` : "picture damaged");
+        // The browser already asks the Xbox for a fresh picture itself when one is damaged (pli), and resends small
+        // losses (nack), so only a big loss in one second needs our own request.
+        if (last && cur.lost - last.lost >= 20) askKeyframe(`${cur.lost - last.lost} packets lost`);
         net.push(cur); if (net.length > 8) net.shift();
       }).catch(() => {});
     }, 1000);
@@ -404,7 +410,8 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         const gap = now - lastArrive, rtpNow = meta?.rtpTimestamp;
         const rtpJump = typeof rtpNow === "number" && rtpPrev >= 0 ? Math.round(((rtpNow - rtpPrev) >>> 0) / 90) : -1;
         log(`freeze: no video for ${Math.round(gap)} ms; Xbox picture clock moved ${rtpJump >= 0 ? `${rtpJump} ms` : "?"} (${rtpJump < 0 ? "unknown" : rtpJump < 100 ? "the Xbox's picture itself paused, e.g. the console or game hitched" : "the Xbox's picture kept going but its frames never arrived"}); page loop longest pause ${Math.round(maxRafGap)} ms; ${netText()}`);
-        burstAt = now; burstN = 0; askKeyframe("after a freeze");
+        // Only when frames were lost on the way: if the Xbox's own picture paused, nothing is missing.
+        burstAt = now; burstN = 0; if (rtpJump < 0 || rtpJump >= 100) askKeyframe("after a freeze");
       }
       lastArrive = now;
       let dup = false, cut = false;
@@ -668,6 +675,8 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       pacer.multiplierCap = uncappedRun ? (mult === 1 ? 1 : runMult(mult)) : mult === 0 ? 0 : mult === 1 ? 1 : mult === UNCAPPED ? 8 : mult;
       pacer.fixedVsyncMs = uncappedRun ? 1000 / (Math.max(1, srcN) * runMult(mult)) : 0;
       pacer.jitterBufferMs = S.jitterMs ?? 6;
+      const smoothest = ((S.presets ?? 0) & 1) !== 0;
+      pacer.autoExtraMs = smoothest ? 36 : 12; pacer.autoPct = smoothest ? 0.9 : 0.95;
       pacer.onRaf(now);
       const dRaf = lastRaf2 ? now - lastRaf2 : 0; lastRaf2 = now;
       // Low-end GPU preset: auto quality never goes above level 2 (L2 = search range 7).
@@ -800,8 +809,8 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       if (glDead) return;
       try {
         fg = new FrameGen(cv);
-        try { fg2 = new FramegenV2(gl2, 4); } catch (e) { fg2 = null; log(`frame gen v2 could not restart, using v1: ${String(e)}`); noticeCb.current?.("legacy"); }
-        ftex = mkTex(); pacer = new DisplayPacer(4); starvedD = 0; tuner = new AutoTuner(); tunerLevelWas = 0;
+        try { fg2 = new FramegenV2(gl2, SLOTS); } catch (e) { fg2 = null; log(`frame gen v2 could not restart, using v1: ${String(e)}`); noticeCb.current?.("legacy"); }
+        ftex = mkTex(); pacer = new DisplayPacer(SLOTS); starvedD = 0; tuner = new AutoTuner(); tunerLevelWas = 0;
         pairKey2 = ""; v2Ready = false; lastKey = ""; prev = null; glLost = false;
         log("WebGL context restored: frame generation is back");
       } catch (e) { glDead = true; reportGta6Error("restore frame generation after a graphics reset (the Xbox picture stays shown directly)", e); }
@@ -815,7 +824,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     const onVis = () => {
       if (document.hidden) { cancelAnimationFrame(raf); window.clearTimeout(rafHold); raf = 0; log("hidden: drawing paused"); return; }
       if (raf) return;
-      pacer = new DisplayPacer(4); starvedD = 0; fg2?.reset(); fg.reset(); pairKey2 = ""; v2Ready = false; rafLast = 0; lastRaf2 = 0; dts.length = 0;
+      pacer = new DisplayPacer(SLOTS); starvedD = 0; fg2?.reset(); fg.reset(); pairKey2 = ""; v2Ready = false; rafLast = 0; lastRaf2 = 0; dts.length = 0;
       log("visible again: drawing resumed with fresh pacing");
       raf = requestAnimationFrame(draw);
     };

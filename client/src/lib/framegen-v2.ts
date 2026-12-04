@@ -971,13 +971,28 @@ export class DisplayPacer {
   /** How late each real frame arrived compared with the fastest one (ms, newest 90). */
   private lateness: number[] = [];
   private autoMs = 0;
+  /** How far the measured lateness may raise the buffer above jitterBufferMs. 5.2.168: Smoothest covers the
+   *  real 90th-percentile lateness (leaq's log: p50 18 ms, p95 ~50 ms) instead of stopping at +12 ms, where the
+   *  newest real frame ran out 170-220 times every 10 s. Lowest delay alone keeps +12. */
+  autoExtraMs = 12;
+  autoPct = 0.95;
+  /** Buffer in use, moved toward its goal by at most 10 ms per second, so a change never shows as a jump or a pause. */
+  private bufNow = -1;
+  private bufAt = 0;
   /** Times the newest real frame was used up before the next one arrived (the picture waited for the Xbox). */
   starved = 0;
   private starving = false;
   /** Buffer actually used: the chosen one, raised to cover how late frames really arrive (at most 12 ms more).
    *  5.2.156 log: with a 4 ms buffer, 5x capped made ~120 a second instead of 150 and 3x ~84 instead of 90,
    *  because frames arriving a few ms late used up the newest frame and the next steps were skipped. */
-  get bufferMs() { return Math.max(this.jitterBufferMs, Math.min(this.jitterBufferMs + 12, this.autoMs)); }
+  private get bufferGoal() { return Math.max(this.jitterBufferMs, Math.min(this.jitterBufferMs + this.autoExtraMs, this.autoMs)); }
+  get bufferMs() { return this.bufNow >= 0 ? this.bufNow : this.bufferGoal; }
+  private stepBuffer(now: number) {
+    const goal = this.bufferGoal;
+    if (this.bufNow < 0 || !this.bufAt) this.bufNow = goal;
+    else { const dt = Math.min(100, Math.max(0, now - this.bufAt)), m = dt * 0.01; this.bufNow += Math.max(-m, Math.min(m, goal - this.bufNow)); }
+    this.bufAt = now;
+  }
   /** How late real frames arrive compared with the fastest one (for the log). */
   get lateText() {
     const s = [...this.lateness].sort((a, b) => a - b);
@@ -1004,9 +1019,11 @@ export class DisplayPacer {
     const off = arrivalMs - ms;
     // Track the fastest arrival; relax slowly upward so a lasting network delay change is absorbed.
     this.offset = this.offset === null ? off : Math.min(off, this.offset + 0.05);
-    this.lateness.push(off - this.offset);
-    if (this.lateness.length > 90) this.lateness.shift();
-    if (this.lateness.length >= 30) { const s = [...this.lateness].sort((a, b) => a - b); this.autoMs = s[Math.floor(s.length * 0.95)] + 1; }
+    // 5.2.168: frames held up by a freeze (over 150 ms late) are left out, so one freeze doesn't raise the delay for
+    // the next few seconds.
+    const late = off - this.offset;
+    if (late <= 150) { this.lateness.push(late); if (this.lateness.length > 90) this.lateness.shift(); }
+    if (this.lateness.length >= 30) { const s = [...this.lateness].sort((a, b) => a - b); this.autoMs = s[Math.min(s.length - 1, Math.floor(s.length * this.autoPct))] + 1; }
     const last = this.frames[this.frames.length - 1];
     if (last && ms - last.ms > 250) this.frames = []; // stall/scene jump: restart cleanly
     this.frames.push({ slot, ms, id: this.nextId++, cut });
@@ -1045,6 +1062,7 @@ export class DisplayPacer {
     const f = this.frames, M = this.multiplierCap;
     if (f.length < 2 || this.offset === null || M < 2) return 2;
     const vs = this.fixedVsyncMs || this.vsync;
+    this.stepBuffer(now);
     const target = now + vs - this.offset - this.frameMs - this.bufferMs;
     for (let i = f.length - 2; i >= 0; i--) {
       if (target >= f[i].ms || i === 0) {
@@ -1064,6 +1082,7 @@ export class DisplayPacer {
     const f = this.frames;
     if (!f.length || this.offset === null) return null;
     const vs = this.fixedVsyncMs || this.vsync;
+    this.stepBuffer(now);
     const latencyMs = vs + this.frameMs + this.bufferMs;
     if (f.length === 1) return { a: f[0].slot, b: f[0].slot, t: 0, key: `${f[0].id}`, cut: false, latencyMs };
     const display = now + vs;
