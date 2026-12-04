@@ -347,6 +347,8 @@ export default function Gta6Page() {
   // Screen check (5.2.159): Intel PresentMon (already used by the performance recorder; first use downloads the pinned
   // official tool) measures for 60 s what the WebView2 browser really hands to Windows and how Windows shows it.
   // "Composed" = Windows draws it with the desktop (never above the screen's Hz); "Independent Flip" = the app owns the screen.
+  // Last Screen check result, shown in the stats panel (Uncapped: frames that really reached the screen).
+  const [scrLast, setScrLast] = useState<{ shown: number; tearing: boolean } | null>(null);
   const screenCheck = async () => {
     if (scrOn) return;
     setScrOn(true);
@@ -357,6 +359,7 @@ export default function Gta6Page() {
       for (let i = 0; i < 12; i++) {
         await new Promise(r => window.setTimeout(r, 5000));
         const p = await readWebviewPresents();
+        if (p?.presented) setScrLast({ shown: Math.round(p.displayed ?? 0), tearing: !!p.tearing });
         const fs = window.innerWidth >= window.screen.width - 2 && window.innerHeight >= window.screen.height - 2;
         const where = `${fs ? "fullscreen" : "windowed"}, ${document.hasFocus() ? "in front" : "tabbed out"}`;
         logGta6Action(p?.presented ? `screen check: sent to Windows ${Math.round(p.presented)}/s, reached the screen ${Math.round(p.displayed ?? 0)}/s, mode "${p.mode}", tearing ${p.tearing ? "allowed" : "not allowed"}, ${where} (${p.chains} WebView2 swap chains)` : `screen check: no WebView2 frames seen${p?.active ? "" : " (capture not running)"}, ${where}`);
@@ -519,9 +522,9 @@ export default function Gta6Page() {
                     {!playing && <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-white/60" data-testid="gta6-own-status">{ownStatus}</div>}
                   </div>
                 ) : !usePage ? null : blocked ? "Paused while a popup is open" : null}</div>
-              {ownMode && playing && !fs && stats && statsSide && <div className="absolute left-0 bottom-0 z-10"><Gta6StatsPanel st={stats} s={s} side /></div>}
+              {ownMode && playing && !fs && stats && statsSide && <div className="absolute left-0 bottom-0 z-10"><Gta6StatsPanel st={stats} s={s} side unc={uncActive} scr={scrLast} /></div>}
             </div>
-            {ownMode && playing && !fs && stats && !statsSide && <Gta6StatsPanel st={stats} s={s} />}
+            {ownMode && playing && !fs && stats && !statsSide && <Gta6StatsPanel st={stats} s={s} unc={uncActive} scr={scrLast} />}
             {showSettings && (
             <div className="shrink-0 overflow-auto grid sm:grid-cols-2 gap-4 rounded-2xl p-4" style={{ maxHeight: "36vh", background: "rgba(255,255,255,.04)", border: "1px solid rgba(180,92,255,.35)" }}>
               <div className="sm:col-span-2 flex flex-wrap items-end gap-x-6 gap-y-3" data-testid="gta6-simple-settings">

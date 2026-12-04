@@ -3,6 +3,7 @@ import { Player, ApiClient, Gamepad } from "@/lib/xcloud-player.js";
 import { gta6XhomeLogin, gta6XhomeRequest, gta6XhomeTransferToken, gta6UncappedStatus, isNative, type Gta6LayerSettings } from "@/lib/tauri-bridge";
 import { logGta6Action, reportGta6Error } from "@/lib/gta6-errors";
 import { FrameGen, mixOf, MIX_TRACK } from "@/lib/gta6-framegen";
+import { GlHud } from "@/lib/gl-hud";
 import { FramegenV2, DisplayPacer, RtpClock, AutoTuner, DEFAULT_FG2, GTA_HUD_ZONES, type FramegenV2Settings, type HudZone } from "@/lib/framegen-v2";
 
 /** Red error when the Xbox is off, unplugged or asleep and could not be woken. */
@@ -62,6 +63,9 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
   const statsCb = useRef(onStats); statsCb.current = onStats;
   const noticeCb = useRef(onNotice); noticeCb.current = onNotice;
   const [isFs, setIsFs] = useState(false);
+  const fsRef = useRef(false); fsRef.current = isFs;
+  // Uncapped fullscreen: the counter is drawn into the picture (GlHud) so nothing covers it and Windows may let it tear.
+  const [glHud, setGlHud] = useState(false);
   const [uncReady, setUncReady] = useState(uncappedDone);
   useEffect(() => { if (!uncReady) void uncappedKnown.then(() => setUncReady(true)); }, [uncReady]);
   const [showBar, setShowBar] = useState(false);
@@ -212,7 +216,10 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     // Uncapped mode (5.2.161): low-latency canvas, so the frames made between screen refreshes are sent out as
     // they are made (Capped mode: off, as before). The log says whether Chromium really gave a low-latency canvas.
     try { fg = new FrameGen(cv, uncappedRun); } catch (e) { reportGta6Error("own player layer", e); return; }
-    if (uncappedRun) { const at = (cv.getContext("webgl2") as WebGL2RenderingContext | null)?.getContextAttributes(); log(`Uncapped: low-latency canvas ${at?.desynchronized ? "on" : "NOT given by Chromium"}`); }
+    // uncSend: every made frame goes straight to Windows (low-latency canvas), so in Uncapped the FPS counter counts
+    // made frames the way a game's counter counts the frames it sends (5.2.166). Without it, page draws are counted.
+    let uncSend = false;
+    if (uncappedRun) { const at = (cv.getContext("webgl2") as WebGL2RenderingContext | null)?.getContextAttributes(); uncSend = !!at?.desynchronized; log(`Uncapped: low-latency canvas ${at?.desynchronized ? "on" : "NOT given by Chromium"}`); }
     // WebGL context lost (driver reset, GPU hiccup): the Xbox picture is shown directly until it is restored.
     let glLost = false, glDead = false;
     log(`layer on ${fg.gpu}; motion tracking ${fg.motionOk ? "available" : "not available on this card"}`);
@@ -222,6 +229,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     // WebGL2 context with v1, so the engine can be switched while streaming; if it can't start, v1 is used.
     const gl2 = cv.getContext("webgl2") as WebGL2RenderingContext;
     let fg2: FramegenV2 | null = null;
+    let ghud: GlHud | null = null, ghudOn = false, ghudFail = false;
     try { fg2 = new FramegenV2(gl2, 4); } catch (e) { log(`frame gen v2 could not start, using v1: ${String(e)}`); noticeCb.current?.("legacy"); }
     let pacer = new DisplayPacer(4);
     const rtpClock = new RtpClock();
@@ -357,7 +365,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     // RTP step check (log only): if the Xbox's frame steps are not exactly 1500 (e.g. 1501/1502 at 59.94 FPS),
     // rounding rtp / 1500 slips a slot now and then, which would explain the climbing "resyncs".
     let rtpPrev = -1, rtpOddN = 0, rtpOdd = 0, rtpStepN = 0;
-    let lastArrive = 0, rafN = 0, rafT0 = 0, shownT0 = 0;
+    let lastArrive = 0, rafN = 0, rafT0 = 0, shownT0 = 0, rafNewN = 0;
     // 5.2.164 freeze evidence: WebRTC's network counters every second (packets and data that reached this PC, loss,
     // round trip), so each freeze line can say whether the Xbox stopped sending or the frames were stuck on the way.
     type NetS = { t: number; pk: number; kb: number; lost: number; pli: number; fr: number; rtt: number };
@@ -501,7 +509,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       else raf = requestAnimationFrame(draw);
       // Uncapped mode check: how often the page may draw. Above the screen's Hz = screen sync is really off.
       perf.rafs++; if (!uncappedRun && rafLast && hz && now - rafLast > 1.5 * (1000 / hz) && now - rafLast < 300) perf.miss++;
-      if (uncappedRun) { rafN++; if (!rafT0) { rafT0 = now; shownT0 = shownTot; madeT0 = madeTot; } else if (now - rafT0 >= 5000) { const outN = shownTot - shownT0, madeN = madeTot - madeT0; shownT0 = shownTot; madeT0 = madeTot; log(`uncapped check: page draws ${Math.round(rafN * 1000 / (now - rafT0))}/s, frames made ${Math.round(madeN * 1000 / (now - rafT0))}/s, new frames on screen ${Math.round(outN * 1000 / (now - rafT0))}/s (screen ${savedHz() || "?"} Hz)`); rafN = 0; rafT0 = now; } }
+      if (uncappedRun) { rafN++; if (!rafT0) { rafT0 = now; shownT0 = shownTot; madeT0 = madeTot; } else if (now - rafT0 >= 5000) { const outN = shownTot - shownT0, madeN = madeTot - madeT0; shownT0 = shownTot; madeT0 = madeTot; const per = (n: number) => Math.round(n * 1000 / (now - rafT0)); log(`uncapped check: page draws ${per(rafN)}/s, frames made ${per(madeN)}/s, ${uncSend ? `sent straight to Windows (FPS counter) ${per(outN)}/s, page draws with a new picture ${per(rafNewN)}/s` : `new frames on screen ${per(outN)}/s`}${ghudOn ? ", counter drawn into the picture" : ""} (screen ${savedHz() || "?"} Hz)`); rafN = 0; rafNewN = 0; rafT0 = now; } }
       if (rafLast > 0 && now - rafLast > 300 && document.visibilityState === "visible" && now - connectedAt.current > 5000) log(`freeze: this PC paused the picture for ${Math.round(now - rafLast)} ms (video from the Xbox ${now - lastArrive < 300 ? "kept coming" : "also stopped"})`);
       if (uncappedRun) hz = savedHz() || 60;
       else if (rafLast) { dts.push(now - rafLast); if (dts.length > 120) dts.shift(); if (dts.length >= 60) {
@@ -515,7 +523,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       rafLast = now;
       // FPS counter = frames that reach the screen: a new picture counts once at the next page draw, so frames
       // made between page draws (Uncapped) and overwritten before the screen picks them up are not counted.
-      if (picDirty) { picDirty = false; shown(now); }
+      if (picDirty) { picDirty = false; if (uncSend) rafNewN++; else shown(now); }
       if (now - diagAt > 10000 && video) {
         if (diagAt) {
           const q = diagMotion.slice().sort((x, y) => x - y), at = (f: number) => q.length ? q[Math.min(q.length - 1, Math.floor(q.length * f))] : 0;
@@ -546,6 +554,18 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         // Effective multiplier = what is really shown ÷ the game's own frames (5.5x on 165 Hz from 30).
         if (!direct() && st.fps > 0 && st.out > 0) st.eff = Math.round((st.out / st.fps) * 10) / 10;
         setHud(st); statsCb.current?.(st);
+        // Uncapped fullscreen: counter drawn into the picture, so no HTML sits on top of it (Windows only lets a
+        // picture tear when nothing covers it). Not with RTX (the picture is fed to the RTX video) or the v1 engine.
+        const wantG = uncSend && fsRef.current && !!sRef.current.hud && v2() && !direct() && !rtxWas && !glLost && !ghudFail && cv.clientWidth > 0;
+        if (wantG && !ghud) { try { ghud = new GlHud(gl2); } catch (e) { ghudFail = true; log(`counter in the picture could not start: ${String(e)}`); } }
+        const nowG = wantG && !!ghud;
+        if (nowG !== ghudOn) { ghudOn = nowG; setGlHud(nowG); log(nowG ? "Uncapped fullscreen: counter drawn into the picture (nothing on top of it)" : "counter back to normal"); }
+        if (ghudOn && ghud) {
+          const parts = st.fps === 0 && st.sent > 0 ? [{ text: "Still picture", color: "#ff9a3d" }] : st.eff > 1
+            ? [{ text: `Made with Framegen ${st.out}`, color: "#ff9a3d" }, { text: ` · From Xbox ${st.fps} · 1% LOW ${st.low.toFixed(0)} · ${st.eff}x`, color: "#ffffff" }]
+            : [{ text: `FPS ${st.out}`, color: "#ff9a3d" }, { text: ` · 1% LOW ${st.low.toFixed(0)}`, color: "#ffffff" }];
+          try { ghud.setText(parts, cv.width / cv.clientWidth); } catch (e) { ghudFail = true; ghudOn = false; setGlHud(false); log(`counter in the picture failed: ${String(e)}`); }
+        }
         if (ovOn.current) {
           const ls = fg2?.lastStats, isV2 = v2() && !direct();
           setOvText(`Game ${st.fps} fps | Output ${st.out} fps | ${isV2 ? `+${Math.round(latMs)} ms` : "+? ms"} | Motion ${isV2 && ls ? Math.round(ls.motionPx) : "-"} px | Strength ${isV2 ? Math.round((ls?.strength ?? 1) * 100) : 100}% | Quality ${(sRef.current.autoQ ?? true) ? `L${tuner.level}` : "manual"} | ${isV2 ? "v2" : direct() ? "direct" : "v1"}${glLost ? " | GL LOST" : ""}${now - cutAt < 500 ? " | CUT" : ""}`);
@@ -698,6 +718,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         const tq = gpuTimer && !gpuQ ? gl2.createQuery() : null;
         if (tq && gpuTimer) gl2.beginQuery(gpuTimer.TIME_ELAPSED_EXT, tq);
         fg2.render(ftex[smp.a], ftex[smp.b], t, cut ? { ...st, blur: 0 } : st, { fbo: null, w: curW, h: curH, flipY: true });
+        if (ghudOn && ghud) { try { ghud.draw(curW, curH, Math.round(6 * curH / Math.max(1, cv.clientHeight))); } catch (e) { ghudFail = true; ghudOn = false; setGlHud(false); log(`counter in the picture failed, using the normal counter: ${String(e)}`); } }
         if (tq && gpuTimer) { gl2.endQuery(gpuTimer.TIME_ELAPSED_EXT); gpuQ = tq; }
         if (gpuQ && gpuQ !== tq && gpuTimer && gl2.getQueryParameter(gpuQ, gl2.QUERY_RESULT_AVAILABLE)) {
           if (!gl2.getParameter(gpuTimer.GPU_DISJOINT_EXT)) { const ms = gl2.getQueryParameter(gpuQ, gl2.QUERY_RESULT) / 1e6; perf.gpu += ms; perf.gpuN++; tuner.gpuMs = tuner.gpuMs < 0 ? ms : tuner.gpuMs * 0.9 + ms * 0.1; }
@@ -707,6 +728,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         effM = mult === 1 ? 1 : uncappedRun ? runMult(mult) : mult === UNCAPPED ? 8 : mult === 0 ? Math.round((hz / srcN) * 10) / 10 : Math.min(mult, Math.round((hz / srcN) * 10) / 10);
         if (pic !== lastKey) {
           lastKey = pic; madeTot++; picDirty = true;
+          if (uncSend) shown(now);
           if (rtxWas) { try { feed(now); } catch (e) { rtxFail = true; log(`RTX + frame gen feed: ${String(e)}`); } }
         }
       } catch (e) { reportGta6Error("frame gen v2", e); }
@@ -773,7 +795,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         if (rtxWas) { try { feed(now); } catch (e) { rtxFail = true; log(`RTX + frame gen feed: ${String(e)}`); } }
       }
     };
-    const onLost = (e: Event) => { e.preventDefault(); glLost = true; log("WebGL context lost: showing the Xbox picture directly until the graphics card is back"); };
+    const onLost = (e: Event) => { e.preventDefault(); glLost = true; ghud = null; log("WebGL context lost: showing the Xbox picture directly until the graphics card is back"); };
     const onRestored = () => {
       if (glDead) return;
       try {
@@ -806,6 +828,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     return () => {
       layerReset.current = null; window.clearInterval(netTimer); window.clearTimeout(uncTimer); window.clearTimeout(rafHold); uncCh.port1.onmessage = null; uncCh.port1.close(); clock?.terminate(); clock = null;
       cv.removeEventListener("webglcontextlost", onLost); cv.removeEventListener("webglcontextrestored", onRestored); document.removeEventListener("visibilitychange", onVis);
+      setGlHud(false);
       window.removeEventListener("blur", onBlur); window.removeEventListener("focus", onFocus);
       cancelAnimationFrame(raf); fg.destroy(); try { fg2?.dispose(); ftex.forEach(t => gl2.deleteTexture(t)); } catch { /* context gone */ }
       try { genW?.close?.(); gen?.stop?.(); capTrack?.stop?.(); } catch { /* already stopped */ }
@@ -857,7 +880,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
   }), [start, cleanup, onStatus]);
 
   return (
-    <div ref={box} tabIndex={-1} data-testid="gta6-own-player" className="relative h-full w-full overflow-hidden rounded-2xl bg-black outline-none"
+    <div ref={box} tabIndex={-1} data-testid="gta6-own-player" className={"relative h-full w-full overflow-hidden bg-black outline-none" + (isFs ? "" : " rounded-2xl")}
       onMouseMove={e => {
         if (!isFs) return;
         const r = box.current!.getBoundingClientRect();
@@ -868,7 +891,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       }}
       onDoubleClick={e => { if ((e.target as HTMLElement).closest("[data-og-bar]")) return; if (document.fullscreenElement) void document.exitFullscreen(); else void box.current?.requestFullscreen().catch(() => {}); }}>
       <div id={HOLDER_ID} className="absolute inset-0" />
-      {isFs && bar && (
+      {isFs && bar && (showBar || !glHud) && (
         <div data-og-bar="true" data-testid="gta6-fs-bar" onMouseEnter={() => window.clearTimeout(barHide.current)}
           className={"absolute left-1/2 top-0 z-20 -translate-x-1/2 transition-all duration-200 " + (showBar ? "translate-y-0 opacity-100" : "pointer-events-none -translate-y-full opacity-0")}>
           <div className="mt-2 flex items-center gap-2 rounded-full px-2 py-1.5" style={{ background: "rgba(29,0,46,.92)", border: "1px solid rgba(255,90,170,.5)" }}>
@@ -888,7 +911,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       {sess.current.player && (settings.hud || (badge && badge.until > Date.now())) && (
         // Top middle, small: GTA's own HUD uses the corners (wanted stars and money top right, map bottom left).
         <div className="pointer-events-none absolute left-1/2 top-1.5 z-10 flex -translate-x-1/2 flex-col items-center gap-1">
-          {settings.hud && (
+          {settings.hud && !glHud && (
             <div className="whitespace-nowrap rounded px-1.5 py-[1px] text-[10px] font-bold leading-[1.35] text-white" data-testid="gta6-own-fps"
               style={{ fontFamily: "Consolas, monospace", background: "rgba(29,0,46,.6)", border: "1px solid rgba(255,80,160,.4)" }}>
               {hud.fps === 0 && hud.sent > 0 ? <span className="text-[#ff9a3d]">Still picture</span> : (

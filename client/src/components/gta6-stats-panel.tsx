@@ -4,7 +4,7 @@ import { mixName, mixOf } from "@/lib/gta6-framegen";
 import { UNCAPPED, uncappedTip } from "@/components/gta6-xhome-player";
 
 /** Frame rate and pacing box next to or under the picture (outside fullscreen), so the numbers never cover the game. */
-export function Gta6StatsPanel({ st, s, side, source = "Xbox" }: { st: Gta6Stats; s: Gta6LayerSettings; side?: boolean; source?: "Xbox" | "PlayStation" }) {
+export function Gta6StatsPanel({ st, s, side, source = "Xbox", unc: uncRun = false, scr = null }: { st: Gta6Stats; s: Gta6LayerSettings; side?: boolean; source?: "Xbox" | "PlayStation"; unc?: boolean; scr?: { shown: number; tearing: boolean } | null }) {
   const still = st.fps === 0 && st.sent > 0;
   // Pacing: how evenly frames reach the screen. Wobble under 10% of the frame time looks even.
   const ratio = st.ftMs ? st.jitterMs / st.ftMs : 0;
@@ -17,8 +17,10 @@ export function Gta6StatsPanel({ st, s, side, source = "Xbox" }: { st: Gta6Stats
   const unc = (s.mult | 0) === UNCAPPED, fgMade = st.eff > 1;
   const rows: { label: string; value: string; color?: string; testId: string; tip?: string }[] = [
     ...(fgMade ? [
-      { label: "Made with Framegen", value: `${st.out} FPS`, testId: "text-gta6-panel-made", tip: unc ? uncappedTip(st.hz) : "Frames Opti Gods frame gen makes each second" },
+      { label: "Made with Framegen", value: `${st.out} FPS`, testId: "text-gta6-panel-made", tip: uncRun ? "Uncapped: frames sent to Windows each second, counted like a game's FPS counter" : unc ? uncappedTip(st.hz) : "Frames Opti Gods frame gen makes each second" },
     ] : []),
+    // Uncapped: how many of those Windows really showed, from the last Screen check (PresentMon).
+    ...(uncRun ? [{ label: "Reached the screen", value: scr ? `${scr.shown}/s (${scr.tearing ? "tearing on" : "no tearing"})` : "press Screen check", testId: "text-gta6-panel-reached", tip: "From the last Screen check: frames Windows really put on the screen" }] : []),
     // The console's own raw game frames (before frame gen).
     { label: `From ${source}`, value: `${st.fps} FPS`, testId: "text-gta6-panel-game", tip: `Raw game frames coming from your ${source}, before Opti Gods frame gen` },
     { label: "1% low", value: st.low ? st.low.toFixed(0) : "–", testId: "text-gta6-panel-low" },
