@@ -230,6 +230,15 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     let lastRaf2 = 0, cutAt = 0, cuts = 0, tunerLevelWas = 0, statCutKey = "";
     // Uncapped: extra frames between screen refreshes on a fast timer (the screen still shows up to its refresh rate).
     let uncTimer = 0, uncOn = false, hzSavedAt = 0, lastR = 0, rafHold = 0, starvedD = 0;
+    // 5.2.165: Uncapped page draws are started from the precise frame clock (worker) once due, not only from a page
+    // timer. leaq's RTX 5060 log: the page timer fired only every ~16-18 ms (Windows' default timer step), so the page
+    // drew 49-57 times a second at 165 Hz while frame gen made 160-217 frames a second; only page draws reach the screen.
+    let rafPending = false, rafDue = 0;
+    const rafGapMs = () => Math.max(1, 1000 / (2 * (savedHz() || 60)) - 0.5);
+    const rafFromClock = () => {
+      if (!uncappedRun || rafPending || !raf || document.hidden || performance.now() < rafDue) return;
+      rafPending = true; window.clearTimeout(rafHold); raf = requestAnimationFrame(draw);
+    };
     // GPU time per made frame (WebGL timer queries; not every PC has them).
     const gpuTimer = gl2?.getExtension("EXT_disjoint_timer_query_webgl2") as { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null;
     let gpuQ: WebGLQuery | null = null;
@@ -484,7 +493,11 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       // Xbox video then came in at ~22 new frames a second with a 0.4-0.7 s freeze every few seconds (frames made ~110).
       // Tabbed out (page draws ~120) the same stream gave 30 new frames and no freezes. Page draws are capped at twice
       // the screen's refresh rate; frames are still made on their own clock in between.
-      if (uncappedRun) { window.clearTimeout(rafHold); rafHold = window.setTimeout(() => { if (raf && !document.hidden) raf = requestAnimationFrame(draw); }, Math.max(1, 1000 / (2 * (savedHz() || 60)) - 1)); }
+      if (uncappedRun) {
+        // Next page draw: from the frame clock as soon as it is due (rafFromClock), or this page timer as a fallback.
+        rafPending = false; rafDue = now + rafGapMs(); window.clearTimeout(rafHold);
+        rafHold = window.setTimeout(() => { if (raf && !rafPending && !document.hidden) { rafPending = true; raf = requestAnimationFrame(draw); } }, rafGapMs());
+      }
       else raf = requestAnimationFrame(draw);
       // Uncapped mode check: how often the page may draw. Above the screen's Hz = screen sync is really off.
       perf.rafs++; if (!uncappedRun && rafLast && hz && now - rafLast > 1.5 * (1000 / hz) && now - rafLast < 300) perf.miss++;
@@ -706,7 +719,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       if (!(uncappedRun ? m !== 1 : m === UNCAPPED) || !v2() || direct() || document.hidden || !raf) { uncOn = false; return; }
       // render2 only draws when the step changed; then sleep until the pacer's next step (+0.3 ms so it has
       // really moved), so every step is made exactly once at its own moment: 2x = a steady 60 from a 30 FPS game.
-      render2(performance.now());
+      render2(performance.now()); rafFromClock();
       // Timers can fire several ms late (5.2.156 log: 8x made 155-185 a second instead of 240, steps 4.2 ms apart),
       // so the last 6 ms before a step are waited out on this loop instead of a timer.
       const wait = Math.min(20, pacer.msToNextStep(performance.now()) + 0.3);
@@ -717,8 +730,10 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         const m = sRef.current.mult | 0;
         if (!(uncappedRun ? m !== 1 : m === UNCAPPED) || !v2() || direct() || document.hidden || !raf) { uncOn = false; return; }
         tickN++; tickSum += e.data; if (e.data > tickMax) tickMax = e.data;
-        render2(performance.now());
-        clock?.postMessage({ wait: Math.min(20, pacer.msToNextStep(performance.now()) + 0.3) });
+        render2(performance.now()); rafFromClock();
+        // Also wake for the next page draw (rafDue), so draws are not held to frame-gen steps alone.
+        const tNow = performance.now(), toDraw = uncappedRun && !rafPending ? Math.max(0, rafDue - tNow) : 99;
+        clock?.postMessage({ wait: Math.min(20, pacer.msToNextStep(tNow) + 0.3, toDraw + 0.1) });
       };
       clock.onerror = (e) => { log(`clock worker failed, using the page loop: ${e.message || "blocked"}`); clock?.terminate(); clock = null; uncOn = false; };
     }
