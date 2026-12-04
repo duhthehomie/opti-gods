@@ -128,7 +128,10 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
 
   const connectPlayer = useCallback(async () => {
     const s = sess.current;
-    const player = new Player(HOLDER_ID, { keyframe_interval: 5 });
+    // 5.2.164: no forced full picture (keyframe) every 5 s any more. Microsoft's own player doesn't force them; each one
+    // is a large burst for the Xbox's encoder and network. A keyframe is now asked for only after real packet loss or
+    // a freeze (1 s network check in the drawing effect) and from the Unfreeze button.
+    const player = new Player(HOLDER_ID, { keyframe_interval: 0 });
     s.player = player;
     player.onConnectionStateChange((state: string) => {
       log(`connection ${state}`);
@@ -346,12 +349,46 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     // rounding rtp / 1500 slips a slot now and then, which would explain the climbing "resyncs".
     let rtpPrev = -1, rtpOddN = 0, rtpOdd = 0, rtpStepN = 0;
     let lastArrive = 0, rafN = 0, rafT0 = 0, shownT0 = 0;
+    // 5.2.164 freeze evidence: WebRTC's network counters every second (packets and data that reached this PC, loss,
+    // round trip), so each freeze line can say whether the Xbox stopped sending or the frames were stuck on the way.
+    type NetS = { t: number; pk: number; kb: number; lost: number; pli: number; fr: number; rtt: number };
+    const net: NetS[] = []; let lastKfReq = 0, burstAt = 0, burstN = 0, maxRafGap = 0, lastRafAt = 0;
+    const askKeyframe = (why: string) => {
+      const now = performance.now(); if (now - lastKfReq < 1000) return; lastKfReq = now;
+      try { (sess.current.player as any)?._channels?.control?.requestKeyframeRequest?.(true); log(`keyframe asked from the Xbox (${why})`); } catch { /* optional */ }
+    };
+    const netTimer = window.setInterval(() => {
+      const pc = (sess.current.player as any)?._peerConnection as RTCPeerConnection | undefined;
+      if (!pc || typeof pc.getStats !== "function" || pc.connectionState !== "connected") return;
+      void pc.getStats().then(r => {
+        let v: any = null, rtt = -1;
+        r.forEach((x: any) => { if (x.type === "inbound-rtp" && x.kind === "video") v = x; if (x.type === "candidate-pair" && x.nominated && typeof x.currentRoundTripTime === "number") rtt = x.currentRoundTripTime * 1000; });
+        if (!v) return;
+        const cur: NetS = { t: performance.now(), pk: v.packetsReceived ?? 0, kb: (v.bytesReceived ?? 0) / 1024, lost: v.packetsLost ?? 0, pli: v.pliCount ?? 0, fr: v.framesReceived ?? 0, rtt };
+        const last = net[net.length - 1];
+        if (last && (cur.lost > last.lost || cur.pli > last.pli)) askKeyframe(cur.lost > last.lost ? `${cur.lost - last.lost} packets lost` : "picture damaged");
+        net.push(cur); if (net.length > 8) net.shift();
+      }).catch(() => {});
+    }, 1000);
+    const netText = () => {
+      if (net.length < 2) return "network counters not ready";
+      const per = net.slice(1).map((c, i) => { const a = net[i], dt = Math.max(0.2, (c.t - a.t) / 1000); return `${Math.round((c.pk - a.pk) / dt)} pk/${Math.round((c.fr - a.fr) / dt)} fr`; });
+      const l = net[net.length - 1];
+      return `last seconds (packets/frames per s, oldest first): ${per.join(", ")}; lost total ${l.lost}, round trip ${l.rtt >= 0 ? `${Math.round(l.rtt)} ms` : "?"}`;
+    };
     const onFrame = (_t: number, meta?: any) => {
       if (!video) return;
       const now = performance.now(); sent.push(now); diagSent++;
       // Freeze recorder: a gap in the video from the Xbox (network or console) is logged with its length,
       // so a short freeze can be told apart from the PC pausing the picture (logged in draw()).
-      if (lastArrive > 0 && now - lastArrive > 350 && now - connectedAt.current > 5000) log(`freeze: no video from the Xbox for ${Math.round(now - lastArrive)} ms (stream or network, not this PC)`);
+      if (burstAt && now - burstAt < 300) burstN++;
+      else if (burstAt) { log(`after the freeze: ${burstN} frames arrived in the first 300 ms (${burstN >= 8 ? "a burst: frames were held up on the way and then delivered" : "normal pace: the Xbox sent nothing during the gap"})`); burstAt = 0; }
+      if (lastArrive > 0 && now - lastArrive > 350 && now - connectedAt.current > 5000) {
+        const gap = now - lastArrive, rtpNow = meta?.rtpTimestamp;
+        const rtpJump = typeof rtpNow === "number" && rtpPrev >= 0 ? Math.round(((rtpNow - rtpPrev) >>> 0) / 90) : -1;
+        log(`freeze: no video for ${Math.round(gap)} ms; Xbox picture clock moved ${rtpJump >= 0 ? `${rtpJump} ms` : "?"} (${rtpJump < 0 ? "unknown" : rtpJump < 100 ? "the Xbox's picture itself paused, e.g. the console or game hitched" : "the Xbox's picture kept going but its frames never arrived"}); page loop longest pause ${Math.round(maxRafGap)} ms; ${netText()}`);
+        burstAt = now; burstN = 0; askKeyframe("after a freeze");
+      }
       lastArrive = now;
       let dup = false, cut = false;
       const rtp = meta?.rtpTimestamp, pf = meta?.presentedFrames;
@@ -441,6 +478,8 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       video.requestVideoFrameCallback(onFrame);
     };
     const draw = (now: number) => {
+      if (lastRafAt) { const g = now - lastRafAt; if (g > maxRafGap) maxRafGap = g; } lastRafAt = now;
+      if (now - lastArrive < 400) maxRafGap = 0; // only page pauses during a video gap count
       // Uncapped mode (5.2.156 log): with screen sync off the page drew 700-850 times a second while focused, and the
       // Xbox video then came in at ~22 new frames a second with a 0.4-0.7 s freeze every few seconds (frames made ~110).
       // Tabbed out (page draws ~120) the same stream gave 30 new frames and no freezes. Page draws are capped at twice
@@ -750,7 +789,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     layerReset.current = () => { fg.reset(); pacer.reset(); fg2?.reset(); pairKey2 = ""; statCutKey = ""; v2Ready = false; prev = null; lastKey = ""; log("unfreeze: frame generation and pacing reset"); };
     raf = requestAnimationFrame(draw);
     return () => {
-      layerReset.current = null; window.clearTimeout(uncTimer); window.clearTimeout(rafHold); uncCh.port1.onmessage = null; uncCh.port1.close(); clock?.terminate(); clock = null;
+      layerReset.current = null; window.clearInterval(netTimer); window.clearTimeout(uncTimer); window.clearTimeout(rafHold); uncCh.port1.onmessage = null; uncCh.port1.close(); clock?.terminate(); clock = null;
       cv.removeEventListener("webglcontextlost", onLost); cv.removeEventListener("webglcontextrestored", onRestored); document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener("blur", onBlur); window.removeEventListener("focus", onFocus);
       cancelAnimationFrame(raf); fg.destroy(); try { fg2?.dispose(); ftex.forEach(t => gl2.deleteTexture(t)); } catch { /* context gone */ }

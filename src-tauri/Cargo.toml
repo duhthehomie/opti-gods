@@ -1,6 +1,6 @@
 [package]
 name = "opti-gods"
-version = "5.2.163"
+version = "5.2.164"
 description = "Opti Gods — Windows PC optimizer (Tauri shell)"
 authors = ["leaq"]
 license = "Proprietary"

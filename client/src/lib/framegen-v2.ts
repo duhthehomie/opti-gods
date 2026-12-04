@@ -78,17 +78,22 @@ vec2 g_pred;
 const vec2 RING[8] = vec2[8](vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0),
                              vec2(1.0, 1.0), vec2(-1.0, 1.0), vec2(1.0, -1.0), vec2(-1.0, -1.0));
 
+// 5.2.164: brightness-robust match. Walking out of a store (dark -> bright) or a flash changes every pixel's
+// brightness between the two frames; plain SAD then matches the wrong blocks and the warped picture goes wavy.
+// Subtracting most of the block's average brightness difference (|sum d| <= sum |d|, so the cost stays >= 0)
+// makes a block that only got brighter or darker still match its true position.
 float sad(vec2 v) {
-  float s = 0.0;
+  float s = 0.0, d = 0.0;
   for (int j = -u_half; j < u_half; j++) {
     for (int i = -u_half; i < u_half; i++) {
       vec2 off = (vec2(float(i), float(j)) + 0.5) * u_texel;
-      s += abs(texture(u_cur, v_uv + off).r - texture(u_ref, v_uv + off + v).r);
+      float e = texture(u_cur, v_uv + off).r - texture(u_ref, v_uv + off + v).r;
+      s += abs(e); d += e;
     }
   }
   vec2 q = v_uv + v;
   float oob = (q.x < 0.0 || q.y < 0.0 || q.x > 1.0 || q.y > 1.0) ? 0.25 : 0.0;
-  return s / float(4 * u_half * u_half) + oob;
+  return (s - 0.85 * abs(d)) / float(4 * u_half * u_half) + oob;
 }
 
 float cost(vec2 v) { return sad(v) + g_lam * length((v - g_pred) / u_texel); }
