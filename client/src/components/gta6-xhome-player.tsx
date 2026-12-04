@@ -648,7 +648,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         fg2.render(ftex[smp.a], ftex[smp.b], t, cut ? { ...st, blur: 0 } : st, { fbo: null, w: curW, h: curH, flipY: true });
         if (tq && gpuTimer) { gl2.endQuery(gpuTimer.TIME_ELAPSED_EXT); gpuQ = tq; }
         if (gpuQ && gpuQ !== tq && gpuTimer && gl2.getQueryParameter(gpuQ, gl2.QUERY_RESULT_AVAILABLE)) {
-          if (!gl2.getParameter(gpuTimer.GPU_DISJOINT_EXT)) { perf.gpu += gl2.getQueryParameter(gpuQ, gl2.QUERY_RESULT) / 1e6; perf.gpuN++; }
+          if (!gl2.getParameter(gpuTimer.GPU_DISJOINT_EXT)) { const ms = gl2.getQueryParameter(gpuQ, gl2.QUERY_RESULT) / 1e6; perf.gpu += ms; perf.gpuN++; tuner.gpuMs = tuner.gpuMs < 0 ? ms : tuner.gpuMs * 0.9 + ms * 0.1; }
           gl2.deleteQuery(gpuQ); gpuQ = null;
         }
         v2Ready = true; latMs = smp.latencyMs;

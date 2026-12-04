@@ -899,6 +899,11 @@ export class AutoTuner {
   private total = 0;
   private windowStart = 0;
   private goodSince = 0;
+  /** Average graphics card time per made frame in ms (GPU timer), -1 = unknown. 5.2.163: missed screen refreshes
+   *  only lower the quality when the frame gen work is really heavy for the card. An AMD RX 7900 XT log at 240 Hz
+   *  dropped to the lowest quality (L3) in the first 10 s and stayed there, while the card used only ~1 ms per frame:
+   *  the misses came from the browser, not the card, and the smaller motion search caused smearing and double images. */
+  gpuMs = -1;
   constructor(public levels: TuneLevel[] = [
     { searchRange: 10, flowSmoothing: true },
     { searchRange: 8, flowSmoothing: true },
@@ -917,6 +922,14 @@ export class AutoTuner {
     if (now - this.windowStart < 2000) return false;
     const rate = this.total ? this.missed / this.total : 0;
     this.windowStart = now; this.missed = 0; this.total = 0;
+    if (this.gpuMs >= 0) {
+      // Card time known: heavy (over 60% of the frame time) = one step cheaper; light (under 35%) for 5 s = one
+      // step better, whatever the browser's own missed refreshes are (they don't get better with a cheaper search).
+      if (this.gpuMs > vsyncMs * 0.6 && rate > 0.03 && this.level < this.levels.length - 1) { this.level++; this.goodSince = now; return true; }
+      if (this.gpuMs > vsyncMs * 0.35) { this.goodSince = now; return false; }
+      if (now - this.goodSince > 5000 && this.level > floor) { this.level--; this.goodSince = now; return true; }
+      return false;
+    }
     if (rate > 0.03 && this.level < this.levels.length - 1) { this.level++; this.goodSince = now; return true; }
     if (rate > 0.005) { this.goodSince = now; return false; }
     if (now - this.goodSince > 15000 && this.level > floor) { this.level--; this.goodSince = now; return true; }
