@@ -562,6 +562,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           const pc = (sess.current.player as any)?._peerConnection as RTCPeerConnection | undefined;
           if (pc && typeof pc.getStats === "function") void pc.getStats().then(r => r.forEach((x: any) => {
             if (x.type === "inbound-rtp" && x.kind === "video") log(`rtc: received ${x.framesReceived ?? "?"} decoded ${x.framesDecoded ?? "?"} dropped ${x.framesDropped ?? "?"} lost ${x.packetsLost ?? "?"} nack ${x.nackCount ?? "?"} pli ${x.pliCount ?? "?"} freezes ${x.freezeCount ?? "?"} decode ${typeof x.totalDecodeTime === "number" ? x.totalDecodeTime.toFixed(1) : "?"} s, jitter ${typeof x.jitter === "number" ? Math.round(x.jitter * 1000) : "?"} ms, held in WebRTC avg ${x.jitterBufferEmittedCount ? Math.round(1000 * x.jitterBufferDelay / x.jitterBufferEmittedCount) : "?"} ms since start`);
+            if (x.type === "inbound-rtp" && x.kind === "video") { const rtt = net.length ? net[net.length - 1].rtt : -1; log(`delay parts: Opti Gods about ${Math.round(latMs)} ms (estimate); measured: round trip ${rtt >= 0 ? Math.round(rtt) : "?"} ms, decode ${x.framesDecoded ? (1000 * x.totalDecodeTime / x.framesDecoded).toFixed(1) : "?"} ms per frame since start`); }
           })).catch(() => {});
         }
         if (diagAt) { const av = (a: number, n: number) => (n ? (a / n).toFixed(1) : "-");

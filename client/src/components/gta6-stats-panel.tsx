@@ -27,7 +27,7 @@ export function Gta6StatsPanel({ st, s, side, source = "Xbox", unc: uncRun = fal
     { label: "Frame gen", value: fg, testId: "text-gta6-panel-fg" },
     { label: v2 ? "Pacing v2" : `Pacing ${s.pace ? "ON" : "OFF"}`, value: pacing, color: pacingColor, testId: "text-gta6-panel-pacing" },
     { label: "Frame time", value: st.ftMs ? `${st.ftMs.toFixed(1)} ± ${st.jitterMs.toFixed(1)} ms` : "–", testId: "text-gta6-panel-ft" },
-    ...(v2 && st.latMs ? [{ label: "Added delay", value: `≈ ${Math.round(st.latMs)} ms`, testId: "text-gta6-panel-delay" }] : []),
+    ...(v2 && st.latMs ? [{ label: "Added delay", value: `≈ ${Math.round(st.latMs)} ms`, color: st.latMs <= 45 ? "#3ee07a" : st.latMs <= 65 ? "#ffcf3d" : "#ff5a6a", testId: "text-gta6-panel-delay", tip: "Estimate of what Opti Gods adds. Green up to 45 ms, yellow up to 65 ms. Does not include the game, the Xbox, the network or your screen." }] : []),
     ...(v2 && st.eff > 1 ? [
       { label: "Quality", value: st.q < 0 ? "Manual" : `L${st.q}`, testId: "text-gta6-panel-quality" },
       { label: "Strength", value: `${Math.round(st.str * 100)}%${st.cut ? "  CUT" : ""}`, color: st.cut ? "#ff4fa3" : undefined, testId: "text-gta6-panel-strength" },
