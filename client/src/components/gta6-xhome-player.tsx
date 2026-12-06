@@ -1,6 +1,7 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from "react";
 import { Player, ApiClient, Gamepad } from "@/lib/xcloud-player.js";
 import { gta6XhomeLogin, gta6XhomeRequest, gta6XhomeTransferToken, gta6UncappedStatus, isNative, type Gta6LayerSettings } from "@/lib/tauri-bridge";
+import { Cadence } from "@/lib/gta6-cadence";
 import { logGta6Action, reportGta6Error } from "@/lib/gta6-errors";
 import { FrameGen, mixOf, MIX_TRACK } from "@/lib/gta6-framegen";
 import { GlHud } from "@/lib/gl-hud";
@@ -361,8 +362,8 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     // game frames always sit on the same odd or even slot. The slot whose frames change more is locked as
     // the "new frame" slot, so every game frame counts once, also in slow or still scenes (the old
     // change-only check missed many of them there: game FPS read 15-25, 2x fell under 60, 1% low under 30).
-    const chg = [0, 0], cnt = [0, 0];
-    let par = -1, flipVotes = 0, all60 = false, v60 = 0, lastSlot = -1, slotSrc = "none", resyncs = 0;
+    const cadence = new Cadence();
+    let slotSrc = "none";
     // 5.2.159: in Uncapped, once the cadence is locked only 3 of every 12 frames get the picture check (it read
     // back pixels on the main thread for every frame: ~3.9 ms x 560 per 10 s); the rest go by their RTP slot.
     let chkPhase = 0;
@@ -452,7 +453,8 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         if (rtpPrev >= 0) { const dt = (rtp - rtpPrev) >>> 0; if (dt > 0 && dt < 2000) { rtpStepN++; if (dt !== 1500) { rtpOddN++; rtpOdd = dt; } } }
         rtpPrev = rtp;
       }
-      const locked = uncappedRun && par >= 0 && slot >= 0;
+      // While the game's frame rate is irregular every frame is checked; once regular, a few of every 12 are.
+      const locked = uncappedRun && cadence.locked && slot >= 0 && !cadence.isFree(now);
       const doCheck = !locked || (chkPhase++ % (rtxWas ? 60 : 12)) < 3; // 5.2.169: RTX log, 15-25 ms per check
       try {
         let d: Uint8ClampedArray | null = null;
@@ -479,30 +481,12 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           cut = m > 40;
           if (slot >= 0) {
             slotSrc = typeof rtp === "number" ? "rtp" : "presented";
-            const p = slot & 1, sc = Math.max(motion, md);
-            chg[p] = cnt[p] < 1 ? sc : locked ? chg[p] * 0.7 + sc * 0.3 : chg[p] * 0.92 + sc * 0.08; cnt[p]++;
-            if (par < 0 && cnt[0] > 10 && cnt[1] > 10) par = chg[0] >= chg[1] ? 0 : 1;
-            if (par >= 0) {
-              const o = 1 - par, hi = Math.max(chg[0], chg[1]), lo = Math.min(chg[0], chg[1]);
-              // The other slot changes clearly more for half a second: the game's frames moved to it.
-              if (chg[o] > chg[par] * 1.6 + 0.3) { if (++flipVotes > (locked ? 5 : 30)) { par = o; flipVotes = 0; resyncs++; } } else flipVotes = 0;
-              // Both slots change about the same for a second: the game runs at 60, every frame is new.
-              if (hi > 1.5 && lo > hi * 0.75) { if (++v60 > (locked ? 10 : 60)) all60 = true; } else { v60 = 0; if (lo < hi * 0.5) all60 = false; }
-              // A slot the stream skipped (lost frame): its repeat on the other slot is the new game frame.
-              const missed = lastSlot >= 0 && p !== par && slot - lastSlot > 1;
-              dup = !(all60 || p === par || cut || missed);
-            } else dup = early ? !(motion > 6 || md > 6) : !(motion > 1.2 || md > 2.5);
-            if (slot === lastSlot) dup = true; // the same stream frame delivered twice
-            lastSlot = slot;
+            dup = cadence.isDuplicate(now, slot, Math.max(motion, md), cut);
           } else dup = early ? !(motion > 6 || md > 6) : !(motion > 1.2 || md > 2.5);
           diagMax = Math.max(diagMax, mx); if (dup) diagDup++; else { diagNew++; if (early) diagEarly++; }
           if (diagMotion.length < 1200) diagMotion.push(Math.round(motion * 10) / 10);
-        } else if (locked) {
-          // Unchecked frame in Uncapped: the locked slot decides (same rule as above, without the picture).
-          const p = slot & 1;
-          const missed = lastSlot >= 0 && p !== par && slot - lastSlot > 1;
-          dup = slot === lastSlot || !(all60 || p === par || missed);
-          lastSlot = slot;
+        } else if (locked || (slot >= 0 && cadence.locked)) {
+          dup = cadence.isDuplicate(now, slot, null, cut);
           if (dup) diagDup++; else diagNew++;
         }
         prev = d;
@@ -568,7 +552,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           if (v2() && glErrs < 5) { const er = gl2.getError(); if (er) { glErrs++; log(`frame gen v2 WebGL error ${er}`); } }
           log(`fades last 10 s: ${fadePairs} frame pairs blended`); fadePairs = 0;
           const ls = fg2?.lastStats;
-          log(`frames last 10 s: engine ${v2() ? `v2 (delay about ${Math.round(latMs)} ms, jitter buffer ${sRef.current.jitterMs ?? 6} ms (using ${pacer.bufferMs.toFixed(1)}), waited for the Xbox ${pacer.starved - starvedD}x, quality ${(sRef.current.autoQ ?? true) ? `L${tuner.level}` : "manual"}, scene cuts ${cuts}${ls ? `, motion ${Math.round(ls.motionPx)} px, strength ${Math.round(ls.strength * 100)}%, bad match ${Math.round(ls.badFraction * 100)}%` : ""})` : "v1"}${glLost ? ", WebGL context LOST (picture shown directly)" : ""}, Xbox sent ${diagSent}, shown ${recent(out, now)} FPS (made ${Math.round((madeTot - madeD) / 10)}/s)${(() => { const o = outMs + (outAt ? now - Math.max(outAt, diagAt) : 0); return o > 200 ? `, tabbed out ${(o / 1000).toFixed(1)} s of these 10 s` : ""; })()}${sRef.current.pace ? `, pacing moved ${paced} frames, ${lateN} late` : ""}, ${diagNew} new (${diagEarly} right after another), ${diagDup} repeated, cadence ${slotSrc} slot ${par} ${all60 ? "60" : "30"} change ${chg[0].toFixed(1)}/${chg[1].toFixed(1)} resyncs ${resyncs}, change p25 ${at(0.25)} p50 ${at(0.5)} p75 ${at(0.75)} max ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}, ${rtxFg() ? `RTX + ${sRef.current.mult}x mix${mixOf(sRef.current)}, RTX video showed ${rtxFrames}` : sRef.current.vsr ? "RTX" : `${sRef.current.mult === 0 ? "match screen" : `${sRef.current.mult}x`} ${v2() ? "v2" : `mix${mixOf(sRef.current)}`}`}`);
+          log(`frames last 10 s: engine ${v2() ? `v2 (delay about ${Math.round(latMs)} ms, jitter buffer ${sRef.current.jitterMs ?? 6} ms (using ${pacer.bufferMs.toFixed(1)}), waited for the Xbox ${pacer.starved - starvedD}x, quality ${(sRef.current.autoQ ?? true) ? `L${tuner.level}` : "manual"}, scene cuts ${cuts}${ls ? `, motion ${Math.round(ls.motionPx)} px, strength ${Math.round(ls.strength * 100)}%, bad match ${Math.round(ls.badFraction * 100)}%` : ""})` : "v1"}${glLost ? ", WebGL context LOST (picture shown directly)" : ""}, Xbox sent ${diagSent}, shown ${recent(out, now)} FPS (made ${Math.round((madeTot - madeD) / 10)}/s)${(() => { const o = outMs + (outAt ? now - Math.max(outAt, diagAt) : 0); return o > 200 ? `, tabbed out ${(o / 1000).toFixed(1)} s of these 10 s` : ""; })()}${sRef.current.pace ? `, pacing moved ${paced} frames, ${lateN} late` : ""}, ${diagNew} new (${diagEarly} right after another), ${diagDup} repeated, cadence ${slotSrc} slot ${cadence.par} ${cadence.isFree(now) ? "irregular" : "regular"} change ${cadence.chg[0].toFixed(1)}/${cadence.chg[1].toFixed(1)} resyncs ${cadence.resyncs}, went irregular ${cadence.freeEntries}x, change p25 ${at(0.25)} p50 ${at(0.5)} p75 ${at(0.75)} max ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}, ${rtxFg() ? `RTX + ${sRef.current.mult}x mix${mixOf(sRef.current)}, RTX video showed ${rtxFrames}` : sRef.current.vsr ? "RTX" : `${sRef.current.mult === 0 ? "match screen" : `${sRef.current.mult}x`} ${v2() ? "v2" : `mix${mixOf(sRef.current)}`}`}`);
           madeD = madeTot; outMs = 0; starvedD = pacer.starved;
           log(`pacing check: frame arrival ${pacer.lateText}, rtp steps ${rtpStepN} (${rtpOddN} not 1500${rtpOddN ? `, last ${rtpOdd}` : ""})${uncappedRun ? `, clock ${clock ? `worker ${Math.round(tickN / 10)} ticks/s, late avg ${(tickSum / Math.max(1, tickN)).toFixed(2)} ms max ${tickMax.toFixed(1)}` : "page loop"}` : ""}`);
           if (uncappedRun) { const q = noticed.splice(0).sort((a, b) => a - b); log(q.length ? `noticing delay saved by direct reading: p50 ${q[q.length >> 1].toFixed(1)} p95 ${q[Math.floor(q.length * 0.95)].toFixed(1)} ms (${q.length} frames)` : `direct frame reading: ${sourceAt ? "on, nothing to compare" : "not in use"}`); }
@@ -621,7 +605,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         }
         if (video?.videoWidth && dts.length >= 60) {
           const dpr = window.devicePixelRatio || 1, hdr = window.matchMedia?.("(dynamic-range: high)").matches;
-          badgeText.current = `${hdr ? "HDR" : "SDR"} monitor · ${Math.round(screen.width * dpr)}×${Math.round(screen.height * dpr)} · ${hz} Hz|Xbox stream SDR ${video.videoHeight}p${all60 ? 60 : 30} · ${video.videoWidth}×${video.videoHeight}`;
+          badgeText.current = `${hdr ? "HDR" : "SDR"} monitor · ${Math.round(screen.width * dpr)}×${Math.round(screen.height * dpr)} · ${hz} Hz|Xbox stream SDR ${video.videoHeight}p${recent(uniq, now) > 45 ? 60 : 30} · ${video.videoWidth}×${video.videoHeight}`;
         }
         const ca = connectedAt.current;
         if (ca && badgeText.current && now - ca > 2500) { connectedAt.current = 0; setBadge({ until: Date.now() + 10000, text: badgeText.current }); }
