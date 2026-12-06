@@ -250,6 +250,7 @@ uniform float u_blur;
 uniform float u_strength;
 uniform int u_lite;
 uniform float u_pan; // 0 = still scene, 1 = the whole picture is moving
+uniform sampler2D u_fade; // 4x3 areas: 1 = this area only changed brightness (a fade)
 in vec2 v_uv;
 out vec4 o;
 
@@ -482,6 +483,11 @@ void main() {
     }
   }
 
+  // 5.2.170: a fade (phone, map, menus, black screens) is a plain blend of the two real frames, whatever
+  // the motion before it was.
+  float fd = texture(u_fade, uv).r;
+  if (fd > 0.0 && t > 0.0001 && t < 0.9999) col = mix(col, mix(catmull(u_A, uv), catmull(u_B, uv), t), fd);
+
   if (hud > 0.0) {
     vec4 still = mix(catmull(u_A, uv), catmull(u_B, uv), t);
     col = mix(col, still, hud);
@@ -590,6 +596,41 @@ export const DEFAULT_FG2: FramegenV2Settings = {
 type Tex = { tex: WebGLTexture; fbo: WebGLFramebuffer; w: number; h: number };
 const LEVELS = 4;
 
+// 5.2.170 fade test, one output texel per area (4x3). An area is a fade when one picture is a straight
+// brightness remap of the other IN PLACE (B = gain * A + offset, including to or from black) and its brightness
+// really changed. Camera or object motion breaks the in-place fit.
+const FS_FADE = `#version 300 es
+precision highp float;
+uniform sampler2D u_A;
+uniform sampler2D u_B;
+in vec2 v_uv;
+out vec4 o;
+void main() {
+  vec2 cell = floor(v_uv * vec2(4.0, 3.0));
+  float sa = 0.0, sb = 0.0, saa = 0.0, sbb = 0.0, sab = 0.0;
+  for (int y = 0; y < 16; y++) for (int x = 0; x < 16; x++) {
+    vec2 p = (cell + (vec2(float(x), float(y)) + 0.5) / 16.0) / vec2(4.0, 3.0);
+    float a = dot(texture(u_A, p).rgb, vec3(0.299, 0.587, 0.114));
+    float b = dot(texture(u_B, p).rgb, vec3(0.299, 0.587, 0.114));
+    sa += a; sb += b; saa += a * a; sbb += b * b; sab += a * b;
+  }
+  float n = 256.0;
+  float ma = sa / n, mb = sb / n;
+  float va = max(saa / n - ma * ma, 0.0), vb = max(sbb / n - mb * mb, 0.0), cov = sab / n - ma * mb;
+  // What the best in-place brightness remap leaves unexplained, in either direction.
+  float rb = sqrt(max(vb - cov * cov / max(va, 1e-6), 0.0));
+  float ra = sqrt(max(va - cov * cov / max(vb, 1e-6), 0.0));
+  float fitB = 1.0 - smoothstep(1.0, 1.8, rb / max(0.012, 0.12 * sqrt(vb)));
+  float fitA = 1.0 - smoothstep(1.0, 1.8, ra / max(0.012, 0.12 * sqrt(va)));
+  // To black the darker picture is flat, so judge each direction only against the picture being explained.
+  float fit = va >= vb ? fitB : fitA;
+  // One picture flat and the other not is only a fade when the flat one is dark. Otherwise it can be an object
+  // moving into plain sky or a plain wall.
+  if (min(va, vb) < 0.0004 && max(va, vb) > 0.0016 && (va < vb ? ma : mb) > 0.08) fit = 0.0;
+  float changed = smoothstep(0.015, 0.035, abs(ma - mb));
+  o = vec4(cov >= -1e-5 ? fit * changed : 0.0);
+}`;
+
 export class FramegenV2 {
   private gl: WebGL2RenderingContext;
   private progs: Record<string, WebGLProgram> = {};
@@ -607,6 +648,28 @@ export class FramegenV2 {
   private vw = 0; private vh = 0; private ow = 0; private oh = 0;
   private pbo: WebGLBuffer;
   private fence: WebGLSync | null = null;
+  private fadeTex!: Tex;
+  private fadePbo!: WebGLBuffer;
+  private fadeFence: WebGLSync | null = null;
+  /** How many of the 12 areas the last checked pair saw as a fade. */
+  fadeAreas = 0;
+
+  /** The fade result of the last checked pair, once the graphics card has it (never blocks). */
+  pollFade(): number | null {
+    const gl = this.gl;
+    if (!this.fadeFence) return null;
+    const st = gl.clientWaitSync(this.fadeFence, 0, 0);
+    if (st === gl.TIMEOUT_EXPIRED) return null;
+    gl.deleteSync(this.fadeFence); this.fadeFence = null;
+    if (st === gl.WAIT_FAILED) return null;
+    const d = new Uint8Array(48);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.fadePbo);
+    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, d);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    let n = 0;
+    for (let i = 0; i < 12; i++) if (d[i * 4] > 127) n++;
+    return (this.fadeAreas = n);
+  }
   private statsW = 0; private statsH = 0;
   private strength = 1;
   /** Latest pair statistics (null until the first readback completes). */
@@ -621,6 +684,9 @@ export class FramegenV2 {
     this.program('hud', FS_HUD);
     this.program('interp', FS_INTERP);
     this.program('cas', FS_CAS);
+    this.program('fade', FS_FADE);
+    this.fadeTex = this.makeTex(4, 3, gl.RGBA8);
+    this.fadePbo = gl.createBuffer()!;
     this.vao = gl.createVertexArray()!;
     this.zero = this.makeTex(1, 1, gl.RGBA16F);
     this.pbo = gl.createBuffer()!;
@@ -756,6 +822,21 @@ export class FramegenV2 {
       this.strength = 1;
     }
 
+    {
+      const p = this.use('fade');
+      this.bind(p, 'u_A', 0, texA);
+      this.bind(p, 'u_B', 1, texB);
+      this.draw(this.fadeTex);
+      if (!this.fadeFence) {
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, this.fadePbo);
+        gl.bufferData(gl.PIXEL_PACK_BUFFER, 48, gl.STREAM_READ);
+        gl.readPixels(0, 0, 4, 3, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        this.fadeFence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
+      }
+    }
+
     if (s.hudAuto) {
       const p = this.use('hud');
       const dst = this.hud[1 - this.hudIdx];
@@ -782,6 +863,7 @@ export class FramegenV2 {
     this.bind(p, 'u_fwd', 2, this.refined[0][this.cur].tex);
     this.bind(p, 'u_bwd', 3, this.refined[1][this.cur].tex);
     this.bind(p, 'u_hud', 4, this.hud[this.hudIdx].tex);
+    this.bind(p, 'u_fade', 5, this.fadeTex.tex);
     const f0 = this.refined[0][this.cur];
     gl.uniform2f(this.u(p, 'u_videoPx'), this.vw, this.vh);
     gl.uniform2f(this.u(p, 'u_flowTexel'), 1 / f0.w, 1 / f0.h);
@@ -820,6 +902,9 @@ export class FramegenV2 {
     this.freeSized();
     const gl = this.gl;
     this.freeTex(this.zero);
+    this.freeTex(this.fadeTex);
+    if (this.fadeFence) gl.deleteSync(this.fadeFence);
+    gl.deleteBuffer(this.fadePbo);
     if (this.fence) gl.deleteSync(this.fence);
     gl.deleteBuffer(this.pbo);
     Object.values(this.progs).forEach((p) => gl.deleteProgram(p));

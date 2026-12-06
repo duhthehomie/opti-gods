@@ -271,6 +271,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     }) : [];
     let ftex: WebGLTexture[] = mkTex();
     const v2 = () => !!fg2 && (sRef.current.engine ?? "v2") === "v2";
+    let fadePairs = 0, fadeNow = false;
     let engWas = "", pairKey2 = "", v2Ready = false, latMs = 0, glErrs = 0;
     const fg2Settings = (): FramegenV2Settings => {
       const S = sRef.current;
@@ -540,6 +541,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         if (diagAt) {
           const q = diagMotion.slice().sort((x, y) => x - y), at = (f: number) => q.length ? q[Math.min(q.length - 1, Math.floor(q.length * f))] : 0;
           if (v2() && glErrs < 5) { const er = gl2.getError(); if (er) { glErrs++; log(`frame gen v2 WebGL error ${er}`); } }
+          log(`fades last 10 s: ${fadePairs} frame pairs blended`); fadePairs = 0;
           const ls = fg2?.lastStats;
           log(`frames last 10 s: engine ${v2() ? `v2 (delay about ${Math.round(latMs)} ms, jitter buffer ${sRef.current.jitterMs ?? 6} ms (using ${pacer.bufferMs.toFixed(1)}), waited for the Xbox ${pacer.starved - starvedD}x, quality ${(sRef.current.autoQ ?? true) ? `L${tuner.level}` : "manual"}, scene cuts ${cuts}${ls ? `, motion ${Math.round(ls.motionPx)} px, strength ${Math.round(ls.strength * 100)}%, bad match ${Math.round(ls.badFraction * 100)}%` : ""})` : "v1"}${glLost ? ", WebGL context LOST (picture shown directly)" : ""}, Xbox sent ${diagSent}, shown ${recent(out, now)} FPS (made ${Math.round((madeTot - madeD) / 10)}/s)${(() => { const o = outMs + (outAt ? now - Math.max(outAt, diagAt) : 0); return o > 200 ? `, tabbed out ${(o / 1000).toFixed(1)} s of these 10 s` : ""; })()}${sRef.current.pace ? `, pacing moved ${paced} frames, ${lateN} late` : ""}, ${diagNew} new (${diagEarly} right after another), ${diagDup} repeated, cadence ${slotSrc} slot ${par} ${all60 ? "60" : "30"} change ${chg[0].toFixed(1)}/${chg[1].toFixed(1)} resyncs ${resyncs}, change p25 ${at(0.25)} p50 ${at(0.5)} p75 ${at(0.75)} max ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}, ${rtxFg() ? `RTX + ${sRef.current.mult}x mix${mixOf(sRef.current)}, RTX video showed ${rtxFrames}` : sRef.current.vsr ? "RTX" : `${sRef.current.mult === 0 ? "match screen" : `${sRef.current.mult}x`} ${v2() ? "v2" : `mix${mixOf(sRef.current)}`}`}`);
           madeD = madeTot; outMs = 0; starvedD = pacer.starved;
@@ -690,7 +692,9 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       if (dRaf && !uncappedRun) tuner.onFrame(now, dRaf, 1000 / pacer.refreshHz);
       if (tuner.level !== tunerLevelWas) { log(`auto quality: level ${tunerLevelWas} -> ${tuner.level}${(S.autoQ ?? true) ? "" : " (not used: Auto quality is off)"}`); tunerLevelWas = tuner.level; }
       // Async per-pair stats (never blocks): scene cuts / menus / loading screens and the anti-smear strength.
-      try { const ps = fg2.pollStats(); if (ps?.sceneCut) { cutAt = now; cuts++; statCutKey = pairKey2; } } catch (e) { log(`frame gen v2 stats: ${String(e)}`); }
+      try { const fa = fg2.pollFade(); if (fa !== null) { fadeNow = fa >= 8; if (fa >= 3) fadePairs++; } } catch (e) { log(`fade check: ${String(e)}`); }
+      // A whole-picture fade is blended, not treated as a scene cut (which would be a hard step).
+      try { const ps = fg2.pollStats(); if (ps?.sceneCut && !fadeNow) { cutAt = now; cuts++; statCutKey = pairKey2; } } catch (e) { log(`frame gen v2 stats: ${String(e)}`); }
       render2(now);
       // Uncapped: keep making frames between refreshes (stops by itself when Uncapped is turned off).
       // Uncapped mode run (5.2.152 log: the page only drew 60-113 times a second there, in uneven bursts, so 4x showed
