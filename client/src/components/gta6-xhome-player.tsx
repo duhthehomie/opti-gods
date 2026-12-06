@@ -4,6 +4,7 @@ import { gta6XhomeLogin, gta6XhomeRequest, gta6XhomeTransferToken, gta6UncappedS
 import { logGta6Action, reportGta6Error } from "@/lib/gta6-errors";
 import { FrameGen, mixOf, MIX_TRACK } from "@/lib/gta6-framegen";
 import { GlHud } from "@/lib/gl-hud";
+import { startFrameSource, type FrameSource } from "@/lib/gta6-frame-source";
 import { FramegenV2, DisplayPacer, RtpClock, AutoTuner, DEFAULT_FG2, GTA_HUD_ZONES, type FramegenV2Settings, type HudZone } from "@/lib/framegen-v2";
 
 /** Red error when the Xbox is off, unplugged or asleep and could not be woken. */
@@ -402,9 +403,33 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       const l = net[net.length - 1];
       return `last seconds (packets/frames per s, oldest first): ${per.join(", ")}; lost total ${l.lost}, round trip ${l.rtt >= 0 ? `${Math.round(l.rtt)} ms` : "?"}`;
     };
-    const onFrame = (_t: number, meta?: any) => {
+    // 5.2.170: Uncapped takes frames straight from the video track as they are decoded. requestVideoFrameCallback
+    // only runs on page draws (57 a second in the 5.2.169 log), so a frame could wait up to ~17 ms to be noticed.
+    // The callback keeps running to measure that wait, and takes over again if the track reader goes quiet.
+    let source: FrameSource | null = null, sourceTrack: MediaStreamTrack | null = null, sourceAt = 0;
+    const seenAt = new Map<number, number>(), noticed: number[] = [];
+    const startSource = () => {
+      const track = (video?.srcObject as MediaStream | null)?.getVideoTracks?.()[0];
+      if (!uncappedRun || !track || track === sourceTrack) return;
+      source?.stop(); sourceTrack = track; sourceAt = 0; seenAt.clear();
+      source = startFrameSource(track, (frame, rtp) => {
+        if (!sourceAt) log("frames now come straight from the video track");
+        sourceAt = performance.now();
+        seenAt.set(rtp, sourceAt); if (seenAt.size > 60) seenAt.delete(seenAt.keys().next().value!);
+        onFrame(sourceAt, { rtpTimestamp: rtp }, frame);
+      }, (why) => { log(`direct frame reading off: ${why}`); sourceAt = 0; });
+    };
+    const onFrame = (_t: number, meta?: any, direct_?: VideoFrame) => {
       if (!video) return;
-      const now = performance.now(); sent.push(now); diagSent++;
+      const now = performance.now();
+      if (!direct_ && sourceAt && now - sourceAt < 1000) {
+        const a = seenAt.get(meta?.rtpTimestamp);
+        if (a !== undefined && noticed.length < 900) noticed.push(now - a);
+        video.requestVideoFrameCallback(onFrame);
+        return;
+      }
+      const picture: HTMLVideoElement | VideoFrame = direct_ ?? video;
+      sent.push(now); diagSent++;
       // Freeze recorder: a gap in the video from the Xbox (network or console) is logged with its length,
       // so a short freeze can be told apart from the PC pausing the picture (logged in draw()).
       if (burstAt && now - burstAt < 300) burstN++;
@@ -432,7 +457,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       try {
         let d: Uint8ClampedArray | null = null;
         if (doCheck) {
-          const c0 = performance.now(); sctx.drawImage(video, 0, 0, SW, SH); d = sctx.getImageData(0, 0, SW, SH).data;
+          const c0 = performance.now(); sctx.drawImage(picture, 0, 0, SW, SH); d = sctx.getImageData(0, 0, SW, SH).data;
           const c = performance.now() - c0; perf.chk += c; perf.chkN++; if (c > perf.chkMax) perf.chkMax = c;
         }
         if (d && prev) {
@@ -492,7 +517,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
               // v2: upload into a free slot, build its motion pyramid, and queue it on the media clock.
               const slot = pacer.freeSlot(), u0 = performance.now();
               gl2.bindTexture(gl2.TEXTURE_2D, ftex[slot]); gl2.pixelStorei(gl2.UNPACK_FLIP_Y_WEBGL, false);
-              gl2.texImage2D(gl2.TEXTURE_2D, 0, gl2.RGBA8, gl2.RGBA, gl2.UNSIGNED_BYTE, video);
+              gl2.texImage2D(gl2.TEXTURE_2D, 0, gl2.RGBA8, gl2.RGBA, gl2.UNSIGNED_BYTE, picture);
               fg2.resize(video.videoWidth, video.videoHeight, curW || video.videoWidth, curH || video.videoHeight);
               fg2.buildPyramid(slot, ftex[slot]); perf.up += performance.now() - u0; perf.upN++;
               const sec = typeof rtp === "number" ? rtpClock.toSeconds(rtp) : typeof meta?.mediaTime === "number" ? meta.mediaTime : now / 1000;
@@ -505,7 +530,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         }
         else { fg.reset(); pacer.reset(); fg2?.reset(); v2Ready = false; }
       }
-      video.requestVideoFrameCallback(onFrame);
+      if (!direct_) video.requestVideoFrameCallback(onFrame);
     };
     const draw = (now: number) => {
       if (lastRafAt) { const g = now - lastRafAt; if (g > maxRafGap) maxRafGap = g; } lastRafAt = now;
@@ -546,6 +571,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           log(`frames last 10 s: engine ${v2() ? `v2 (delay about ${Math.round(latMs)} ms, jitter buffer ${sRef.current.jitterMs ?? 6} ms (using ${pacer.bufferMs.toFixed(1)}), waited for the Xbox ${pacer.starved - starvedD}x, quality ${(sRef.current.autoQ ?? true) ? `L${tuner.level}` : "manual"}, scene cuts ${cuts}${ls ? `, motion ${Math.round(ls.motionPx)} px, strength ${Math.round(ls.strength * 100)}%, bad match ${Math.round(ls.badFraction * 100)}%` : ""})` : "v1"}${glLost ? ", WebGL context LOST (picture shown directly)" : ""}, Xbox sent ${diagSent}, shown ${recent(out, now)} FPS (made ${Math.round((madeTot - madeD) / 10)}/s)${(() => { const o = outMs + (outAt ? now - Math.max(outAt, diagAt) : 0); return o > 200 ? `, tabbed out ${(o / 1000).toFixed(1)} s of these 10 s` : ""; })()}${sRef.current.pace ? `, pacing moved ${paced} frames, ${lateN} late` : ""}, ${diagNew} new (${diagEarly} right after another), ${diagDup} repeated, cadence ${slotSrc} slot ${par} ${all60 ? "60" : "30"} change ${chg[0].toFixed(1)}/${chg[1].toFixed(1)} resyncs ${resyncs}, change p25 ${at(0.25)} p50 ${at(0.5)} p75 ${at(0.75)} max ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}, ${rtxFg() ? `RTX + ${sRef.current.mult}x mix${mixOf(sRef.current)}, RTX video showed ${rtxFrames}` : sRef.current.vsr ? "RTX" : `${sRef.current.mult === 0 ? "match screen" : `${sRef.current.mult}x`} ${v2() ? "v2" : `mix${mixOf(sRef.current)}`}`}`);
           madeD = madeTot; outMs = 0; starvedD = pacer.starved;
           log(`pacing check: frame arrival ${pacer.lateText}, rtp steps ${rtpStepN} (${rtpOddN} not 1500${rtpOddN ? `, last ${rtpOdd}` : ""})${uncappedRun ? `, clock ${clock ? `worker ${Math.round(tickN / 10)} ticks/s, late avg ${(tickSum / Math.max(1, tickN)).toFixed(2)} ms max ${tickMax.toFixed(1)}` : "page loop"}` : ""}`);
+          if (uncappedRun) { const q = noticed.splice(0).sort((a, b) => a - b); log(q.length ? `noticing delay saved by direct reading: p50 ${q[q.length >> 1].toFixed(1)} p95 ${q[Math.floor(q.length * 0.95)].toFixed(1)} ms (${q.length} frames)` : `direct frame reading: ${sourceAt ? "on, nothing to compare" : "not in use"}`); }
           rtpStepN = rtpOddN = 0; tickN = tickSum = tickMax = 0;
           // Freeze cause: WebRTC's own counters (totals; compare with the previous line). lost/nack rising = network,
           // dropped rising with no loss = this PC's decoder.
@@ -604,6 +630,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       const eng = v2() ? "v2" : "v1";
       if (eng !== engWas) { if (engWas) log(`frame gen engine ${eng}`); engWas = eng; fg.reset(); pacer.reset(); fg2?.reset(); v2Ready = false; pairKey2 = ""; }
       if (v && v !== video) { video = v; fg.reset(); pacer.reset(); fg2?.reset(); v2Ready = false; prev = null; v.style.opacity = "0.001"; v.requestVideoFrameCallback(onFrame); }
+      startSource();
       if (!v) video = null;
       const S = sRef.current;
       if (video && video.videoWidth) {
@@ -845,6 +872,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     layerReset.current = () => { fg.reset(); pacer.reset(); fg2?.reset(); pairKey2 = ""; statCutKey = ""; v2Ready = false; prev = null; lastKey = ""; log("unfreeze: frame generation and pacing reset"); };
     raf = requestAnimationFrame(draw);
     return () => {
+      source?.stop(); source = null;
       layerReset.current = null; window.clearInterval(netTimer); window.clearTimeout(uncTimer); window.clearTimeout(rafHold); uncCh.port1.onmessage = null; uncCh.port1.close(); clock?.terminate(); clock = null;
       cv.removeEventListener("webglcontextlost", onLost); cv.removeEventListener("webglcontextrestored", onRestored); document.removeEventListener("visibilitychange", onVis);
       setGlHud(false);
