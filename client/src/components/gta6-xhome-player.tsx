@@ -369,6 +369,11 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     // 5.2.159: in Uncapped, once the cadence is locked only 3 of every 12 frames get the picture check (it read
     // back pixels on the main thread for every frame: ~3.9 ms x 560 per 10 s); the rest go by their RTP slot.
     let chkPhase = 0;
+    // 5.2.172: what one picture check costs (it waits for the graphics card). RTX 3060 friend's 5.2.171 log, fullscreen while
+    // screen sharing: 11-16 ms per check, and while the game's frame rate was irregular every frame was checked (483-556
+    // per 10 s = 5-6 s of every 10 s spent waiting), so frames made fell from ~200 to 100-130/s. Above 4 ms a check,
+    // the irregular mode checks 3 frames in a row out of every 6 (9 above 8 ms); the frames between follow the slot pattern.
+    let chkCost = 0, chkLimited = false;
     // RTP step check (log only): if the Xbox's frame steps are not exactly 1500 (e.g. 1501/1502 at 59.94 FPS),
     // rounding rtp / 1500 slips a slot now and then, which would explain the climbing "resyncs".
     let rtpPrev = -1, rtpOddN = 0, rtpOdd = 0, rtpStepN = 0, rtpSlot = 0;
@@ -482,12 +487,17 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       }
       // While the game's frame rate is irregular every frame is checked; once regular, a few of every 12 are.
       const locked = uncappedRun && cadence.locked && slot >= 0 && !cadence.isFree(now);
-      const doCheck = !locked || (chkPhase++ % (rtxWas ? 60 : 12)) < 3; // 5.2.169: RTX log, 15-25 ms per check
+      // Uncapped only: Capped (leaq's approved 4x setup) keeps checking every frame.
+      const limitK = !uncappedRun || !(chkLimited ? chkCost > 3 : chkCost > 4) ? 0 : chkCost > 8 ? 9 : 6;
+      if ((limitK > 0) !== chkLimited) { chkLimited = limitK > 0; log(chkLimited ? `picture checks limited: each costs ${chkCost.toFixed(1)} ms, so the irregular mode checks 3 of every ${limitK} frames` : `picture checks back to every frame when irregular (${chkCost.toFixed(1)} ms each)`); }
+      const doCheck = !locked ? (!limitK || slot < 0 || !cadence.locked || (chkPhase++ % limitK) < 3)
+        : (chkPhase++ % (rtxWas ? 60 : 12)) < 3; // 5.2.169: RTX log, 15-25 ms per check
       try {
         let d: Uint8ClampedArray | null = null;
         if (doCheck) {
           const c0 = performance.now(); sctx.drawImage(picture, 0, 0, SW, SH); d = sctx.getImageData(0, 0, SW, SH).data;
           const c = performance.now() - c0; perf.chk += c; perf.chkN++; if (c > perf.chkMax) perf.chkMax = c;
+          chkCost = chkCost ? chkCost * 0.9 + Math.min(c, 60) * 0.1 : c;
         }
         if (d && prev) {
           cell.fill(0); let s = 0;
