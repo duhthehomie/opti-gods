@@ -5,7 +5,8 @@ use tauri::{AppHandle, Manager};
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 fn state_path(app: &AppHandle, name: &str) -> Result<std::path::PathBuf, String> {
-    if !matches!(name, "not-applicable" | "not-applicable-seen" | "run-state") {
+    // gta6-settings (5.2.175): the GTA 6 tab's frame gen settings, so a restart or close never resets them.
+    if !matches!(name, "not-applicable" | "not-applicable-seen" | "run-state" | "gta6-settings") {
         return Err("Unknown state name".into());
     }
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("state");

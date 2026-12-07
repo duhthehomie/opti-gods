@@ -1105,6 +1105,9 @@ export type Gta6UncappedStatus = { active: boolean; wanted: boolean };
 export const gta6UncappedStatus = () => invoke<Gta6UncappedStatus>("gta6_uncapped_status");
 /** Saves the choice and restarts Opti Gods (the splash shows while it comes back). */
 export const gta6UncappedRestart = (on: boolean) => invoke<void>("gta6_uncapped_restart", { on });
+/** GTA 6 tab settings copy in the Opti Gods AppData folder (5.2.175), so a restart or close never resets them. */
+export const gta6SettingsSave = (json: string) => invoke<void>("og_state_save", { name: "gta6-settings", json });
+export const gta6SettingsLoad = () => invoke<string | null>("og_state_load", { name: "gta6-settings" });
 export type XboxCode = { user_code: string; verification_uri: string; expires_in: number };
 export type XboxAuthState = { signed_in: boolean; gamertag: string; picture: string; error: string };
 export const gta6XboxCodeStart = () => invoke<XboxCode>("gta6_xbox_code_start");

@@ -4,7 +4,7 @@ import { AppLayout } from "@/components/layout/app-layout";
 import { useAuth } from "@/hooks/use-auth";
 import { useGta6Access } from "@/hooks/use-gta6-access";
 import {
-  isNative, gta6StreamBounds, gta6StreamClose, gta6StreamFullscreen, gta6StreamOpen, gta6StreamSettings, gta6StreamStart, gta6StreamFocus, gta6StreamReload, gta6StreamController, gta6StreamSignIn, gta6StreamSignOut, gta6GamingFocus, gta6StreamUnfreeze, gta6StreamHudMove, gta6XboxStatus, gta6XboxSignout, gta6UncappedStatus, gta6UncappedRestart, type Gta6UncappedStatus, readFpsCapture, startFpsCapture, stopFpsCapture, readWebviewPresents, nvidiaSmoothMotion, nvidiaSmoothMotionRestore, amdAfmfOffForStream, amdAfmfRestore, type XboxAuthState, gamingModeStatus, enableGamingMode, disableGamingMode,
+  isNative, gta6StreamBounds, gta6StreamClose, gta6StreamFullscreen, gta6StreamOpen, gta6StreamSettings, gta6StreamStart, gta6StreamFocus, gta6StreamReload, gta6StreamController, gta6StreamSignIn, gta6StreamSignOut, gta6GamingFocus, gta6StreamUnfreeze, gta6StreamHudMove, gta6XboxStatus, gta6XboxSignout, gta6UncappedStatus, gta6UncappedRestart, gta6SettingsSave, gta6SettingsLoad, type Gta6UncappedStatus, readFpsCapture, startFpsCapture, stopFpsCapture, readWebviewPresents, nvidiaSmoothMotion, nvidiaSmoothMotionRestore, amdAfmfOffForStream, amdAfmfRestore, type XboxAuthState, gamingModeStatus, enableGamingMode, disableGamingMode,
   listenGta6Fullscreen, listenGta6LayerError, listenGta6LayerLog, listenGta6LayerUser, type Gta6LayerSettings,
 } from "@/lib/tauri-bridge";
 import {
@@ -58,10 +58,16 @@ const FG_DEFAULTS: Partial<Gta6LayerSettings> = { enabled: true, mult: 0, method
 // (6 ms pacing buffer). Both bits = Custom. Picking a Mode sets/clears bits 1 and 4 and leaves Max FPS and Low-end GPU alone.
 const MODES = [{ l: "Smoothest", bits: 1, tip: "10 ms pacing buffer, 15% motion blur" }, { l: "Balanced", bits: 0, tip: "6 ms pacing buffer, no motion blur" }, { l: "Lowest delay", bits: 4, tip: "2 ms pacing buffer, no motion blur" }] as const;
 
-function loadSettings(): Gta6LayerSettings {
+// 5.2.175: leaq's settings reset after stopping or closing the app (the logs always had them right while playing), so
+// they are also saved to a file in the Opti Gods AppData folder with the time of the change; at start the newer copy wins.
+const SETTINGS_AT_KEY = "optigods.gta6.layer.at";
+const localSettingsAt = (() => { try { return Number(localStorage.getItem(SETTINGS_AT_KEY)) || 0; } catch { return 0; } })();
+const settingsText = (x: Gta6LayerSettings) => `Uncapped/multiplier ${x.mult}, presets ${x.presets ?? 0}, jitter buffer ${x.jitterMs ?? 6} ms, blur ${x.blur ?? 0}, sharpen ${x.sharpen}`;
+
+function loadSettings(raw?: string | null): Gta6LayerSettings {
   const d: Gta6LayerSettings = { enabled: true, mult: 0, method: 2, sharpen: 0.35, scale: 1, hud: true, autoLimit: true, vsr: false, out: 0, mix: MIX_ALL, engine: "v2", jitterMs: 6, autoQ: true, antiSmear: true, fgv: 3 };
   try {
-    const v = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "");
+    const v = JSON.parse(raw !== undefined ? raw ?? "" : localStorage.getItem(SETTINGS_KEY) ?? "");
     // Motion tracking became the default frame generator in 5.2.131; switch saved settings over once.
     if (v && typeof v.mult === "number") { const m = { ...d, ...v }; if (!v.mt1) { m.method = 2; m.mt1 = true; }
       // 5.2.140: all three frame generators together became the default; switch saved settings over once.
@@ -280,10 +286,28 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
     };
   }, [allowed, native, rect, platform, blocked, usePage]);
 
+  // Settings file: read once at start (before anything is written to it); the newer of the two copies is used.
+  const [fileChecked, setFileChecked] = useState(!native);
+  useEffect(() => {
+    if (!native) return;
+    void gta6SettingsLoad().then(raw => {
+      const f = raw ? JSON.parse(raw) as { at?: number; s?: unknown } : null;
+      if (f?.s && (f.at ?? 0) > localSettingsAt) {
+        const fromFile = loadSettings(JSON.stringify(f.s));
+        setS(fromFile);
+        logGta6Action(`settings at start: restored from the Opti Gods folder (app storage was ${localSettingsAt ? "older" : "empty"}): ${settingsText(fromFile)}`);
+      } else logGta6Action(`settings at start: ${settingsText(loadSettings())} (${f?.s ? "file and app storage match" : "no settings file yet"})`);
+    }).catch(e => logGta6Action(`settings file: could not read (${String(e)})`)).finally(() => setFileChecked(true));
+  }, [native]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
+    if (fileChecked && native) {
+      const at = Date.now();
+      try { localStorage.setItem(SETTINGS_AT_KEY, String(at)); } catch { /* storage full */ }
+      void gta6SettingsSave(JSON.stringify({ at, s })).catch(e => logGta6Action(`settings file: could not save (${String(e)})`));
+    }
     if (allowed && native && platform === "xbox") void gta6StreamSettings(pageSettings(s)).catch(() => { /* view not open yet */ });
-  }, [s, allowed, native, platform]);
+  }, [s, allowed, native, platform, fileChecked]);
 
   // Must stay above the `if (!allowed) return` (5.2.168 crash: React #310 when access loads after the first render).
   // Last Screen check result, shown in the stats panel (Uncapped: frames that really reached the screen).

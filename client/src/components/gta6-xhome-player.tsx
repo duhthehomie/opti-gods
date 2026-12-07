@@ -1,6 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from "react";
 import { Player, ApiClient, Gamepad } from "@/lib/xcloud-player.js";
-import { gta6XhomeLogin, gta6XhomeRequest, gta6XhomeTransferToken, gta6UncappedStatus, isNative, type Gta6LayerSettings } from "@/lib/tauri-bridge";
+import { gta6XhomeLogin, gta6XhomeRequest, gta6XhomeTransferToken, gta6UncappedStatus, isNative, scanHardware, type Gta6LayerSettings } from "@/lib/tauri-bridge";
 import { Cadence } from "@/lib/gta6-cadence";
 import { logGta6Action, reportGta6Error } from "@/lib/gta6-errors";
 import { FrameGen, mixOf, MIX_TRACK } from "@/lib/gta6-framegen";
@@ -31,8 +31,26 @@ void uncappedKnown.then(() => { uncappedDone = true; });
 export const isUncappedRun = () => uncappedRun;
 /** The monitor's real refresh rate, saved from a normal run (in Uncapped mode the page cannot measure it). */
 const HZ_KEY = "og-gta6-hz";
-/** The screen's refresh rate measured on an earlier run (0 = never measured). */
-export const savedHz = () => { try { const v = Number(localStorage.getItem(HZ_KEY)); return v >= 30 && v <= 600 ? v : 0; } catch { return 0; } };
+/** The monitor's refresh rate as Windows reports it (5.2.175; 0 = not known yet). leaq's 5.2.174 logs: the page only
+ *  refreshed ~57 times a second, so the old measured value said 60 (or nothing: "screen ? Hz") on his 165 Hz screen. */
+let winHz = 0;
+let winHzAsk: Promise<number> | null = null;
+/** Asks Windows once per run (display settings of every monitor); the fastest monitor's current rate is used. */
+export const loadWindowsHz = (): Promise<number> => {
+  if (!isNative()) return Promise.resolve(0);
+  if (!winHzAsk) winHzAsk = scanHardware().then(r => {
+    const ms = r?.monitors ?? [];
+    const best = ms.reduce((b, m) => Math.max(b, m.current_hz ?? 0), 0);
+    if (best >= 30 && best <= 1000) { winHz = best; try { localStorage.setItem(HZ_KEY, String(best)); } catch { /* storage full */ } }
+    logGta6Action(`screen from Windows: ${ms.length ? ms.map(m => `${m.name} ${m.current_hz ?? "?"} Hz now (max ${m.max_hz ?? "?"} Hz)`).join(", ") : "no monitors listed"}; using ${winHz || "?"} Hz`);
+    const slow = ms.find(m => (m.current_hz ?? 0) > 0 && (m.max_hz ?? 0) > (m.current_hz ?? 0) + 2);
+    if (slow) logGta6Action(`screen: ${slow.name} runs at ${slow.current_hz} Hz but can do ${slow.max_hz} Hz (Windows Settings > Display > Advanced display > refresh rate)`);
+    return winHz;
+  }).catch(e => { logGta6Action(`screen from Windows: could not read (${String(e)})`); return 0; });
+  return winHzAsk;
+};
+/** The screen's refresh rate: from Windows when known, else the value saved on an earlier run (0 = never measured). */
+export const savedHz = () => { if (winHz) return winHz; try { const v = Number(localStorage.getItem(HZ_KEY)); return v >= 30 && v <= 1000 ? v : 0; } catch { return 0; } };
 /** Tooltip for Uncapped: frames above the refresh rate are made (and counted as Made with Framegen) but never shown. */
 export const uncappedTip = (hz: number) => `Uses Uncapped mode: Opti Gods restarts with screen sync off so frames above your ${hz ? `${hz} Hz` : ""} screen are really sent out (some tearing is possible). Capped has no tearing.`;
 
@@ -74,6 +92,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
   const [glHud, setGlHud] = useState(false);
   const [uncReady, setUncReady] = useState(uncappedDone);
   useEffect(() => { if (!uncReady) void uncappedKnown.then(() => setUncReady(true)); }, [uncReady]);
+  useEffect(() => { void loadWindowsHz(); }, []);
   const [showBar, setShowBar] = useState(false);
   const barHide = useRef(0);
   const box = useRef<HTMLDivElement>(null);
@@ -253,7 +272,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     let tuner = new AutoTuner();
     let lastRaf2 = 0, cutAt = 0, cuts = 0, tunerLevelWas = 0, statCutKey = "";
     // Uncapped: extra frames between screen refreshes on a fast timer (the screen still shows up to its refresh rate).
-    let uncTimer = 0, uncOn = false, hzSavedAt = 0, lastR = 0, rafHold = 0, starvedD = 0;
+    let uncTimer = 0, uncOn = false, hzSavedAt = 0, hzWarned = false, lastR = 0, rafHold = 0, starvedD = 0;
     // 5.2.165: Uncapped page draws are started from the precise frame clock (worker) once due, not only from a page
     // timer. leaq's RTX 5060 log: the page timer fired only every ~16-18 ms (Windows' default timer step), so the page
     // drew 49-57 times a second at 165 Hz while frame gen made 160-217 frames a second; only page draws reach the screen.
@@ -599,7 +618,10 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         const s = dts.slice().sort((x, y) => x - y), raw = 1000 / s[Math.floor(s.length * 0.1)];
         hz = RATES.reduce((b, r) => (Math.abs(r - raw) < Math.abs(b - raw) ? r : b), 60);
         if (Math.abs(hz - raw) > raw * 0.06) hz = Math.round(raw);
-        if (now - hzSavedAt > 5000) { hzSavedAt = now; try { localStorage.setItem(HZ_KEY, String(hz)); } catch { /* storage full */ } }
+        if (now - hzSavedAt > 5000) { hzSavedAt = now;
+          // Windows' value wins (5.2.175); the page's own refresh is only saved when Windows could not be asked.
+          if (winHz && hz < winHz * 0.8 && !hzWarned) { hzWarned = true; log(`page refresh measured ${hz}/s but Windows runs the screen at ${winHz} Hz`); }
+          if (!winHz) try { localStorage.setItem(HZ_KEY, String(hz)); } catch { /* storage full */ } }
       } }
       raf1.push(now);
       rafLast = now;
@@ -612,7 +634,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           if (v2() && glErrs < 5) { const er = gl2.getError(); if (er) { glErrs++; log(`frame gen v2 WebGL error ${er}`); } }
           log(`fades last 10 s: ${fadePairs} frame pairs blended`); fadePairs = 0;
           const ls = fg2?.lastStats;
-          log(`frames last 10 s: engine ${v2() ? `v2 (delay about ${Math.round(latMs)} ms, jitter buffer ${sRef.current.jitterMs ?? 6} ms (using ${pacer.bufferMs.toFixed(1)}), waited for the Xbox ${pacer.starved - starvedD}x, quality ${(sRef.current.autoQ ?? true) ? `L${tuner.level}` : "manual"}, scene cuts ${cuts}${ls ? `, motion ${Math.round(ls.motionPx)} px, strength ${Math.round(ls.strength * 100)}%, bad match ${Math.round(ls.badFraction * 100)}%` : ""})` : "v1"}${glLost ? ", WebGL context LOST (picture shown directly)" : ""}, Xbox sent ${diagSent}, shown ${recent(out, now)} FPS (made ${Math.round((madeTot - madeD) / 10)}/s)${(() => { const o = outMs + (outAt ? now - Math.max(outAt, diagAt) : 0); return o > 200 ? `, tabbed out ${(o / 1000).toFixed(1)} s of these 10 s` : ""; })()}${sRef.current.pace ? `, pacing moved ${paced} frames, ${lateN} late` : ""}, ${diagNew} new (${diagEarly} right after another), ${diagDup} repeated, cadence ${slotSrc} slot ${cadence.par} ${cadence.isFree(now) ? "irregular" : "regular"} change ${cadence.chg[0].toFixed(1)}/${cadence.chg[1].toFixed(1)} resyncs ${cadence.resyncs}, went irregular ${cadence.freeEntries}x, change p25 ${at(0.25)} p50 ${at(0.5)} p75 ${at(0.75)} max ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}, ${rtxFg() ? `RTX + ${sRef.current.mult}x mix${mixOf(sRef.current)}, RTX video showed ${rtxFrames}` : sRef.current.vsr ? "RTX" : `${sRef.current.mult === 0 ? "match screen" : `${sRef.current.mult}x`} ${v2() ? "v2" : `mix${mixOf(sRef.current)}`}`}`);
+          log(`frames last 10 s: engine ${v2() ? `v2 (delay about ${Math.round(latMs)} ms, jitter buffer ${sRef.current.jitterMs ?? 6} ms (using ${pacer.bufferMs.toFixed(1)}), waited for the Xbox ${pacer.starved - starvedD}x, quality ${(sRef.current.autoQ ?? true) ? `L${tuner.level}` : "manual"}, scene cuts ${cuts}${ls ? `, motion ${Math.round(ls.motionPx)} px, strength ${Math.round(ls.strength * 100)}%, bad match ${Math.round(ls.badFraction * 100)}%, fast-turn blur cut ${Math.round((fg2?.fastPan ?? 0) * 75)}%` : ""})` : "v1"}${glLost ? ", WebGL context LOST (picture shown directly)" : ""}, Xbox sent ${diagSent}, shown ${recent(out, now)} FPS (made ${Math.round((madeTot - madeD) / 10)}/s)${(() => { const o = outMs + (outAt ? now - Math.max(outAt, diagAt) : 0); return o > 200 ? `, tabbed out ${(o / 1000).toFixed(1)} s of these 10 s` : ""; })()}${sRef.current.pace ? `, pacing moved ${paced} frames, ${lateN} late` : ""}, ${diagNew} new (${diagEarly} right after another), ${diagDup} repeated, cadence ${slotSrc} slot ${cadence.par} ${cadence.isFree(now) ? "irregular" : "regular"} change ${cadence.chg[0].toFixed(1)}/${cadence.chg[1].toFixed(1)} resyncs ${cadence.resyncs}, went irregular ${cadence.freeEntries}x, change p25 ${at(0.25)} p50 ${at(0.5)} p75 ${at(0.75)} max ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}, ${rtxFg() ? `RTX + ${sRef.current.mult}x mix${mixOf(sRef.current)}, RTX video showed ${rtxFrames}` : sRef.current.vsr ? "RTX" : `${sRef.current.mult === 0 ? "match screen" : `${sRef.current.mult}x`} ${v2() ? "v2" : `mix${mixOf(sRef.current)}`}`}`);
           madeD = madeTot; outMs = 0; starvedD = pacer.starved;
           log(`pacing check: frame arrival ${pacer.lateText}, rtp steps ${rtpStepN} (${rtpOddN} not 1500${rtpOddN ? `, last ${rtpOdd}` : ""})${uncappedRun ? `, clock ${clock ? `worker ${Math.round(tickN / 10)} ticks/s, late avg ${(tickSum / Math.max(1, tickN)).toFixed(2)} ms max ${tickMax.toFixed(1)}` : "page loop"}` : ""}`);
           if (uncappedRun) { const q = noticed.splice(0).sort((a, b) => a - b); log(q.length ? `noticing delay saved by direct reading: p50 ${q[q.length >> 1].toFixed(1)} p95 ${q[Math.floor(q.length * 0.95)].toFixed(1)} ms (${q.length} frames)` : `direct frame reading: ${sourceAt ? "on, nothing to compare" : "not in use"}`); }
@@ -762,6 +784,9 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       // skipped (8x made 80-160/s, not 240). Uncapped now lets the buffer cover that lateness (about +10 ms delay, only
       // while frames really arrive that late). Capped is unchanged.
       if (uncappedRun && smoothest && lowest) pacer.autoExtraMs = 32;
+      // 5.2.175: with Smoothest on, the buffer also covers uneven game frames (see DisplayPacer.coverGaps), within the
+      // same limits as above (Uncapped Smoothest + Lowest delay: chosen buffer + 32 ms at most).
+      pacer.coverGaps = smoothest;
       pacer.onRaf(now);
       const dRaf = lastRaf2 ? now - lastRaf2 : 0; lastRaf2 = now;
       // Low-end GPU preset: auto quality never goes above level 2 (L2 = search range 7).

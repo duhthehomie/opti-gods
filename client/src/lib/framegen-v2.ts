@@ -679,6 +679,8 @@ export class FramegenV2 {
   private strength = 1;
   /** Latest pair statistics (null until the first readback completes). */
   lastStats: FramegenStats | null = null;
+  /** 0 = calm, 1 = the whole picture is turning fast (eased); turns motion blur down. */
+  fastPan = 0;
 
   constructor(gl: WebGL2RenderingContext, private slotCount = 4) {
     this.gl = gl;
@@ -733,6 +735,10 @@ export class FramegenV2 {
     // A cut invalidates the motion history and shows the pair without interpolation.
     if (sceneCut) this.hasPrevFlow = false;
     this.lastStats = { meanError, badFraction, motionPx: mot[mot.length >> 1] ?? 0, strength, sceneCut };
+    // 5.2.175 fast turns: leaq (5.2.174) saw heavy smear turning in a car or boat with motion blur on, and the least
+    // smear with it off. While the whole picture moves fast (median 20-60+ px per game frame), the blur is turned down
+    // to a quarter. Eased over ~0.1 s (stats come 30 times a second) so it never pulses; a scene cut keeps the last value.
+    if (!sceneCut) this.fastPan += (smooth(20, 60, this.lastStats.motionPx) - this.fastPan) * 0.35;
     return this.lastStats;
   }
 
@@ -762,7 +768,7 @@ export class FramegenV2 {
   }
 
   /** A new stream (or engine switch): the next pair starts without last pair's motion. */
-  reset() { this.hasPrevFlow = false; this.strength = 1; if (this.fence) { this.gl.deleteSync(this.fence); this.fence = null; } }
+  reset() { this.hasPrevFlow = false; this.strength = 1; this.fastPan = 0; if (this.fence) { this.gl.deleteSync(this.fence); this.fence = null; } }
 
   /** Call once per NEW real game frame, right after uploading it into frameTex[slot]. */
   buildPyramid(slot: number, frameTex: WebGLTexture) {
@@ -884,7 +890,7 @@ export class FramegenV2 {
     gl.uniform1i(this.u(p, 'u_zoneCount'), zc);
     gl.uniform1i(this.u(p, 'u_uploadFlipY'), s.uploadFlipY ? 1 : 0);
     gl.uniform1i(this.u(p, 'u_debug'), s.debugView);
-    gl.uniform1f(this.u(p, 'u_blur'), s.debugView ? 0 : Math.max(0, Math.min(1, s.blur)));
+    gl.uniform1f(this.u(p, 'u_blur'), s.debugView ? 0 : Math.max(0, Math.min(1, s.blur)) * (1 - 0.75 * this.fastPan));
     gl.uniform1i(this.u(p, 'u_lite'), s.lite ? 1 : 0);
     gl.uniform1f(this.u(p, 'u_pan'), smooth(4, 16, this.lastStats?.motionPx ?? 0));
     gl.uniform1f(this.u(p, 'u_strength'), s.adaptiveStrength === false ? 1 : this.strength);
@@ -1084,6 +1090,13 @@ export class DisplayPacer {
    *  newest real frame ran out 170-220 times every 10 s. Lowest delay alone keeps +12. */
   autoExtraMs = 12;
   autoPct = 0.95;
+  /** 5.2.175: the buffer also covers game frames that come later than usual (a 50 ms gap where 33 is normal), not only
+   *  network lateness. leaq's 5.2.174 logs: buffer ~13 ms (= p90 lateness) but the newest real frame still ran out
+   *  ~6 times a second ("waited for the Xbox" 60-82x per 10 s); each one holds the picture for a moment, then jumps
+   *  (micro stutter). need = lateness + how much longer than usual the gap before this frame was. */
+  coverGaps = false;
+  private needs: number[] = [];
+  private needMs = 0;
   /** Buffer in use, moved toward its goal by at most 10 ms per second, so a change never shows as a jump or a pause. */
   private bufNow = -1;
   private bufAt = 0;
@@ -1093,7 +1106,7 @@ export class DisplayPacer {
   /** Buffer actually used: the chosen one, raised to cover how late frames really arrive (at most 12 ms more).
    *  5.2.156 log: with a 4 ms buffer, 5x capped made ~120 a second instead of 150 and 3x ~84 instead of 90,
    *  because frames arriving a few ms late used up the newest frame and the next steps were skipped. */
-  private get bufferGoal() { return Math.max(this.jitterBufferMs, Math.min(this.jitterBufferMs + this.autoExtraMs, this.autoMs)); }
+  private get bufferGoal() { return Math.max(this.jitterBufferMs, Math.min(this.jitterBufferMs + this.autoExtraMs, this.coverGaps ? Math.max(this.autoMs, this.needMs) : this.autoMs)); }
   get bufferMs() { return this.bufNow >= 0 ? this.bufNow : this.bufferGoal; }
   private stepBuffer(now: number) {
     const goal = this.bufferGoal;
@@ -1105,7 +1118,8 @@ export class DisplayPacer {
   get lateText() {
     const s = [...this.lateness].sort((a, b) => a - b);
     const at = (f: number) => s.length ? s[Math.min(s.length - 1, Math.floor(s.length * f))].toFixed(1) : "-";
-    return `late p50 ${at(0.5)} p95 ${at(0.95)} max ${at(1)} ms`;
+    const n = [...this.needs].sort((a, b) => a - b), nAt = (f: number) => n.length ? n[Math.min(n.length - 1, Math.floor(n.length * f))].toFixed(1) : "-";
+    return `late p50 ${at(0.5)} p95 ${at(0.95)} max ${at(1)} ms, late + uneven game frames p50 ${nAt(0.5)} p95 ${nAt(0.95)} ms${this.coverGaps ? " (covered)" : ""}`;
   }
   /** 0 = every refresh gets a unique frame; 2..8 = cap generated frames per real frame; 1 = real frames only. */
   multiplierCap = 0;
@@ -1138,6 +1152,10 @@ export class DisplayPacer {
     if (late <= 150) { this.lateness.push(late); if (this.lateness.length > 90) this.lateness.shift(); }
     if (this.lateness.length >= 30) { const s = [...this.lateness].sort((a, b) => a - b); this.autoMs = s[Math.min(s.length - 1, Math.floor(s.length * this.autoPct))] + 1; }
     const last = this.frames[this.frames.length - 1];
+    if (last && late <= 150 && ms - last.ms > 0 && ms - last.ms <= 250) {
+      this.needs.push(Math.max(0, late) + Math.max(0, ms - last.ms - this.frameMs)); if (this.needs.length > 90) this.needs.shift();
+      if (this.needs.length >= 30) { const s = [...this.needs].sort((a, b) => a - b); this.needMs = s[Math.min(s.length - 1, Math.floor(s.length * this.autoPct))] + 1; }
+    }
     if (last && ms - last.ms > 250) { this.frames = []; this.lastTarget = -Infinity; } // stall/scene jump: restart cleanly
     this.frames.push({ slot, ms, id: this.nextId++, cut });
     while (this.frames.length > this.slotCount - 1) this.frames.shift();
