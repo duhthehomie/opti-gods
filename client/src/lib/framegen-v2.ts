@@ -458,12 +458,15 @@ void main() {
       // 5.2.173: at most 16 px (was 48). 7 samples over 48 px sat 8 px apart, so a fast camera showed stepped copies
       // (leaq: more smearing with motion blur on); over 16 px they are under 3 px apart and blend smoothly.
       if (spx > 16.0) span *= 16.0 / spx;
+      // 5.2.174: 12 samples (was 7). leaq (5.2.173): blur looks worst with the stick all the way left/right; there the
+      // trail is at its 16 px cap and 7 samples sat 2.7 px apart, which shows as faint stepped edges on a fast pan.
+      // 12 samples are 1.5 px apart (a smooth streak). His log: 1.3 ms of graphics work per made frame, so it's cheap.
       vec4 acc = vec4(0.0);
-      for (int k = 0; k < 7; k++) {
-        vec2 d = span * ((float(k) - 3.0) / 6.0);
+      for (int k = 0; k < 12; k++) {
+        vec2 d = span * ((float(k) - 5.5) / 11.0);
         acc += (texture(u_A, uv + a + d) * wA + texture(u_B, uv + b + d) * wB) / (wA + wB);
       }
-      col = mix(col, acc / 7.0, clamp(amt * 1.5, 0.0, 1.0));
+      col = mix(col, acc / 12.0, clamp(amt * 1.5, 0.0, 1.0));
     }
   }
 
