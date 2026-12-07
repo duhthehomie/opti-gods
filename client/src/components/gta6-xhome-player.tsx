@@ -404,7 +404,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     // screen sharing: 11-16 ms per check, and while the game's frame rate was irregular every frame was checked (483-556
     // per 10 s = 5-6 s of every 10 s spent waiting), so frames made fell from ~200 to 100-130/s. Above 4 ms a check,
     // (2.5 ms since 5.2.173) the irregular mode checks 3 frames in a row out of every 6 (9 above 8 ms); the frames between follow the slot pattern.
-    let chkCost = 0, chkLimited = false;
+    let chkCost = 0, chkLimited = false, chkSkipEarly = 0;
     // RTP step check (log only): if the Xbox's frame steps are not exactly 1500 (e.g. 1501/1502 at 59.94 FPS),
     // rounding rtp / 1500 slips a slot now and then, which would explain the climbing "resyncs".
     let rtpPrev = -1, rtpOddN = 0, rtpOdd = 0, rtpStepN = 0, rtpSlot = 0;
@@ -524,8 +524,15 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       // Uncapped only: Capped (leaq's approved 4x setup) keeps checking every frame.
       const limitK = !uncappedRun || !(chkLimited ? chkCost > 2 : chkCost > 2.5) ? 0 : chkCost > 8 ? 9 : 6; // 5.2.173: from 4 ms (leaq's 5060: 3.8-5 ms x 600 per 10 s with Low-end GPU off)
       if ((limitK > 0) !== chkLimited) { chkLimited = limitK > 0; log(chkLimited ? `picture checks limited: each costs ${chkCost.toFixed(1)} ms, so the irregular mode checks 3 of every ${limitK} frames` : `picture checks back to every frame when irregular (${chkCost.toFixed(1)} ms each)`); }
-      const doCheck = !locked ? (!limitK || slot < 0 || !cadence.locked || (chkPhase++ % limitK) < 3)
+      // 5.2.176: irregular game frame rate and checks at 2.5-8 ms (leaq's 5060): instead of 3 of every 6 frames (the rest
+      // guessed from the odd/even slot, often wrong when the game's frames are uneven), every frame 2+ slots after the last
+      // new one is checked against the last checked picture; only the frame right after a new one is skipped as a repeat.
+      // Same number of checks (~30/s), but each new game frame is seen by the picture, at most one slot late.
+      const smartSkip = !locked && limitK === 6 && slot >= 0 && cadence.locked && cadence.isFree(now);
+      const doCheck = smartSkip ? cadence.sinceNew(slot) >= 2
+        : !locked ? (!limitK || slot < 0 || !cadence.locked || (chkPhase++ % limitK) < 3)
         : (chkPhase++ % (rtxWas ? 60 : 12)) < 3; // 5.2.169: RTX log, 15-25 ms per check
+      if (smartSkip && !doCheck) chkSkipEarly++;
       try {
         let d: Uint8ClampedArray | null = null;
         if (doCheck) {
@@ -568,7 +575,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           dup = cadence.isDuplicate(now, slot, null, cut);
           if (dup) diagDup++; else diagNew++;
         }
-        prev = d;
+        if (d || !smartSkip) prev = d; // smart skipping compares with the last checked picture
       } catch { /* first frames */ }
       if (!dup) {
         if (lastU) { const du = now - lastU; if (du < 250) uMs = uMs * 0.85 + du * 0.15; }
@@ -648,9 +655,9 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           })).catch(() => {});
         }
         if (diagAt) { const av = (a: number, n: number) => (n ? (a / n).toFixed(1) : "-");
-          log(`timing last 10 s: page draws ${Math.round(perf.rafs / 10)}/s (${perf.miss} late for the screen), frame work avg ${av(perf.cpu, perf.cpuN)} ms max ${perf.cpuMax.toFixed(1)}, Xbox frame check avg ${av(perf.chk, perf.chkN)} ms max ${perf.chkMax.toFixed(1)} (${perf.chkN}x), upload avg ${av(perf.up, perf.upN)} ms, graphics card per made frame ${gpuTimer ? `${av(perf.gpu, perf.gpuN)} ms` : "not measurable"}, output ${curW}x${curH}`); }
+          log(`timing last 10 s: page draws ${Math.round(perf.rafs / 10)}/s (${perf.miss} late for the screen), frame work avg ${av(perf.cpu, perf.cpuN)} ms max ${perf.cpuMax.toFixed(1)}, Xbox frame check avg ${av(perf.chk, perf.chkN)} ms max ${perf.chkMax.toFixed(1)} (${perf.chkN}x${chkSkipEarly ? `, ${chkSkipEarly} skipped right after a new frame` : ""}), upload avg ${av(perf.up, perf.upN)} ms, graphics card per made frame ${gpuTimer ? `${av(perf.gpu, perf.gpuN)} ms` : "not measurable"}, output ${curW}x${curH}`); }
         Object.assign(perf, { chk: 0, chkMax: 0, chkN: 0, up: 0, upN: 0, cpu: 0, cpuMax: 0, cpuN: 0, rafs: 0, miss: 0, gpu: 0, gpuN: 0 });
-        diagAt = now; cuts = 0; paced = 0; lateN = 0; diagSent = 0; diagMax = 0; diagDup = 0; diagNew = 0; diagEarly = 0; diagMotion.length = 0;
+        diagAt = now; chkSkipEarly = 0; cuts = 0; paced = 0; lateN = 0; diagSent = 0; diagMax = 0; diagDup = 0; diagNew = 0; diagEarly = 0; diagMotion.length = 0;
       }
       if (now - tick > 300) { tick = now; recent(uniq, now);
         // Frame pacing: average time between frames on screen and how much it wobbles (lower = smoother).

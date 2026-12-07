@@ -17,6 +17,8 @@ export class Cadence {
   private movedAt = 0;
 
   isFree(now: number) { return now < this.freeUntil; }
+  /** Stream slots since the last frame counted as new (99 before any). */
+  sinceNew(slot: number) { return this.lastNewSlot >= 0 ? slot - this.lastNewSlot : 99; }
   get locked() { return this.par >= 0; }
 
   /** change = how much the picture changed since the frame just before it, or null when it wasn't checked.
@@ -50,7 +52,12 @@ export class Cadence {
       }
     }
     let dup: boolean;
-    if (this.isFree(now) && change !== null) {
+    // 5.2.176: irregular game frame rate with limited picture checks: the frame right after a new one isn't checked
+    // and counts as a repeat (the next checked frame is compared with the last checked picture, so a real frame
+    // skipped here still arrives one slot later). It used to fall to the fixed odd/even guess below, which is
+    // wrong about half the time when the game's frames are uneven (leaq's club scene, ~28 FPS uneven).
+    if (this.isFree(now) && change === null && slot - this.lastNewSlot <= 1) dup = true;
+    else if (this.isFree(now) && change !== null) {
       // The picture decides. A long run without a "new" one (very slow movement) still lets one through.
       const since = slot - this.lastNewSlot;
       // 5.2.173: a still picture (pause menu, map): nothing moves, so there is nothing to follow. Keep the 30 FPS
