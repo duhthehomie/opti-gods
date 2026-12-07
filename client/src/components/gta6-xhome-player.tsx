@@ -541,7 +541,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           cut = m > 40;
           if (slot >= 0) {
             slotSrc = typeof rtp === "number" ? "rtp" : "presented";
-            dup = cadence.isDuplicate(now, slot, Math.max(motion, md), cut);
+            dup = cadence.isDuplicate(now, slot, Math.max(motion, md), cut, md);
           } else dup = early ? !(motion > 6 || md > 6) : !(motion > 1.2 || md > 2.5);
           diagMax = Math.max(diagMax, mx); if (dup) diagDup++; else { diagNew++; if (early) diagEarly++; }
           if (diagMotion.length < 1200) diagMotion.push(Math.round(motion * 10) / 10);

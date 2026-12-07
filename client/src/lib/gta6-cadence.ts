@@ -19,13 +19,16 @@ export class Cadence {
   isFree(now: number) { return now < this.freeUntil; }
   get locked() { return this.par >= 0; }
 
-  /** change = how much the picture changed since the frame just before it, or null when it wasn't checked. */
-  isDuplicate(now: number, slot: number, change: number | null, cut: boolean): boolean {
+  /** change = how much the picture changed since the frame just before it, or null when it wasn't checked.
+   *  whole = the change of the whole picture (median of its areas), when known. */
+  isDuplicate(now: number, slot: number, change: number | null, cut: boolean, whole?: number): boolean {
     if (slot === this.lastSlot) return true;
     const gap = this.lastSlot >= 0 ? slot - this.lastSlot : 1;
     this.lastSlot = slot;
     const p = slot & 1;
-    if (change !== null && (cut || change >= 2.5)) this.movedAt = now;
+    // 5.2.173: "moved" = the whole picture moved (camera, scene change). A menu cursor or text changing in one area
+    // doesn't count, so scrolling quickly through the pause menu stays on the even rhythm below.
+    if (change !== null && (cut || (whole ?? change) >= 2.5)) this.movedAt = now;
     if (change !== null) {
       this.chg[p] = this.cnt[p] < 1 ? change : this.chg[p] * 0.85 + change * 0.15;
       this.cnt[p]++;
@@ -51,11 +54,12 @@ export class Cadence {
       // The picture decides. A long run without a "new" one (very slow movement) still lets one through.
       const since = slot - this.lastNewSlot;
       // 5.2.173: a still picture (pause menu, map): nothing moves, so there is nothing to follow. Keep the 30 FPS
-      // rhythm (every 2nd slot) once nothing has moved for 0.4 s instead of waiting 6 slots, and don't stay irregular because of it. leaq's 5.2.171 log:
+      // rhythm (every 2nd slot) once the whole picture hasn't moved for 0.3 s instead of waiting 6 slots, and don't stay irregular because of it. leaq's 5.2.171 log:
       // in the pause menu only 10-15 frames a second counted as new (8x made 80-100, not 240), delay rose to ~120 ms,
       // and the irregular mode never ended because each 6-slot gap extended it.
-      const still = !cut && change < 1.5 && now - this.movedAt > 400;
-      dup = !(cut || change > Math.min(3, Math.max(1.5, 0.2 * usual)) || since > 5 || (still && since >= 2));
+      const still = !cut && now - this.movedAt > 300;
+      // In a still scene a visible change (menu cursor) counts at once, and otherwise every 2nd slot does.
+      dup = !(cut || change > Math.min(3, Math.max(1.5, 0.2 * usual)) || since > 5 || (still && (since >= 2 || change > 1.5)));
       if (!dup) {
         // Stay irregular until new pictures are two slots apart again, and follow the slot they are on.
         if (since !== 2 && !still) this.freeUntil = now + 3000;
