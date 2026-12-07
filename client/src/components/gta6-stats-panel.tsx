@@ -24,6 +24,7 @@ export function Gta6StatsPanel({ st, s, side, source = "Xbox", unc: uncRun = fal
     // The console's own raw game frames (before frame gen).
     { label: `From ${source}`, value: `${st.fps} FPS`, testId: "text-gta6-panel-game", tip: `Raw game frames coming from your ${source}, before Opti Gods frame gen` },
     { label: "1% low", value: st.low ? st.low.toFixed(0) : "–", testId: "text-gta6-panel-low" },
+    ...(st.busy ? [{ label: "Network", value: `Busy, smoothing +${st.busy} ms`, color: "#ffcf3d", testId: "text-gta6-panel-busy", tip: "Something else is using your connection (a download?). Opti Gods holds a little more video so late frames play evenly instead of freezing. Turns off by itself after 45 s without a freeze." }] : []),
     { label: "Frame gen", value: fg, testId: "text-gta6-panel-fg" },
     { label: v2 ? "Pacing v2" : `Pacing ${s.pace ? "ON" : "OFF"}`, value: pacing, color: pacingColor, testId: "text-gta6-panel-pacing" },
     { label: "Frame time", value: st.ftMs ? `${st.ftMs.toFixed(1)} ± ${st.jitterMs.toFixed(1)} ms` : "–", testId: "text-gta6-panel-ft" },

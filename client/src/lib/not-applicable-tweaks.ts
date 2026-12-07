@@ -5,12 +5,27 @@
  * "missing" forever. A later run that applies the tweak brings it back.
  */
 import { backupTweakState } from "./tweak-state-backup";
+import { getScannedInfo } from "@/hooks/use-hardware-info";
 
 const NOT_APPLICABLE_KEY = "optigods-not-applicable-tweaks";
-// When each skip was first stored. Skips that can change (an app or adapter added later) are retried after a week.
+// Which PC each skip was stored on (5.2.170: a PC fingerprint; older builds stored a time).
+// Skips that can change (an app or adapter added later) are retried only when the PC changes
+// (CPU, GPU, motherboard, network adapter or Windows build), never on a timer. leaq: no weekly re-queue.
 const SEEN_KEY = "optigods-not-applicable-seen";
 const RECHECK = /not installed|not on startup|not detected|does not have this setting|is not present|no discord cache|no connected wi-fi adapter|no active network adapter/i;
-const RECHECK_MS = 7 * 24 * 3600 * 1000;
+
+/** This PC's fingerprint from the saved native hardware scan; "" when any part is missing (a partial or browser
+ *  scan, Wi-Fi briefly off), so an incomplete scan never looks like a changed PC and nothing is retried. */
+function pcFingerprint(): string {
+  const h = getScannedInfo();
+  if (!h) return "";
+  const parts = [h.CPU, h.GPU, h.Motherboard, h.NicVendor, h.OsBuild].map(v => String(v ?? "").trim().toLowerCase());
+  return parts.every(Boolean) ? parts.join("|") : "";
+}
+/** A changeable skip is due again only when it was stored on a different PC fingerprint. Old time stamps never are. */
+function recheckDue(msg: string, seenAt: number | string | undefined, fp: string): boolean {
+  return RECHECK.test(msg) && typeof seenAt === "string" && !!fp && seenAt !== fp;
+}
 // 5.2.159: the CPU power tweaks were wrongly skipped by builds before the power-plan fix; clear them once.
 const CPU_FIX_KEY = "optigods-na-fix-5.2.159";
 const CPU_POWER_IDS = ["CpuEppPerformance", "CpuFastRampUp", "CpuActiveCooling"];
@@ -36,10 +51,10 @@ export function isPermanentSkipMessage(message: string | undefined): boolean {
   return PERMANENT_SKIP.test(message) && !TRANSIENT_SKIP.test(message);
 }
 
-function readSeen(): Record<string, number> {
+function readSeen(): Record<string, number | string> {
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem(SEEN_KEY) || "{}");
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, number> : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, number | string> : {};
   } catch {
     return {};
   }
@@ -56,8 +71,8 @@ function readStored(): Record<string, string> {
       localStorage.setItem(NOT_APPLICABLE_KEY, json); backupTweakState(NOT_APPLICABLE_KEY, json);
       localStorage.setItem(CPU_FIX_KEY, "1");
     }
-    const seen = readSeen(), now = Date.now();
-    for (const [id, msg] of Object.entries(out)) if (RECHECK.test(msg) && seen[id] && now - seen[id] > RECHECK_MS) delete out[id];
+    const seen = readSeen(), fp = pcFingerprint();
+    for (const [id, msg] of Object.entries(out)) if (recheckDue(msg, seen[id], fp)) delete out[id];
     return out;
   } catch {
     return {};
@@ -88,15 +103,16 @@ export function rememberNotApplicableTweaks(items: readonly RunItemLike[]): void
   try {
     const json = JSON.stringify(merge(readStored(), items));
     localStorage.setItem(NOT_APPLICABLE_KEY, json); backupTweakState(NOT_APPLICABLE_KEY, json);
-    // First time each skip was seen (for the weekly recheck); an applied tweak starts over.
-    const seen = readSeen(), now = Date.now();
+    // The PC each skip was seen on; an applied tweak starts over. A skip seen again (or stored by an older
+    // build with a time stamp) is tied to the current PC, so it only comes back if the PC changes later.
+    const seen = readSeen(), fp = pcFingerprint();
     let changed = false;
     for (const i of items) {
       if (i.status === "applied" && i.id in seen) { delete seen[i.id]; changed = true; }
-      else if (i.status === "skipped" && isPermanentSkipMessage(i.message) && !(i.id in seen)) { seen[i.id] = now; changed = true; }
+      else if (i.status === "skipped" && isPermanentSkipMessage(i.message) && fp && seen[i.id] !== fp) { seen[i.id] = fp; changed = true; }
+      else if (i.status === "skipped" && isPermanentSkipMessage(i.message) && !(i.id in seen)) { seen[i.id] = Date.now(); changed = true; }
     }
-    // A recheck that is due starts a new week, so the tweak is queued once and then remembered again.
-    for (const [id, at] of Object.entries(seen)) if (now - at > RECHECK_MS && items.some(i => i.id === id && i.status === "skipped")) { seen[id] = now; changed = true; }
+    if (fp) for (const [id, at] of Object.entries(seen)) if (typeof at === "number") { seen[id] = fp; changed = true; }
     if (changed) { const sj = JSON.stringify(seen); localStorage.setItem(SEEN_KEY, sj); backupTweakState(SEEN_KEY, sj); }
   } catch { /* best effort */ }
 }
@@ -105,8 +121,8 @@ export function rememberNotApplicableTweaks(items: readonly RunItemLike[]): void
 export function readNotApplicableTweakIds(): Set<string> {
   if (typeof window === "undefined") return new Set();
   const all = merge(readStored(), readRunItems());
-  // The latest saved run still lists a skip whose weekly recheck is due: leave it out so it is queued once more.
-  const seen = readSeen(), now = Date.now();
-  for (const [id, msg] of Object.entries(all)) if (RECHECK.test(msg) && seen[id] && now - seen[id] > RECHECK_MS) delete all[id];
+  // A changeable skip stored on a different PC (new GPU, adapter, motherboard, Windows build): queue it once more.
+  const seen = readSeen(), fp = pcFingerprint();
+  for (const [id, msg] of Object.entries(all)) if (recheckDue(msg, seen[id], fp)) delete all[id];
   return new Set(Object.keys(all));
 }

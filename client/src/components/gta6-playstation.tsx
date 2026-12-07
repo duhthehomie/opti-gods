@@ -13,7 +13,10 @@ import { cn } from "@/lib/utils";
  */
 const KEY = "optigods.gta6.ps";
 const HEAD = { fontFamily: "'Bowlby One', 'DM Sans', sans-serif" } as const;
-const CHIAKI = "https://github.com/chiaki-ng/chiaki-ng/releases";
+// Public lookup: type the PSN username, it shows the Account ID already in the right format (ends in =).
+const PSN_ID_SITE = "https://psn.flipscreen.games/";
+// Backup: direct download of the newest chiaki-ng Windows installer (stable file name on every release).
+const CHIAKI = "https://github.com/chiaki-ng/chiaki-ng/releases/latest/download/chiaki-ng-win_x64-MSYS2-installer.exe";
 
 interface Saved { host: string; accountId: string }
 function load(): Saved {
@@ -22,9 +25,9 @@ function load(): Saved {
 }
 
 /** Same look as the update popup: dark card, red "What's included" style list. */
-function Popup({ title, intro, heading, steps, warning, link, onClose }: {
+function Popup({ title, intro, heading, steps, warning, link, link2, onClose }: {
   title: string; intro: string; heading: string; steps: ReactNode[]; warning?: string;
-  link?: { label: string; url: string }; onClose: () => void;
+  link?: { label: string; url: string }; link2?: { label: string; url: string; note?: string }; onClose: () => void;
 }) {
   return (
     <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/70" onClick={onClose} data-testid="gta6-ps-popup">
@@ -50,6 +53,15 @@ function Popup({ title, intro, heading, steps, warning, link, onClose }: {
             className="flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-red-600 text-xs font-bold text-white transition-colors hover:bg-red-500">
             <ExternalLink className="h-3.5 w-3.5" />{link.label}
           </button>
+        )}
+        {link2 && (
+          <div className="space-y-1">
+            {link2.note && <p className="text-center text-[10px] text-zinc-500">{link2.note}</p>}
+            <button type="button" data-testid="button-ps-popup-link2" onClick={guard("open link", () => openExternal(link2.url))}
+              className="flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-red-500/40 text-xs font-bold text-red-300 transition-colors hover:bg-red-500/10">
+              <ExternalLink className="h-3.5 w-3.5" />{link2.label}
+            </button>
+          </div>
         )}
         <button type="button" onClick={onClose} className="h-9 w-full rounded-lg border border-white/10 text-xs font-bold text-zinc-300 hover:bg-white/5">Close</button>
       </div>
@@ -156,16 +168,17 @@ export function PlayStationSetup({ onBack, fullscreen }: { onBack: () => void; f
 
       {popup === "account" && (
         <Popup onClose={() => setPopup(null)} title="Get your PSN Account ID" intro="You only do this once. The ID is not a password and never changes."
-          heading="Easiest way, step by step"
+          heading="Easiest way, 1 minute, no download"
           steps={[
-            "Press the red button below and download the newest chiaki-ng for Windows (a free, open-source Remote Play app). Unzip it and open it.",
-            "In chiaki-ng, click the + button at the top to register a console.",
-            <>In the window that opens, press the PlayStation sign-in button. Sign in on <b>Sony's own page</b> (my.account.sony.com) with the PSN account you play on.</>,
-            "After signing in, chiaki-ng fills in the Account ID by itself. It is 12 characters ending in =, for example FYHpffQQIhE=.",
-            "Copy that ID, close chiaki-ng, and paste it into the PSN Account ID box here.",
+            "Press the red button below. A website opens in your browser.",
+            <>Type your <b>PSN username</b> (the name your friends see) and press Submit. No password needed.</>,
+            <>Copy the <b>Encoded ID</b> it shows. It is 12 characters ending in =, for example FYHpffQQIhE=.</>,
+            "Paste it into the PSN Account ID box here.",
+            <>Nothing found? On your PS5 open Settings → Users and Accounts → Privacy, set <b>who can find you in search</b> to Anyone, try again, then change it back.</>,
           ]}
           warning="Never paste your NPSSO cookie on any website. It is your signed-in session, and anyone with it can act as you on PSN. If you already did, sign out of all devices in your PlayStation account settings and change your password."
-          link={{ label: "Open the chiaki-ng download page", url: CHIAKI }} />
+          link={{ label: "Open the Account ID website", url: PSN_ID_SITE }}
+          link2={{ label: "Download chiaki-ng (backup way)", url: CHIAKI, note: "Website not working? Install chiaki-ng, press + and sign in to PlayStation. It fills in the Account ID." }} />
       )}
       {popup === "code" && (
         <Popup onClose={() => setPopup(null)} title="Get the 8-digit pairing code" intro="Your PlayStation shows a new code each time. It works for a few minutes."

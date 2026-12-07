@@ -125,7 +125,8 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
     "FiveMCacheClear","FiveMNetworkBuffer","FiveMQueueFix","FiveMHighPriority","FiveMFixProductId",
     "FiveMFullPerfStack","FiveMGTAProcessPerfOptions","FiveMGameModeAdd",
     "FiveMReduceNPCDensity","FiveMCommandLineTweaks","FiveMDisableLSO","FiveMEnableRSS",
-    "FiveMRenderingBoost","FiveMDisableMPO",
+    // 5.2.170: FiveMDisableMPO is no longer auto-recommended (MPO off blocks GTA 6 Uncapped); still available by hand.
+    "FiveMRenderingBoost",
     "FiveMReduceShadowQuality","FiveMStreamDistance","FiveMDisableVSync",
     "FiveMCommandlineMax","FiveMIOPriority",
     "FiveMCitizenDisableMedia","FiveMDisableDWM","FiveMDisableFullscreen",
@@ -336,7 +337,7 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
     const apuName = hw.gpus.find(g => g.vendor === "amd" && g.isIntegrated)?.name || hw.gpuName;
     [
       "IGpu_DisableULPS","IGpu_DisableDeepSleep","IGpu_DisableVariBright","IGpu_ForcePerformancePower",
-      "IGpu_AmdAntiLag","IGpu_SharedMemoryHint","IGpu_DisableMPO","IGpu_AmdTdrLevel",
+      "IGpu_AmdAntiLag","IGpu_SharedMemoryHint","IGpu_AmdTdrLevel",
       "IGpu_DisableTransparency","IGpu_DisableAnimations","IGpu_DisableXboxGameBar",
       "IGpu_DisableFullscreenOpt","IGpu_MaxProcessorState",
       "IGpu_DisableCoreParking","IGpu_GameModeOn","IGpu_SetTimerResolution",
@@ -358,7 +359,6 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
         "IGpu_DisableXboxGameBar","IGpu_DisableFullscreenOpt",
         "IGpu_MaxProcessorState","IGpu_DisableCoreParking","IGpu_GameModeOn",
         "IGpu_SetTimerResolution","IGpu_NetworkThrottling","IGpu_DisableSysMain",
-        "IGpu_DisableMPO",
         "IGpu_CloseBrowserGPU","IGpu_DisableDWMColorSpace","IGpu_DisableHDR","IGpu_DisableNightLight",
       ].forEach(id => ids.add(id));
       const intelName = intelIntegrated?.name || hw.gpuName;
@@ -412,7 +412,7 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
       "Lap_Net_DisableUSBSelSuspend","Lap_Net_WiFiPerfMode","Lap_Net_OptimizeDNS",
       "Lap_USBPowerSave","Lap_WifiPerfMode",
       "Lap_TimerResolution","Lap_DisablePowerThrottling","Lap_DisableXboxGameBar",
-      "Lap_DisableFullscreenOpt","Lap_DisableMPO","Lap_VisualPerformance",
+      "Lap_DisableFullscreenOpt","Lap_VisualPerformance",
       "Lap_DisableHibernate","Lap_DisableTurboOnBattery",
     ].forEach(id => ids.add(id));
     // Parallel branches — a hybrid laptop (Intel iGPU + NVIDIA dGPU) gets BOTH

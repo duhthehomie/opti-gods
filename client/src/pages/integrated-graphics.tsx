@@ -31,7 +31,7 @@ const ALL_IGPU_IDS = [
 
 const AMD_RECOMMENDED = [
   "IGpu_DisableULPS","IGpu_DisableDeepSleep","IGpu_DisableVariBright","IGpu_ForcePerformancePower",
-  "IGpu_AmdAntiLag","IGpu_DisableMPO","IGpu_AmdTdrLevel",
+  "IGpu_AmdAntiLag","IGpu_AmdTdrLevel",
   "IGpu_AmdDisableHDCP","IGpu_AmdVegaAudioOff",
   "IGpu_DisableTransparency","IGpu_DisableAnimations",
   "IGpu_UltimatePerformancePlan","IGpu_MaxProcessorState","IGpu_DisableCoreParking",
@@ -45,7 +45,7 @@ const INTEL_RECOMMENDED = [
   "IGpu_DisableAnimations","IGpu_UltimatePerformancePlan","IGpu_MaxProcessorState",
   "IGpu_DisableCoreParking","IGpu_GameModeOn","IGpu_NetworkThrottling",
   "IGpu_DisableSysMain","IGpu_DisableXboxGameBar","IGpu_SetTimerResolution",
-  "IGpu_DisableHAGSForIGpu","IGpu_DisableMPO",
+  "IGpu_DisableHAGSForIGpu",
 ];
 
 type Impact = "HIGH" | "MED" | "LOW";

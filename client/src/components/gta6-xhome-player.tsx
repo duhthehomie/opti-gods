@@ -38,6 +38,8 @@ export const uncappedTip = (hz: number) => `Uses Uncapped mode: Opti Gods restar
 
 /** Live numbers for the frame rate and pacing panel shown under the picture (outside fullscreen). */
 export type Gta6Stats = { fps: number; sent: number; out: number; low: number; hz: number; draw: number; eff: number; src: string; dst: string; fast: boolean; rtx: string; ftMs: number; jitterMs: number; eng: string; latMs: number;
+  /** Busy network mode: extra WebRTC buffer in ms (0 = off). */
+  busy: number;
   /** Auto quality level (-1 = off), anti-smear strength 0-1, scene cut in the last half second. */
   q: number; str: number; cut: boolean };
 /** rtx-drop: the RTX video is dropping our generated frames. legacy: frame gen v2 could not (re)start, v1 is used. */
@@ -78,7 +80,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
   const rtxV = useRef<HTMLVideoElement>(null);
   const sRef = useRef(settings); sRef.current = settings;
   const sess = useRef<{ api?: any; stream?: any; player?: any; pad?: any; timers: number[]; stopped: boolean }>({ timers: [], stopped: true });
-  const [hud, setHud] = useState<Gta6Stats>({ fps: 0, sent: 0, out: 0, low: 0, hz: 60, draw: 60, eff: 1, src: "", dst: "", fast: false, rtx: "", ftMs: 0, jitterMs: 0, eng: "", latMs: 0, q: -1, str: 1, cut: false });
+  const [hud, setHud] = useState<Gta6Stats>({ fps: 0, sent: 0, out: 0, low: 0, hz: 60, draw: 60, eff: 1, src: "", dst: "", fast: false, rtx: "", ftMs: 0, jitterMs: 0, eng: "", latMs: 0, busy: 0, q: -1, str: 1, cut: false });
   // Shown for a few seconds after the stream connects: monitor SDR/HDR, resolution and refresh rate.
   const [badge, setBadge] = useState<{ until: number; text: string } | null>(null);
   const connectedAt = useRef(0);
@@ -375,17 +377,36 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     // round trip), so each freeze line can say whether the Xbox stopped sending or the frames were stuck on the way.
     type NetS = { t: number; pk: number; kb: number; lost: number; pli: number; fr: number; rtt: number };
     const net: NetS[] = []; let lastKfReq = 0, burstAt = 0, burstN = 0, maxRafGap = 0, lastRafAt = 0;
+    // 5.2.171 busy network: a download on the same connection holds the Xbox's frames up and then delivers them in
+    // bunches. Leaq's two download logs: 47 freezes of 0.4-0.8 s, each followed by 8-20 frames at once, round trip
+    // 104 -> 332 ms, about 10% of frames dropped by WebRTC, and the Xbox fell to 720p. With the 0 ms WebRTC buffer
+    // those late bunches are thrown away. 3 network freezes within 20 s turns this mode on: WebRTC may hold 100 ms
+    // (160 ms if freezes continue after 20 s) so the bunches play out evenly. Back to 0 after 45 s without a freeze.
+    const netFreezes: number[] = []; let busyMs = 0, busySince = 0, lastNetFreeze = 0;
+    const noteNetFreeze = (now: number) => {
+      lastNetFreeze = now; netFreezes.push(now);
+      while (netFreezes.length && netFreezes[0] < now - 20000) netFreezes.shift();
+      if (netFreezes.length < 3) return;
+      const want = busyMs === 0 ? 100 : busyMs < 160 && now - busySince > 20000 ? 160 : busyMs;
+      if (want === busyMs) return;
+      if (!busyMs) busySince = now;
+      log(`busy network: ${netFreezes.length} freezes in 20 s (something else is using the connection); WebRTC may now hold up to ${want} ms of video so late frames play evenly instead of being dropped`);
+      busyMs = want;
+    };
     const askKeyframe = (why: string) => {
       // 5.2.168: at most one every 5 s. Leaq's log: during a bad network patch we asked every 1-2 s; each keyframe is a
       // very large frame, which adds to the congestion, and the Xbox then dropped the stream from 1080p to 720p.
-      const now = performance.now(); if (now - lastKfReq < 5000) return; lastKfReq = now;
+      // 5.2.171: at most one every 15 s while the network is busy.
+      const now = performance.now(); if (now - lastKfReq < (busyMs ? 15000 : 5000)) return; lastKfReq = now;
       try { (sess.current.player as any)?._channels?.control?.requestKeyframeRequest?.(true); log(`keyframe asked from the Xbox (${why})`); } catch { /* optional */ }
     };
     const netTimer = window.setInterval(() => {
       const pc = (sess.current.player as any)?._peerConnection as RTCPeerConnection | undefined;
       if (!pc || typeof pc.getStats !== "function" || pc.connectionState !== "connected") return;
       // 5.2.169: ask WebRTC for the smallest video buffer (a preference; the browser may keep more).
-      for (const rx of pc.getReceivers()) { const r = rx as any; if (rx.track?.kind === "video" && "jitterBufferTarget" in r && r.jitterBufferTarget !== 0) { r.jitterBufferTarget = 0; log("video jitterBufferTarget set to 0"); } }
+      // 5.2.171: more while the network is busy (see noteNetFreeze), back to 0 once it has been calm for 45 s.
+      if (busyMs && performance.now() - lastNetFreeze > 45000) { log(`busy network over: no freeze for 45 s, WebRTC video buffer back to 0 ms`); busyMs = 0; netFreezes.length = 0; }
+      for (const rx of pc.getReceivers()) { const r = rx as any; if (rx.track?.kind === "video" && "jitterBufferTarget" in r && r.jitterBufferTarget !== busyMs) { try { r.jitterBufferTarget = busyMs; log(`video jitterBufferTarget set to ${busyMs}`); } catch (e) { log(`video jitterBufferTarget ${busyMs} refused: ${String(e)}`); } } }
       void pc.getStats().then(r => {
         let v: any = null, rtt = -1;
         r.forEach((x: any) => { if (x.type === "inbound-rtp" && x.kind === "video") v = x; if (x.type === "candidate-pair" && x.nominated && typeof x.currentRoundTripTime === "number") rtt = x.currentRoundTripTime * 1000; });
@@ -440,7 +461,13 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         const rtpJump = typeof rtpNow === "number" && rtpPrev >= 0 ? Math.round(((rtpNow - rtpPrev) >>> 0) / 90) : -1;
         log(`freeze: no video for ${Math.round(gap)} ms; Xbox picture clock moved ${rtpJump >= 0 ? `${rtpJump} ms` : "?"} (${rtpJump < 0 ? "unknown" : rtpJump < 100 ? "the Xbox's picture itself paused, e.g. the console or game hitched" : "the Xbox's picture kept going but its frames never arrived"}); page loop longest pause ${Math.round(maxRafGap)} ms; ${netText()}`);
         // Only when frames were lost on the way: if the Xbox's own picture paused, nothing is missing.
-        burstAt = now; burstN = 0; if (rtpJump < 0 || rtpJump >= 100) askKeyframe("after a freeze");
+        // 5.2.171: and only when packets were really lost. Leaq's download logs asked 14 times with 1 packet lost in
+        // total: the Xbox had skipped those frames itself, so the picture was intact and each keyframe only added data.
+        burstAt = now; burstN = 0;
+        // Not a network freeze when this PC paused the page (tabbed out, minimized) or the stream was reconnecting.
+        if (document.visibilityState === "visible" && maxRafGap < 200 && gap < 5000) noteNetFreeze(now);
+        const lostNear = net.length >= 2 ? net[net.length - 1].lost - net[Math.max(0, net.length - 4)].lost : -1;
+        if (rtpJump < 0 || rtpJump >= 100) { if (lostNear !== 0) askKeyframe("after a freeze"); else log("no keyframe asked: no packets were lost, the picture is intact"); }
       }
       lastArrive = now;
       let dup = false, cut = false;
@@ -574,7 +601,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         // Frame pacing: average time between frames on screen and how much it wobbles (lower = smoother).
         const g = gaps.slice(-120); let ftMs = 0, jitterMs = 0;
         if (g.length >= 10) { ftMs = g.reduce((a, b) => a + b, 0) / g.length; jitterMs = Math.sqrt(g.reduce((a, b) => a + (b - ftMs) ** 2, 0) / g.length); }
-        const st = { fps: recent(uniq, now), sent: recent(sent, now), out: recent(out, now), low: low1(), hz, draw: recent(raf1, now), eff: direct() ? 1 : effM, src: srcRes, dst: dstRes, fast: false, rtx: rtxFail && sRef.current.vsr ? "failed" : rtxFg() ? "fg" : "", ftMs, jitterMs, eng: v2() ? "v2" : "v1", latMs: v2() ? latMs : 0,
+        const st = { fps: recent(uniq, now), sent: recent(sent, now), out: recent(out, now), low: low1(), hz, draw: recent(raf1, now), eff: direct() ? 1 : effM, src: srcRes, dst: dstRes, fast: false, rtx: rtxFail && sRef.current.vsr ? "failed" : rtxFg() ? "fg" : "", ftMs, jitterMs, eng: v2() ? "v2" : "v1", latMs: v2() ? latMs : 0, busy: busyMs,
           q: v2() && (sRef.current.autoQ ?? true) ? tuner.level : -1, str: v2() ? (fg2?.lastStats?.strength ?? 1) : 1, cut: now - cutAt < 500 };
         // Effective multiplier = what is really shown ÷ the game's own frames (5.5x on 165 Hz from 30).
         if (!direct() && st.fps > 0 && st.out > 0) st.eff = Math.round((st.out / st.fps) * 10) / 10;

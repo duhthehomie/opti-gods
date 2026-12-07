@@ -161,7 +161,7 @@ const MAX_FPS_TWEAKS = [
   "DisablePrefetch", "MemFixedPagefile",
   // FiveM full pack (no-op if not installed)
   "FiveMHighPriority", "FiveMFullPerfStack", "FiveMGTAProcessPerfOptions", "FiveMRenderingBoost",
-  "FiveMGPUPriorityStack", "FiveMDisableMPO", "FiveMReduceNPCDensity", "FiveMCommandLineTweaks",
+  "FiveMGPUPriorityStack", "FiveMReduceNPCDensity", "FiveMCommandLineTweaks",
   "FiveMDisableLSO", "FiveMEnableRSS", "FiveMCacheClear", "FiveMNetworkBuffer",
   "FiveMDisableNvidiaTelemetry", "FiveMGameModeAdd",
   // Registry deep tuning
