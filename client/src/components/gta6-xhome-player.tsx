@@ -44,7 +44,9 @@ export type Gta6Stats = { fps: number; sent: number; out: number; low: number; h
   q: number; str: number; cut: boolean };
 /** rtx-drop: the RTX video is dropping our generated frames. legacy: frame gen v2 could not (re)start, v1 is used. */
 export type Gta6Notice = "rtx-drop" | "legacy";
-type Props = { settings: Gta6LayerSettings; controllerOn: boolean; onPlaying: (on: boolean) => void; onStatus: (text: string) => void; onFullscreen: (on: boolean) => void; onGpu?: (gpu: string, motionOk: boolean) => void; onStats?: (st: Gta6Stats) => void; onNotice?: (n: Gta6Notice) => void; bar?: ReactNode };
+type Props = { settings: Gta6LayerSettings; controllerOn: boolean; onPlaying: (on: boolean) => void; onStatus: (text: string) => void; onFullscreen: (on: boolean) => void; onGpu?: (gpu: string, motionOk: boolean) => void; onStats?: (st: Gta6Stats) => void; onNotice?: (n: Gta6Notice) => void; bar?: ReactNode;
+  /** 5.2.173: the user is on another Opti Gods tab; the stream stays connected but nothing is drawn. */
+  background?: boolean };
 
 type Json = Record<string, any>;
 const HOLDER_ID = "og-xhome-holder";
@@ -63,7 +65,7 @@ class NativeApiClient extends (ApiClient as any) {
   delete(url: string) { return this.call("DELETE", url, null); }
 }
 
-export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePlayer({ settings, controllerOn, onPlaying, onStatus, onFullscreen, onGpu, onStats, onNotice, bar }, ref) {
+export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePlayer({ settings, controllerOn, onPlaying, onStatus, onFullscreen, onGpu, onStats, onNotice, bar, background = false }, ref) {
   const statsCb = useRef(onStats); statsCb.current = onStats;
   const noticeCb = useRef(onNotice); noticeCb.current = onNotice;
   const [isFs, setIsFs] = useState(false);
@@ -94,6 +96,9 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
   const graph = useRef<HTMLCanvasElement>(null);
   // Unfreeze: resets frame generation and pacing once the video plays again (set by the layer effect).
   const layerReset = useRef<(() => void) | null>(null);
+  const away = useRef(background); away.current = background;
+  const awaySet = useRef<((on: boolean) => void) | null>(null);
+  useEffect(() => { awaySet.current?.(background); }, [background]);
   const log = (m: string) => logGta6Action(`own player: ${m}`);
 
   const cleanup = useCallback(async (endSession: boolean) => {
@@ -234,6 +239,11 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     const gl2 = cv.getContext("webgl2") as WebGL2RenderingContext;
     let fg2: FramegenV2 | null = null;
     let ghud: GlHud | null = null, ghudOn = false, ghudFail = false;
+    // 5.2.173 black screens (leaq: "restart checkpoint" fades; FiveM shows 900-1000 there): in Uncapped, while the Xbox
+    // picture is fully black, extra black frames are sent about every 1 ms. They cost only a clear (no frame gen), so the
+    // counter can show very high numbers for that moment; anything visible (spinner, text) ends it.
+    let blackNow = false, blackAt = 0, blackN = 0, lastBoost = 0;
+    const boostOn = () => blackNow && uncappedRun && !rtxWas;
     // 5.2.168: 6 real frames kept (was 4), so the bigger Smoothest buffer always has an older frame to blend from.
     const SLOTS = 6;
     try { fg2 = new FramegenV2(gl2, SLOTS); } catch (e) { log(`frame gen v2 could not start, using v1: ${String(e)}`); noticeCb.current?.("legacy"); }
@@ -249,8 +259,10 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     // drew 49-57 times a second at 165 Hz while frame gen made 160-217 frames a second; only page draws reach the screen.
     let rafPending = false, rafDue = 0;
     const rafGapMs = () => Math.max(1, 1000 / (2 * (savedHz() || 60)) - 0.5);
+    // Minimized, or on another Opti Gods tab (5.2.173): nothing on screen, so no frames are checked or made.
+    const paused = () => document.hidden || away.current;
     const rafFromClock = () => {
-      if (!uncappedRun || rafPending || !raf || document.hidden || performance.now() < rafDue) return;
+      if (!uncappedRun || rafPending || !raf || paused() || performance.now() < rafDue) return;
       rafPending = true; window.clearTimeout(rafHold); raf = requestAnimationFrame(draw);
     };
     // GPU time per made frame (WebGL timer queries; not every PC has them).
@@ -372,7 +384,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     // 5.2.172: what one picture check costs (it waits for the graphics card). RTX 3060 friend's 5.2.171 log, fullscreen while
     // screen sharing: 11-16 ms per check, and while the game's frame rate was irregular every frame was checked (483-556
     // per 10 s = 5-6 s of every 10 s spent waiting), so frames made fell from ~200 to 100-130/s. Above 4 ms a check,
-    // the irregular mode checks 3 frames in a row out of every 6 (9 above 8 ms); the frames between follow the slot pattern.
+    // (2.5 ms since 5.2.173) the irregular mode checks 3 frames in a row out of every 6 (9 above 8 ms); the frames between follow the slot pattern.
     let chkCost = 0, chkLimited = false;
     // RTP step check (log only): if the Xbox's frame steps are not exactly 1500 (e.g. 1501/1502 at 59.94 FPS),
     // rounding rtp / 1500 slips a slot now and then, which would explain the climbing "resyncs".
@@ -455,6 +467,9 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         video.requestVideoFrameCallback(onFrame);
         return;
       }
+      // 5.2.173: on another Opti Gods tab or minimized: keep the stream (sound, controller) but skip the picture
+      // check and frame upload; drawing restarts with fresh pacing on return.
+      if (paused()) { lastArrive = now; prev = null; if (!direct_) video.requestVideoFrameCallback(onFrame); return; }
       const picture: HTMLVideoElement | VideoFrame = direct_ ?? video;
       sent.push(now); diagSent++;
       // Freeze recorder: a gap in the video from the Xbox (network or console) is logged with its length,
@@ -488,7 +503,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       // While the game's frame rate is irregular every frame is checked; once regular, a few of every 12 are.
       const locked = uncappedRun && cadence.locked && slot >= 0 && !cadence.isFree(now);
       // Uncapped only: Capped (leaq's approved 4x setup) keeps checking every frame.
-      const limitK = !uncappedRun || !(chkLimited ? chkCost > 3 : chkCost > 4) ? 0 : chkCost > 8 ? 9 : 6;
+      const limitK = !uncappedRun || !(chkLimited ? chkCost > 2 : chkCost > 2.5) ? 0 : chkCost > 8 ? 9 : 6; // 5.2.173: from 4 ms (leaq's 5060: 3.8-5 ms x 600 per 10 s with Low-end GPU off)
       if ((limitK > 0) !== chkLimited) { chkLimited = limitK > 0; log(chkLimited ? `picture checks limited: each costs ${chkCost.toFixed(1)} ms, so the irregular mode checks 3 of every ${limitK} frames` : `picture checks back to every frame when irregular (${chkCost.toFixed(1)} ms each)`); }
       const doCheck = !locked ? (!limitK || slot < 0 || !cadence.locked || (chkPhase++ % limitK) < 3)
         : (chkPhase++ % (rtxWas ? 60 : 12)) < 3; // 5.2.169: RTX log, 15-25 ms per check
@@ -498,6 +513,14 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           const c0 = performance.now(); sctx.drawImage(picture, 0, 0, SW, SH); d = sctx.getImageData(0, 0, SW, SH).data;
           const c = performance.now() - c0; perf.chk += c; perf.chkN++; if (c > perf.chkMax) perf.chkMax = c;
           chkCost = chkCost ? chkCost * 0.9 + Math.min(c, 60) * 0.1 : c;
+          let lum = 0, top = 0;
+          for (let i = 0; i < d.length; i += 4) { const v = d[i] + d[i + 1] + d[i + 2]; lum += v; if (v > top) top = v; }
+          const black = lum / (SW * SH * 3) < 3 && top < 72;
+          if (black !== blackNow) {
+            blackNow = black;
+            if (black) { blackAt = now; blackN = 0; if (uncappedRun && !rtxWas) log("black screen: extra black frames on"); }
+            else if (blackN) log(`black screen over after ${((now - blackAt) / 1000).toFixed(1)} s: ${blackN} extra black frames (${Math.round(blackN * 1000 / Math.max(1, now - blackAt))}/s)`);
+          }
         }
         if (d && prev) {
           cell.fill(0); let s = 0;
@@ -563,7 +586,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       if (uncappedRun) {
         // Next page draw: from the frame clock as soon as it is due (rafFromClock), or this page timer as a fallback.
         rafPending = false; rafDue = now + rafGapMs(); window.clearTimeout(rafHold);
-        rafHold = window.setTimeout(() => { if (raf && !rafPending && !document.hidden) { rafPending = true; raf = requestAnimationFrame(draw); } }, rafGapMs());
+        rafHold = window.setTimeout(() => { if (raf && !rafPending && !paused()) { rafPending = true; raf = requestAnimationFrame(draw); } }, rafGapMs());
       }
       else raf = requestAnimationFrame(draw);
       // Uncapped mode check: how often the page may draw. Above the screen's Hz = screen sync is really off.
@@ -748,7 +771,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       // Uncapped: keep making frames between refreshes (stops by itself when Uncapped is turned off).
       // Uncapped mode run (5.2.152 log: the page only drew 60-113 times a second there, in uneven bursts, so 4x showed
       // ~60): every frame gen multiplier makes its frames on this even clock instead of waiting for page draws.
-      if ((uncappedRun ? mult !== 1 : mult === UNCAPPED) && !uncOn && !document.hidden) { uncOn = true; kick(); }
+      if ((uncappedRun ? mult !== 1 : mult === UNCAPPED) && !uncOn && !paused()) { uncOn = true; kick(); }
     };
     // One frame for this exact moment. Called every screen refresh, and in Uncapped also between refreshes.
     const render2 = (now: number) => {
@@ -777,7 +800,17 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         const pic = t <= 0.0001 ? `r${ids[0]}` : t >= 0.9999 ? `r${ids[ids.length - 1]}` : `${smp.key}:${t.toFixed(4)}`;
         // Same picture as the last draw: skip it (the canvas keeps showing it). Saves the graphics card the
         // repeats at 2x-6x and in Uncapped mode.
-        if (pic === lastKey && !resized) return;
+        if (pic === lastKey && !resized) {
+          if (!boostOn() || now - lastBoost < 0.9) return;
+          // Black screen: the same black picture again, as a plain clear (+ the counter when it is in the picture).
+          lastBoost = now;
+          gl2.bindFramebuffer(gl2.FRAMEBUFFER, null); gl2.viewport(0, 0, curW, curH);
+          gl2.clearColor(0, 0, 0, 1); gl2.clear(gl2.COLOR_BUFFER_BIT); gl2.clearColor(0, 0, 0, 0);
+          if (ghudOn && ghud) { try { ghud.draw(curW, curH, Math.round(6 * curH / Math.max(1, cv.clientHeight))); } catch { /* drawn normally next frame */ } }
+          madeTot++; picDirty = true; blackN++;
+          if (uncSend) shown(now);
+          return;
+        }
         if (uncappedRun) {
           // Auto quality in Uncapped mode: a frame that comes 1.5x later than planned counts as missed.
           if (lastR && now - lastR < 250) tuner.onFrame(now, now - lastR, 1000 / (Math.max(1, srcN) * runMult(mult)));
@@ -806,24 +839,24 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     uncCh.port1.onmessage = () => {
       const S = sRef.current;
       const m = S.mult | 0;
-      if (!(uncappedRun ? m !== 1 : m === UNCAPPED) || !v2() || direct() || document.hidden || !raf) { uncOn = false; return; }
+      if (!(uncappedRun ? m !== 1 : m === UNCAPPED) || !v2() || direct() || paused() || !raf) { uncOn = false; return; }
       // render2 only draws when the step changed; then sleep until the pacer's next step (+0.3 ms so it has
       // really moved), so every step is made exactly once at its own moment: 2x = a steady 60 from a 30 FPS game.
       render2(performance.now()); rafFromClock();
       // Timers can fire several ms late (5.2.156 log: 8x made 155-185 a second instead of 240, steps 4.2 ms apart),
       // so the last 6 ms before a step are waited out on this loop instead of a timer.
-      const wait = Math.min(20, pacer.msToNextStep(performance.now()) + 0.3);
+      const wait = boostOn() ? 1 : Math.min(20, pacer.msToNextStep(performance.now()) + 0.3);
       if (wait > 6) uncTimer = window.setTimeout(() => uncCh.port2.postMessage(0), wait - 5); else uncCh.port2.postMessage(0);
     };
     if (clock) {
       clock.onmessage = (e: MessageEvent<number>) => {
         const m = sRef.current.mult | 0;
-        if (!(uncappedRun ? m !== 1 : m === UNCAPPED) || !v2() || direct() || document.hidden || !raf) { uncOn = false; return; }
+        if (!(uncappedRun ? m !== 1 : m === UNCAPPED) || !v2() || direct() || paused() || !raf) { uncOn = false; return; }
         tickN++; tickSum += e.data; if (e.data > tickMax) tickMax = e.data;
         render2(performance.now()); rafFromClock();
         // Also wake for the next page draw (rafDue), so draws are not held to frame-gen steps alone.
         const tNow = performance.now(), toDraw = uncappedRun && !rafPending ? Math.max(0, rafDue - tNow) : 99;
-        clock?.postMessage({ wait: Math.min(20, pacer.msToNextStep(tNow) + 0.3, toDraw + 0.1) });
+        clock?.postMessage({ wait: boostOn() ? 1 : Math.min(20, pacer.msToNextStep(tNow) + 0.3, toDraw + 0.1) });
       };
       clock.onerror = (e) => { log(`clock worker failed, using the page loop: ${e.message || "blocked"}`); clock?.terminate(); clock = null; uncOn = false; };
     }
@@ -880,12 +913,20 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     let outAt = 0, outMs = 0;
     const onBlur = () => { if (!outAt) { outAt = performance.now(); log("tabbed out: Opti Gods lost focus"); } };
     const onFocus = () => { if (!outAt) return; const now = performance.now(); outMs += now - Math.max(outAt, diagAt); log(`tabbed back in after ${((now - outAt) / 1000).toFixed(1)} s`); outAt = 0; };
-    const onVis = () => {
-      if (document.hidden) { cancelAnimationFrame(raf); window.clearTimeout(rafHold); raf = 0; log("hidden: drawing paused"); return; }
-      if (raf) return;
-      pacer = new DisplayPacer(SLOTS); starvedD = 0; fg2?.reset(); fg.reset(); pairKey2 = ""; v2Ready = false; rafLast = 0; lastRaf2 = 0; dts.length = 0;
-      log("visible again: drawing resumed with fresh pacing");
+    const pauseDraw = (why: string) => { if (!raf) return; cancelAnimationFrame(raf); window.clearTimeout(rafHold); window.clearTimeout(uncTimer); raf = 0; rafPending = false; uncOn = false; log(why); };
+    const resumeDraw = (why: string) => {
+      if (raf || paused()) return;
+      pacer = new DisplayPacer(SLOTS); starvedD = 0; fg2?.reset(); fg.reset(); pairKey2 = ""; v2Ready = false; rafLast = 0; lastRaf2 = 0; dts.length = 0; prev = null; lastKey = "";
+      log(why);
       raf = requestAnimationFrame(draw);
+    };
+    const onVis = () => {
+      if (document.hidden) { pauseDraw("hidden: drawing paused"); return; }
+      resumeDraw("visible again: drawing resumed with fresh pacing");
+    };
+    awaySet.current = (on) => {
+      if (on) pauseDraw("on another Opti Gods tab: stream kept connected, drawing paused");
+      else resumeDraw("back on the GTA 6 tab: drawing resumed with fresh pacing");
     };
     cv.addEventListener("webglcontextlost", onLost);
     cv.addEventListener("webglcontextrestored", onRestored);
@@ -895,7 +936,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     raf = requestAnimationFrame(draw);
     return () => {
       source?.stop(); source = null;
-      layerReset.current = null; window.clearInterval(netTimer); window.clearTimeout(uncTimer); window.clearTimeout(rafHold); uncCh.port1.onmessage = null; uncCh.port1.close(); clock?.terminate(); clock = null;
+      layerReset.current = null; awaySet.current = null; window.clearInterval(netTimer); window.clearTimeout(uncTimer); window.clearTimeout(rafHold); uncCh.port1.onmessage = null; uncCh.port1.close(); clock?.terminate(); clock = null;
       cv.removeEventListener("webglcontextlost", onLost); cv.removeEventListener("webglcontextrestored", onRestored); document.removeEventListener("visibilitychange", onVis);
       setGlHud(false);
       window.removeEventListener("blur", onBlur); window.removeEventListener("focus", onFocus);
@@ -924,6 +965,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.shiftKey && e.code === "KeyF") { e.preventDefault(); setOv(v => !v); return; }
+      if (away.current) return;
       if (e.key === "F11" && !e.ctrlKey && !e.altKey && sess.current.player) {
         e.preventDefault();
         if (document.fullscreenElement) void document.exitFullscreen(); else void box.current?.requestFullscreen().catch(er => reportGta6Error("fullscreen", er));

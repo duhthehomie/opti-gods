@@ -455,7 +455,9 @@ void main() {
     if (amt > 0.01) {
       vec2 span = m * (0.5 * amt);
       float spx = mpx * 0.5 * amt;
-      if (spx > 48.0) span *= 48.0 / spx;
+      // 5.2.173: at most 16 px (was 48). 7 samples over 48 px sat 8 px apart, so a fast camera showed stepped copies
+      // (leaq: more smearing with motion blur on); over 16 px they are under 3 px apart and blend smoothly.
+      if (spx > 16.0) span *= 16.0 / spx;
       vec4 acc = vec4(0.0);
       for (int k = 0; k < 7; k++) {
         vec2 d = span * ((float(k) - 3.0) / 6.0);

@@ -152,6 +152,8 @@ const Gta6Page           = lazy(() => import("@/pages/gta6"));
 const BiosPage           = lazy(() => import("@/pages/bios"));
 
 import { GUEST_MODE_KEY } from "@/pages/welcome";
+import { useGta6Live } from "@/lib/gta6-keepalive";
+import { EmbeddedProvider } from "@/lib/embedded-context";
 
 function SmartHome() {
   const isGuest = (() => { try { return localStorage.getItem(GUEST_MODE_KEY) === "1"; } catch { return false; } })();
@@ -254,11 +256,11 @@ function Router() {
   // Keep desktop sections lazy: do not parse every screen in the background
   // a few seconds after launching the app over a running game.
   const browserWorkspace = !isNative() && isWebsiteWorkspacePath(location);
+  // 5.2.173: while the GTA 6 tab streams, it stays mounted (hidden) under the other tabs so the stream keeps going.
+  const gta6Live = useGta6Live();
   if (browserWorkspace) return <><RouteSeo /><WebsiteWorkspacePreview /></>;
-  return (
-    <>
-      <RouteSeo />
-      <Suspense fallback={<RouteLoadingFallback />}>
+  const onGta6 = location === "/gta6";
+  const routes = (
         <Switch>
         <Route path="/" component={HomeComponent} />
         <Route path="/dashboard" component={Dashboard} />
@@ -286,13 +288,22 @@ function Router() {
         <Route path="/help" component={HelpPage} />
         <Route path="/support" component={HelpPage} />
         <Route path="/updates" component={UpdatesPage} />
-        <Route path="/gta6" component={Gta6Page} />
+        {/* /gta6 is rendered outside this list (see gta6Live below), so its stream can outlive a tab switch. */}
+        <Route path="/gta6">{null}</Route>
         <Route path="/bios" component={BiosPage} />
         <Route path="/task-manager" component={TaskManagerPage} />
         <Route path="/fivem-graphics" component={FivemGraphicsPage} />
         <Route path="/graphics-studio" component={FivemGraphicsPage} />
           <Route component={NotFound} />
         </Switch>
+  );
+  return (
+    <>
+      <RouteSeo />
+      <Suspense fallback={<RouteLoadingFallback />}>
+        {gta6Live || onGta6
+          ? <Gta6Page away={!onGta6} outlet={onGta6 ? null : <EmbeddedProvider><Suspense fallback={<RouteLoadingFallback />}>{routes}</Suspense></EmbeddedProvider>} />
+          : routes}
       </Suspense>
     </>
   );

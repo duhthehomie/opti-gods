@@ -18,6 +18,7 @@ import { Gta6HudZones } from "@/components/gta6-hud-zones";
 import { GTA_HUD_ZONES } from "@/lib/framegen-v2";
 import { Gta6StatsPanel } from "@/components/gta6-stats-panel";
 import { PlayStationSetup } from "@/components/gta6-playstation";
+import { setGta6Live } from "@/lib/gta6-keepalive";
 import { playOptimizationActionSound } from "@/lib/action-sound";
 import { cn } from "@/lib/utils";
 import { BRAND } from "@/components/branding/assets";
@@ -87,7 +88,7 @@ function Toggle({ on, onChange, label, id }: { on: boolean; onChange: (v: boolea
   );
 }
 
-export default function Gta6Page() {
+export default function Gta6Page({ away = false, outlet = null }: { away?: boolean; outlet?: ReactNode } = {}) {
   const allowed = useGta6Access();
   const native = isNative();
   const holder = useRef<HTMLDivElement>(null);
@@ -141,6 +142,9 @@ export default function Gta6Page() {
   const nativeH = Math.round(window.screen.height * (window.devicePixelRatio || 1));
   const own = useRef<XhomePlayerHandle>(null);
   const ownMode = !!xb && !usePage;
+  // 5.2.173: keep this page (and the stream) alive while another Opti Gods tab is open.
+  useEffect(() => { setGta6Live(ownMode && playing); }, [ownMode, playing]);
+  useEffect(() => () => setGta6Live(false), []);
   useEffect(() => { if (native) void gta6XboxStatus().then(st => setXb(st.signed_in ? st : null)).catch(() => {}); }, [native]);
   const [gm, setGm] = useState(false);
   const [gmBusy, setGmBusy] = useState(false);
@@ -460,7 +464,7 @@ export default function Gta6Page() {
   const pill = "flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold text-white";
   return (
     <AppLayout>
-      <div className="relative p-3 flex flex-col gap-2 overflow-hidden" style={{ height: "calc(100vh - 104px)", background: "radial-gradient(120% 80% at 50% 0%, #2d0a4a 0%, #1D002E 55%, #12001c 100%)" }}>
+      <div className="relative p-3 flex flex-col gap-2 overflow-hidden" style={{ display: away ? "none" : undefined, height: "calc(100vh - 104px)", background: "radial-gradient(120% 80% at 50% 0%, #2d0a4a 0%, #1D002E 55%, #12001c 100%)" }}>
         <div className="shrink-0 flex justify-center"><button type="button" data-testid="button-gta6-gaming-mode" aria-pressed={gm} disabled={gmBusy}
             onClick={guard("gaming mode", async () => {
               setGmBusy(true);
@@ -540,7 +544,7 @@ export default function Gta6Page() {
                 onMouseEnter={() => { if (!ownMode) void gta6StreamFocus().catch(() => {}); }}>
                 {ownMode ? (
                   <div className="relative h-full w-full">
-                    <XhomePlayer ref={own} settings={s} controllerOn={pad} onPlaying={setPlaying} onStatus={setOwnStatus} onFullscreen={setFs} onGpu={onGpu} onStats={fs ? undefined : setStats} onNotice={onNotice} bar={fsBar} />
+                    <XhomePlayer ref={own} settings={s} controllerOn={pad} onPlaying={setPlaying} onStatus={setOwnStatus} onFullscreen={setFs} onGpu={onGpu} onStats={fs ? undefined : setStats} onNotice={onNotice} bar={fsBar} background={away} />
                     {!playing && <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-white/60" data-testid="gta6-own-status">{ownStatus}</div>}
                   </div>
                 ) : !usePage ? null : blocked ? "Paused while a popup is open" : null}</div>
@@ -758,6 +762,7 @@ export default function Gta6Page() {
           </div>
         )}
       </div>
+      {outlet}
     </AppLayout>
   );
 }
