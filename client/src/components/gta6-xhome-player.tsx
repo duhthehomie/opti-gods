@@ -757,6 +757,11 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       const smoothest = ((S.presets ?? 0) & 1) !== 0;
       const lowest = ((S.presets ?? 0) & 4) !== 0; // 5.2.169: with both lit, Lowest delay limits the buffer
       pacer.autoExtraMs = smoothest ? (lowest ? 20 : 36) : 12; pacer.autoPct = smoothest ? 0.9 : 0.95;
+      // 5.2.173: Uncapped with Smoothest on: Lowest delay capped the buffer at 4+20 = 24 ms, but leaq's Xbox frames
+      // arrived up to p95 28-36 ms late, so the newest frame ran out ~100 times every 10 s and every step after it was
+      // skipped (8x made 80-160/s, not 240). Uncapped now lets the buffer cover that lateness (about +10 ms delay, only
+      // while frames really arrive that late). Capped is unchanged.
+      if (uncappedRun && smoothest && lowest) pacer.autoExtraMs = 32;
       pacer.onRaf(now);
       const dRaf = lastRaf2 ? now - lastRaf2 : 0; lastRaf2 = now;
       // Low-end GPU preset: auto quality never goes above level 2 (L2 = search range 7).
