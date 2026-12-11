@@ -165,6 +165,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   }, [native]);
   const [gm, setGm] = useState(false);
   const [gmBusy, setGmBusy] = useState(false);
+  const [gmAsk, setGmAsk] = useState(false);
   const [stats, setStats] = useState<Gta6Stats | null>(null);
   // NVIDIA Smooth Motion (global NVIDIA profile): undefined = not read yet, null = this driver does not have it.
   const [sm, setSm] = useState<boolean | null | undefined>(undefined);
@@ -497,8 +498,8 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   const outs = [0, 1080, 1440, 2160].filter(v => v === 0 || v <= nativeH + 8);
   const outName = (v: number) => (v === 0 ? "Fit" : v === 2160 ? "4K" : `${v}p`);
   const rtxOk = ownMode && (!gpu || isNvidiaRtx(gpu.name));
-  const quick = (
-    <span className="flex items-center gap-1 rounded-full border border-white/25 p-1" data-testid="gta6-quick">
+  const quickItems = (
+    <>
                   <button type="button" data-testid="button-gta6-quick-mult" title={s.mult === UNCAPPED ? `${multLabel(s.mult)}. Uncapped: 8 new frames per game frame. ${uncappedTip(hzL)}` : `${multLabel(s.mult)}. Frame multiplier (click for the next one). Screen = one new frame for every screen refresh; 2x-8x cap it (may judder = does not divide evenly into your refresh rate); Uncapped = 8 per game frame, above your refresh rate`} onClick={guard("quick multiplier", () => pickMult(next(MULTS, s.mult)))} className={cn("flex h-9 w-[76px] shrink-0 flex-col items-center justify-center rounded-full px-1 text-center font-bold leading-none text-white whitespace-nowrap disabled:opacity-40", fgOn(s.mult) ? "" : "bg-white/10")} style={fgOn(s.mult) ? { backgroundImage: GRAD } : undefined}>{(() => { const [a, b] = multShort(s.mult); return <><span className="text-[11px]">{a}</span>{b && <span className="mt-0.5 text-[9px] font-semibold opacity-90">{b}</span>}</>; })()}</button>
                 {ownMode && <button type="button" data-testid="button-gta6-quick-out" title={s.vsr ? "Output resolution (not used while RTX is on: NVIDIA upscales to your screen size)" : "Output resolution (click for the next one)"} onClick={guard("quick output", () => set({ out: next(outs, outs.includes(s.out ?? 0) ? (s.out ?? 0) : 0) }))} className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20 disabled:opacity-40">{outName(s.out ?? 0)}</button>}
                 {rtxOk && <button type="button" data-testid="button-gta6-quick-rtx" aria-pressed={!!s.vsr} title={RTX_TIP} onClick={guard("quick NVIDIA RTX upscaling", () => set({ vsr: !s.vsr }))} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white", s.vsr ? "" : "bg-white/10 hover:bg-white/20")} style={s.vsr ? { background: "#76b900" } : undefined}>RTX {s.vsr ? "ON" : "OFF"}</button>}
@@ -510,6 +511,29 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
                 {ownMode && v2 && <button type="button" data-testid="button-gta6-preset-lowend" aria-pressed={lowOn} title="Low-end GPU: keeps auto quality at level 2 or lighter (a smaller motion search) and lighter sharpening, for GTX 1650-class cards. Works together with the other presets." onClick={guard("preset low-end gpu", () => togglePreset(8))} className={presetCls(lowOn)} style={presetStyle(lowOn)}>Low-end GPU</button>}
                 {ownMode && <button type="button" data-testid="button-gta6-motion-blur" aria-pressed={blurOn} title="Motion blur (RSMB style): smooth, wavy blur along the motion for driving and clips. Made from the frame generation motion, so frame generation turns on with it. The HUD stays sharp. Works together with the presets." onClick={guard("motion blur button", toggleBlur)} className={presetCls(blurOn)} style={presetStyle(blurOn)}>Motion blur</button>}
                 <button type="button" data-testid="button-gta6-framegen" title="Frame generation help" onClick={guard("frame generation help", () => setFgOpen(true))} className="rounded-full p-1.5 text-white hover:bg-white/10"><Zap className="w-4 h-4" /></button>
+    </>
+  );
+  const quick = <span className="flex items-center gap-1 rounded-full border border-white/25 p-1" data-testid="gta6-quick">{quickItems}</span>;
+  // Game mode: turning it off asks first (popup says what stops); turning it on works at once.
+  const toggleGm = async () => {
+    if (gm) { setGmAsk(true); return; }
+    setGmBusy(true);
+    try { const st = await enableGamingMode(); setGm(!!st?.enabled || true); playOptimizationActionSound(); } finally { setGmBusy(false); }
+  };
+  const confirmGmOff = async () => {
+    setGmAsk(false); setGmBusy(true);
+    try { await disableGamingMode(); setGm(false); } finally { setGmBusy(false); }
+  };
+  // The hotbar in the header: Game mode, FPS counter (with its move button) and the quick buttons.
+  const hotbar = (
+    <span className="flex flex-wrap items-center gap-1 rounded-full border border-white/25 p-1" data-testid="gta6-hotbar">
+      <button type="button" data-testid="button-gta6-gaming-mode" aria-pressed={gm} disabled={gmBusy} title={gm ? "Game mode is on: Opti Gods keeps the game at High priority and slows background apps while you play. Click to turn it off." : "Game mode: optimizes your PC for the GTA 6 stream while you play. Click to turn it on."}
+        onClick={guard("gaming mode", toggleGm)} className={cn("flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold text-white disabled:opacity-60", gm ? "" : "bg-white/10 hover:bg-white/20")} style={gm ? { background: "#d4121f", boxShadow: "0 0 12px rgba(255,30,50,.6)" } : undefined}><Zap className="w-3.5 h-3.5" />Game mode {gm ? "ON" : "OFF"}</button>
+      <span className={cn("flex items-center gap-1 rounded-full py-1 pl-3 pr-1 text-xs font-bold text-white", s.hud ? "" : "bg-white/10")} style={s.hud ? { backgroundImage: GRAD } : undefined}>
+        <button type="button" data-testid="button-gta6-fps" aria-pressed={s.hud} onClick={guard("toggle fps counter", () => { if (s.hud && moveHud) { setMoveHud(false); void gta6StreamHudMove(false); } set({ hud: !s.hud }); })}>FPS {s.hud ? "ON" : "OFF"}</button>
+        <button type="button" data-testid="button-gta6-fps-move" title={moveHud ? "Locked in place when you click again" : "Click to move the FPS counter, click again to lock it"} disabled={!s.hud} aria-pressed={moveHud} onClick={guard("move fps counter", async () => { const n = !moveHud; await gta6StreamHudMove(n); setMoveHud(n); })} className={cn("rounded-full p-1 disabled:opacity-40", moveHud ? "bg-white text-black" : "bg-black/30 hover:bg-black/50")}>{moveHud ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}</button>
+      </span>
+      {quickItems}
     </span>
   );
   const SHARP = [0, 0.25, 0.5, 0.75, 1];
@@ -538,55 +562,48 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   return (
     <AppLayout>
       <div className="relative p-3 flex flex-col gap-2 overflow-hidden" style={{ display: away ? "none" : undefined, height: "calc(100vh - 104px)", background: "radial-gradient(120% 80% at 50% 0%, #2d0a4a 0%, #1D002E 55%, #12001c 100%)" }}>
-        <div className="shrink-0 flex justify-center"><button type="button" data-testid="button-gta6-gaming-mode" aria-pressed={gm} disabled={gmBusy}
-            onClick={guard("gaming mode", async () => {
-              setGmBusy(true);
-              try {
-                if (gm) { await disableGamingMode(); setGm(false); }
-                else { const st = await enableGamingMode(); setGm(!!st?.enabled || true); playOptimizationActionSound(); }
-              } finally { setGmBusy(false); }
-            })}
-            className="flex items-center gap-2 rounded-full px-5 py-2 text-xs font-black uppercase tracking-wider text-white disabled:opacity-60 transition-all"
-            style={gm ? { background: "#d4121f", boxShadow: "0 0 22px 4px rgba(255,30,50,.75)", border: "1px solid #ff5a6a" } : { background: "transparent", border: "1px solid rgba(255,255,255,.3)" }}>
-            <Zap className="w-4 h-4" />Gaming Mode {gm ? "ON" : "OFF"}
-          </button></div>
-        {(user || xb || account) && (
-                <span data-testid="gta6-profile" className="absolute top-2 right-3 z-10 flex items-center gap-2 text-xs font-bold text-white" title={user ? "Xbox profile" : "Opti Gods account (Xbox profile not detected)"}>
-                  <img src={user?.i || xb?.picture || account?.avatarUrl || ""} alt="" className="h-8 w-8 rounded-full border-2 border-white/60 object-cover" referrerPolicy="no-referrer" />
-                  <span className="max-w-[120px] truncate">{xb?.gamertag || user?.n || account?.globalName || account?.username || ""}</span>
-                </span>
+        {native && platform === "xbox" && (
+          <div className="shrink-0 flex justify-center" data-testid="gta6-start-row">
+            {playing ? (
+              <button type="button" data-testid="button-gta6-stop" onClick={guard("stop streaming", async () => { if (ownMode) await own.current?.stop(); else await gta6StreamReload(); setPlaying(false); })} className={cn(pill, "px-6")} style={{ background: "#d4121f" }}><X className="w-4 h-4" />Stop streaming</button>
+            ) : (
+              <button type="button" data-testid="button-gta6-start" disabled={starting || (ownMode && !!ownStatus)} onClick={guard("start streaming", startXboxStreaming)} className={cn(pill, "px-6 disabled:opacity-60")} style={{ backgroundImage: GRAD }}><Play className="w-4 h-4" />{starting || (ownMode && !!ownStatus) ? "Connecting…" : "Start streaming"}</button>
+            )}
+          </div>
+        )}
+        {(user || xb || account || platform === "xbox") && (
+                <div data-testid="gta6-profile" className="absolute top-2 right-3 z-10 flex w-[132px] flex-col items-center gap-1 text-center text-xs font-bold text-white" title={user ? "Xbox profile" : "Opti Gods account (Xbox profile not detected)"}>
+                  {(user?.i || xb?.picture || account?.avatarUrl) && <img src={user?.i || xb?.picture || account?.avatarUrl || ""} alt="" className="h-10 w-10 rounded-full border-2 border-white/60 object-cover" referrerPolicy="no-referrer" />}
+                  <span className="max-w-[128px] truncate" data-testid="text-gta6-gamertag">{xb?.gamertag || user?.n || account?.globalName || account?.username || ""}</span>
+                  {platform === "xbox" && (
+                    <div className="flex flex-wrap items-center justify-center gap-1">
+                      {xb ? (
+                        <button type="button" data-testid="button-gta6-code-signout" onClick={guard("remove Xbox code sign-in", async () => { await gta6XboxSignout(); setXb(null); })} className="rounded-full border border-white/25 px-2 py-0.5 text-[10px] font-bold hover:bg-white/10">Forget</button>
+                      ) : (
+                        <button type="button" data-testid="button-gta6-signin-code" onClick={() => setCodeOpen(true)} className="flex items-center gap-1 rounded-full border border-white/25 px-2 py-0.5 text-[10px] font-bold hover:bg-white/10"><LogIn className="h-3 w-3" />Sign in to Xbox</button>
+                      )}
+                      <button type="button" data-testid="button-gta6-back" onClick={() => { autoStartXbox.current = false; autoStartXboxIssued.current = false; setShowSettings(false); setPlaying(false); setPlatform(null); }} className="flex items-center gap-1 rounded-full border border-white/25 px-2 py-0.5 text-[10px] font-bold hover:bg-white/10"><ArrowLeft className="h-3 w-3" />Consoles</button>
+                    </div>
+                  )}
+                </div>
               )}
-        <div className="flex items-end justify-between shrink-0">
+        <div className="flex items-end justify-between shrink-0" style={{ paddingRight: user || xb || account || platform === "xbox" ? 140 : undefined }}>
           <div>
-            <div className="text-[11px] font-bold uppercase tracking-[0.35em] text-white/70">{platform === "xbox" ? "Xbox" : platform === "playstation" ? "PlayStation" : "Choose a console"}</div>
-            <h1 className="text-3xl leading-none text-transparent bg-clip-text" style={{ ...HEAD, backgroundImage: GRAD }}>GTA VI Streaming</h1>
+            <h1 className="text-3xl leading-none text-transparent bg-clip-text" style={{ ...HEAD, backgroundImage: GRAD }}>Opti Gods GTA 6 Streaming</h1>
+            {platform !== "xbox" && <div className="mt-1 text-[11px] font-bold uppercase tracking-[0.35em] text-white/70">{platform === "playstation" ? "PlayStation" : "Choose a console"}</div>}
           </div>
           {platform === "xbox" && (
             <div className="flex items-center gap-2 flex-wrap justify-end">
-              <button type="button" data-testid="button-gta6-signin-code" onClick={() => setCodeOpen(true)} className={cn(pill, "border border-white/25 hover:bg-white/10")}><LogIn className="w-4 h-4" />{xb ? "Xbox: " + xb.gamertag : "Sign in to Xbox (shows gamertag and profile picture)"}</button>
-              {xb && <button type="button" data-testid="button-gta6-code-signout" onClick={guard("remove Xbox code sign-in", async () => { await gta6XboxSignout(); setXb(null); })} className={cn(pill, "border border-white/25 hover:bg-white/10")}>Forget</button>}
               {usePage && (user ? (
                 <button type="button" data-testid="button-gta6-signout" onClick={guard("sign out", async () => { await gta6StreamSignOut(); setUser(null); playOptimizationActionSound(); })} className={pill} style={{ background: "#d4121f" }}><LogOut className="w-4 h-4" />Sign out</button>
               ) : (
                 <button type="button" data-testid="button-gta6-signin" onClick={guard("sign in", () => gta6StreamSignIn())} className={pill} style={{ background: "#d4121f" }}><LogIn className="w-4 h-4" />Sign in to Microsoft page</button>
               ))}
-              <button type="button" data-testid="button-gta6-back" onClick={() => { autoStartXbox.current = false; autoStartXboxIssued.current = false; setShowSettings(false); setPlaying(false); setPlatform(null); }} className={cn(pill, "border border-white/25 hover:bg-white/10")}><ArrowLeft className="w-4 h-4" />Consoles</button>
-              {playing ? (
-                <button type="button" data-testid="button-gta6-stop" onClick={guard("stop streaming", async () => { if (ownMode) await own.current?.stop(); else await gta6StreamReload(); setPlaying(false); })} className={pill} style={{ background: "#d4121f" }}><X className="w-4 h-4" />Stop streaming</button>
-              ) : (
-                <button type="button" data-testid="button-gta6-start" disabled={starting || (ownMode && !!ownStatus)} onClick={guard("start streaming", startXboxStreaming)} className={cn(pill, "disabled:opacity-60")} style={{ backgroundImage: GRAD }}><Play className="w-4 h-4" />{starting || (ownMode && !!ownStatus) ? "Connecting…" : "Start streaming"}</button>
-              )}
-              <span className={cn(pill, "gap-1.5 !pr-2", s.hud ? "" : "border border-white/25")} style={s.hud ? { backgroundImage: GRAD } : undefined}>
-                <button type="button" data-testid="button-gta6-fps" aria-pressed={s.hud} onClick={guard("toggle fps counter", () => { if (s.hud && moveHud) { setMoveHud(false); void gta6StreamHudMove(false); } set({ hud: !s.hud }); })} className="flex items-center gap-2">FPS {s.hud ? "ON" : "OFF"}</button>
-                <button type="button" data-testid="button-gta6-fps-move" title={moveHud ? "Locked in place when you click again" : "Click to move the FPS counter, click again to lock it"} disabled={!s.hud} aria-pressed={moveHud} onClick={guard("move fps counter", async () => { const n = !moveHud; await gta6StreamHudMove(n); setMoveHud(n); })} className={cn("rounded-full p-1 disabled:opacity-40", moveHud ? "bg-white text-black" : "bg-black/30 hover:bg-black/50")}>{moveHud ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}</button>
-              </span>
-              {quick}
+              {hotbar}
               <button type="button" data-testid="button-gta6-unfreeze" onClick={guard("unfreeze", async () => { if (ownMode) own.current?.unfreeze(); else await gta6StreamUnfreeze(); })} className={pill} style={{ background: "#0e7a3a" }}><Zap className="w-4 h-4" />Unfreeze</button>
               <button type="button" data-testid="button-gta6-refresh" onClick={guard("refresh stream page", async () => { setPlaying(false); if (ownMode) await own.current?.stop(); else await gta6StreamReload(); })} className={cn(pill, "border border-white/25 hover:bg-white/10")}><RefreshCw className="w-4 h-4" />Refresh</button>
-              <button type="button" data-testid="button-gta6-controller" aria-pressed={pad} title="Controller OFF works for a controller connected to this PC. A controller plugged into or paired with the console stays active (the console reads it directly)." onClick={guard("controller switch", async () => { const next = !pad; if (ownMode) own.current?.controller(next); else await gta6StreamController(next); setPad(next); })} className={cn(pill, pad ? "" : "border border-white/25 hover:bg-white/10")} style={pad ? { backgroundImage: GRAD } : undefined}><Gamepad2 className="w-4 h-4" />Controller {pad ? "ON" : "OFF"}</button>
               <button type="button" data-testid="button-gta6-fullscreen" onClick={guard("fullscreen", async () => { if (ownMode) own.current?.fullscreen(true); else await gta6StreamFullscreen(true); })} className={cn(pill, "border border-white/25 hover:bg-white/10")}><Maximize2 className="w-4 h-4" />Fullscreen</button>
               <button type="button" data-testid="button-gta6-settings" onClick={() => setShowSettings(v => !v)} className={cn(pill, "border border-white/25 hover:bg-white/10")}><SlidersHorizontal className="w-4 h-4" />Settings</button>
-              <button type="button" data-testid="button-gta6-download-log-top" onClick={guard("download error log", () => downloadGta6Log({ settings: s, fullscreen: fs }))} className={cn(pill, "border border-white/25 hover:bg-white/10")}><Download className="w-4 h-4" />Error log</button>
             </div>
           )}
         </div>
@@ -638,6 +655,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
                     {MODES.map((m, i) => { const on = modeIdx === i; return <button key={m.l} type="button" data-testid={`button-gta6-mode-${i}`} title={`${m.l}: ${m.tip}. Same as the ${m.l === "Balanced" ? "presets off" : `${m.l} preset`} in the top bar.`} onClick={guard(`mode ${m.l}`, () => pickMode(m.bits))} className={cn("px-3 py-1 text-xs font-bold rounded-full border text-white", on ? "border-transparent" : "border-white/20 hover:bg-white/10")} style={on ? { backgroundImage: GRAD } : undefined}>{m.l}</button>; })}
                   </div>
                 </div>}
+                <button type="button" data-testid="button-gta6-controller" aria-pressed={pad} title="Controller OFF works for a controller connected to this PC. A controller plugged into or paired with the console stays active (the console reads it directly)." onClick={guard("controller switch", async () => { const next = !pad; if (ownMode) own.current?.controller(next); else await gta6StreamController(next); setPad(next); })} className={cn("flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold text-white", pad ? "" : "border border-white/25 hover:bg-white/10")} style={pad ? { backgroundImage: GRAD } : undefined}><Gamepad2 className="w-4 h-4" />Controller {pad ? "ON" : "OFF"}</button>
                 <label className="block w-56 text-xs text-white/80">Sharpness {Math.round(s.sharpen * 100)}%
                   <input type="range" data-testid="slider-gta6-sharpness" min={0} max={1} step={0.05} value={s.sharpen} onChange={e => set({ sharpen: Number(e.target.value) })} className="w-full accent-pink-500" />
                 </label>
@@ -770,6 +788,19 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
                   <button type="button" data-testid="button-gta6-fg-keep-sm" onClick={() => { setSmAsk(null); if (fgActive(s)) set({ mult: 1 }, true); }} className="rounded-full bg-white/15 px-4 py-1.5 text-xs font-bold hover:bg-white/25">Keep Smooth Motion</button>
                 </div>
               </>}
+            </div>
+          </div>
+        )}
+        {gmAsk && (
+          <div className="fixed inset-0 z-[260] flex items-center justify-center bg-black/70" data-og-blocks-native="true" data-testid="gta6-gm-off-ask">
+            <div className="w-[min(92vw,420px)] space-y-3 rounded-2xl border border-white/10 bg-zinc-950 p-5 text-white shadow-2xl">
+              <h2 className="flex items-center gap-2 text-base font-black"><Zap className="h-4 w-4 text-red-500" />Turn off Game mode?</h2>
+              <p className="text-sm text-zinc-300">Game mode is what optimizes your PC for the GTA 6 tab while you stream: the game stays at High priority and background apps are slowed so the picture stays smooth.</p>
+              <p className="text-sm text-zinc-300">If you turn it off, none of that happens and your stream can stutter more. Opti Gods puts everything back the way it was.</p>
+              <div className="flex justify-end gap-2">
+                <button type="button" data-testid="button-gta6-gm-keep" onClick={() => setGmAsk(false)} className="rounded-full px-4 py-1.5 text-xs font-bold" style={{ background: "#d4121f" }}>Keep Game mode on</button>
+                <button type="button" data-testid="button-gta6-gm-off" onClick={guard("gaming mode off", confirmGmOff)} className="rounded-full bg-white/15 px-4 py-1.5 text-xs font-bold hover:bg-white/25">Turn it off</button>
+              </div>
             </div>
           </div>
         )}

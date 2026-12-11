@@ -457,7 +457,8 @@ void main() {
       float spx = mpx * 0.5 * amt;
       // 5.2.173: at most 16 px (was 48). 7 samples over 48 px sat 8 px apart, so a fast camera showed stepped copies
       // (leaq: more smearing with motion blur on); over 16 px they are under 3 px apart and blend smoothly.
-      if (spx > 16.0) span *= 16.0 / spx;
+      float spxCap = mix(16.0, 9.0, u_pan);
+      if (spx > spxCap) span *= spxCap / spx;
       // 5.2.174: 12 samples (was 7). leaq (5.2.173): blur looks worst with the stick all the way left/right; there the
       // trail is at its 16 px cap and 7 samples sat 2.7 px apart, which shows as faint stepped edges on a fast pan.
       // 12 samples are 1.5 px apart (a smooth streak). His log: 1.3 ms of graphics work per made frame, so it's cheap.
@@ -481,7 +482,7 @@ void main() {
     float c3 = luma(texture(u_A, uv + vec2(0.0, dp.y)).rgb), c4 = luma(texture(u_A, uv - vec2(0.0, dp.y)).rgb);
     float contrast = max(max(max(c0, c1), max(c2, max(c3, c4))) - min(min(c0, c1), min(c2, min(c3, c4))), 0.0);
     float detail = smoothstep(0.10, 0.25, contrast);
-    float snap = detail * max(smoothstep(0.035, 0.08, err), incoherent);
+    float snap = detail * max(smoothstep(mix(0.035, 0.022, u_pan), mix(0.08, 0.055, u_pan), err), incoherent);
     if (snap > 0.01) {
       vec4 nearest = t < 0.5 ? catmull(u_A, uv) : catmull(u_B, uv);
       col = mix(col, nearest, clamp(snap, 0.0, 1.0));
@@ -525,7 +526,7 @@ void main() {
   // and so is fast motion (driving), where sharpening only brings out grain. Edges keep full sharpness.
   float contrast = max(max(mx.r - mn.r, mx.g - mn.g), mx.b - mn.b);
   float motionPx = length(texture(u_fwd, uv).xy * u_videoPx);
-  float guard = smoothstep(0.02, 0.09, contrast) * (1.0 - 0.65 * smoothstep(6.0, 30.0, motionPx));
+  float guard = smoothstep(0.02, 0.09, contrast) * (1.0 - 0.9 * smoothstep(4.0, 22.0, motionPx));
   vec3 w = amp * guard * (-1.0 / mix(8.0, 5.0, clamp(u_sharp, 0.0, 1.0))) * step(0.001, u_sharp);
   o = vec4(clamp((b * w + d * w + f * w + h * w + e) / (1.0 + 4.0 * w), 0.0, 1.0), 1.0);
 }`;
