@@ -761,6 +761,7 @@ mod agent {
             // GTA 6 tab: Opti Gods itself is the "game" (it draws the upscaled stream).
             let gta6_app = std::fs::read_to_string(data_dir().join("gta6-app")).ok().map(|t| t.trim().to_ascii_lowercase()).filter(|t| !t.is_empty());
             let mut games = Vec::new();
+            let mut gta6_entry = None;
             for process in &processes {
                 if process.pid < 8 || process.pid == own { continue; }
                 let lower = process.name.to_ascii_lowercase();
@@ -770,7 +771,7 @@ mod agent {
                     self.paths.entry(process.pid).or_insert_with(|| native::image_path(process.pid).map(|p| p.to_ascii_lowercase())).clone()
                 };
                 if gta6_app.as_deref() == Some(lower.as_str()) {
-                    games.push((process.pid, process.name.clone(), "Opti Gods GTA 6 stream"));
+                    gta6_entry = Some((process.pid, process.name.clone(), "Opti Gods GTA 6 stream"));
                 } else if let Some(how) = classify_game(&lower, path.as_deref()) {
                     games.push((process.pid, process.name.clone(), how));
                 } else if self.fullscreen_games.contains_key(&process.pid) {
@@ -778,6 +779,22 @@ mod agent {
                 }
             }
 
+            // A real PC game that is running wins: the GTA 6 stream only counts while no other game is open.
+            if games.is_empty() { if let Some(entry) = gta6_entry { games.push(entry); } }
+            // Anything boosted earlier that is no longer a game (the stream stopped, another game took over) gets its
+            // priority back now, not only when its process exits.
+            let active: HashSet<u32> = games.iter().map(|g| g.0).collect();
+            let stale: Vec<u32> = self.boosted.keys().filter(|pid| !active.contains(pid)).cloned().collect();
+            for pid in stale {
+                if let Some(boosted) = self.boosted.remove(&pid) {
+                    if native::get_priority(pid) == Ok(native::HIGH) && boosted.original != native::HIGH {
+                        let original = if boosted.original == 0 { native::NORMAL } else { boosted.original };
+                        if let Err(message) = native::set_priority(pid, original) {
+                            self.error(format!("restore:{pid}"), format!("Could not restore {}: {message}", boosted.name));
+                        }
+                    }
+                }
+            }
             for (pid, name, how) in &games {
                 self.boost(*pid, name, how);
             }
