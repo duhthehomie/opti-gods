@@ -9,7 +9,7 @@ import { startFrameSource, type FrameSource } from "@/lib/gta6-frame-source";
 import { FramegenV2, DisplayPacer, RtpClock, AutoTuner, DEFAULT_FG2, GTA_HUD_ZONES, type FramegenV2Settings, type HudZone } from "@/lib/framegen-v2";
 
 /** Red error when the Xbox is off, unplugged or asleep and could not be woken. */
-const XBOX_OFF = (name: string) => `${name || "Your Xbox"} is turned off or asleep and did not wake up. Turn it on with the Xbox button (or the Xbox app on your phone), wait for the home screen, then press Start streaming again. Tip: Xbox Settings > General > Power options > Sleep lets it wake up by itself next time.`;
+const XBOX_OFF = (name: string) => `Your Xbox is not on or could not be reached (${name || "Xbox"}). Turn it on with the Xbox button or Xbox app, wait for the home screen, then press Start streaming again.`;
 
 /**
  * Opti Gods' own Xbox Remote Play player. Signs in with the saved code sign-in (no Microsoft web
@@ -158,8 +158,19 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     log(controllerOn ? "controller ON (this PC's controller reaches the Xbox)" : "controller OFF (the Xbox gets a controller with nothing pressed)");
   }, [controllerOn]);
 
-  const connectPlayer = useCallback(async () => {
+  const connectPlayer = useCallback(async (consoleName: string) => {
     const s = sess.current;
+    let connected = false;
+    let failureReported = false;
+    let connectionTimer = 0;
+    const failConnection = (message: string) => {
+      if (failureReported || s.stopped || connected) return;
+      failureReported = true;
+      window.clearTimeout(connectionTimer);
+      reportGta6Error("start streaming", new Error(message));
+      onStatus("");
+      void cleanup(true);
+    };
     // 5.2.164: no forced full picture (keyframe) every 5 s any more. Microsoft's own player doesn't force them; each one
     // is a large burst for the Xbox's encoder and network. A keyframe is now asked for only after real packet loss or
     // a freeze (1 s network check in the drawing effect) and from the Unfreeze button.
@@ -167,9 +178,14 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     s.player = player;
     player.onConnectionStateChange((state: string) => {
       log(`connection ${state}`);
-      if (state === "connected") { onStatus(""); onPlaying(true); connectedAt.current = performance.now(); window.setTimeout(attachPad, 1000); }
+      if (state === "connected") { connected = true; window.clearTimeout(connectionTimer); onStatus(""); onPlaying(true); connectedAt.current = performance.now(); window.setTimeout(attachPad, 1000); }
       if (state === "failed" || state === "disconnected") { onStatus("The connection to your Xbox dropped. Press Start streaming again."); }
+      if (state === "failed") failConnection(`Could not connect to ${consoleName}. Check that the Xbox is on and Remote Play is enabled, then try streaming again.`);
     });
+    connectionTimer = window.setTimeout(() => {
+      failConnection(`Could not connect to ${consoleName} within 45 seconds. Make sure the Xbox is on and online, then try streaming again.`);
+    }, 45000);
+    s.timers.push(connectionTimer);
     player.setChatSdpHandler((offer: any) => {
       s.stream.sendChatSDPOffer(offer).then((r: Json) => player.setRemoteOffer(JSON.parse(r.exchangeResponse).sdp)).catch((e: unknown) => log(`chat sdp: ${String(e)}`));
     });
@@ -182,7 +198,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     const ice = await s.stream.sendIceCandidates(candidates);
     player.setRemoteIceCandidates(JSON.parse(ice.exchangeResponse));
     log("video connection offered, waiting for the console");
-  }, [attachPad, onPlaying, onStatus]);
+  }, [attachPad, cleanup, onPlaying, onStatus]);
 
   const start = useCallback(async () => {
     await cleanup(true);
@@ -203,7 +219,13 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     // Asleep: Microsoft has to wake it first. If that fails the console is really off, unplugged or offline.
     const asleep = !/^On$/i.test(pick.powerState);
     onStatus(asleep ? `Waking ${pick.deviceName}…` : `Starting ${pick.deviceName}…`);
-    const stream = await api.startStream("home", pick.serverId);
+    let stream: any;
+    try {
+      stream = await api.startStream("home", pick.serverId);
+    } catch (error) {
+      if (asleep) throw new Error(XBOX_OFF(pick.deviceName));
+      throw error;
+    }
     s.stream = stream;
     log(`session ${stream.getSessionId()} requested on ${pick.deviceName}`);
     let msalSent = false, connecting = false;
@@ -219,7 +241,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           await stream.sendMSALAuth(tok); log("console sign-in sent");
         } else if (state === "Provisioned") {
           connecting = true; window.clearInterval(poll); onStatus("Connecting video…");
-          await connectPlayer();
+          await connectPlayer(pick.deviceName);
           s.timers.push(window.setInterval(() => { stream.sendKeepalive().catch((e: unknown) => log(`keepalive: ${String(e)}`)); }, 30000));
         } else if (state === "Failed") {
           window.clearInterval(poll);
@@ -404,7 +426,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     // screen sharing: 11-16 ms per check, and while the game's frame rate was irregular every frame was checked (483-556
     // per 10 s = 5-6 s of every 10 s spent waiting), so frames made fell from ~200 to 100-130/s. Above 4 ms a check,
     // (2.5 ms since 5.2.173) the irregular mode checks 3 frames in a row out of every 6 (9 above 8 ms); the frames between follow the slot pattern.
-    let chkCost = 0, chkLimited = false, chkSkipEarly = 0;
+    let chkCost = 0, chkLimited = false, chkSkipEarly = 0, smartWas = false;
     // RTP step check (log only): if the Xbox's frame steps are not exactly 1500 (e.g. 1501/1502 at 59.94 FPS),
     // rounding rtp / 1500 slips a slot now and then, which would explain the climbing "resyncs".
     let rtpPrev = -1, rtpOddN = 0, rtpOdd = 0, rtpStepN = 0, rtpSlot = 0;
@@ -412,21 +434,33 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     // 5.2.164 freeze evidence: WebRTC's network counters every second (packets and data that reached this PC, loss,
     // round trip), so each freeze line can say whether the Xbox stopped sending or the frames were stuck on the way.
     type NetS = { t: number; pk: number; kb: number; lost: number; pli: number; fr: number; rtt: number };
-    const net: NetS[] = []; let lastKfReq = 0, burstAt = 0, burstN = 0, maxRafGap = 0, lastRafAt = 0;
+    const net: NetS[] = []; let lastKfReq = 0, burstAt = 0, burstN = 0, maxRafGap = 0, lastRafAt = 0, pathId = "", jbDelay = -1, jbCount = 0;
     // 5.2.171 busy network: a download on the same connection holds the Xbox's frames up and then delivers them in
     // bunches. Leaq's two download logs: 47 freezes of 0.4-0.8 s, each followed by 8-20 frames at once, round trip
     // 104 -> 332 ms, about 10% of frames dropped by WebRTC, and the Xbox fell to 720p. With the 0 ms WebRTC buffer
     // those late bunches are thrown away. 3 network freezes within 20 s turns this mode on: WebRTC may hold 100 ms
     // (160 ms if freezes continue after 20 s) so the bunches play out evenly. Back to 0 after 45 s without a freeze.
-    const netFreezes: number[] = []; let busyMs = 0, busySince = 0, lastNetFreeze = 0;
-    const noteNetFreeze = (now: number) => {
+    // 5.2.178: only short freezes (under 0.9 s) count. Leaq's five logs of 11 Dec: pauses of 1-4.8 s in groups, with
+    // clean video in between (late p50 8 ms). The mode came on after each group (25-59% of the session); WebRTC then
+    // held ~70-85 ms more (measured from its counters), and for the next 10-20 s frames reached the pacer 25-92 ms
+    // late, so frames made fell from ~235 to 12-104 a second. A 100 ms buffer cannot bridge a pause of a second or
+    // more; with the mode off, the same logs are back at full speed right after a pause. A long pause is logged as
+    // a dropout and keeps the mode off for the next 20 s (its shorter pieces belong to the same dropout).
+    const netFreezes: number[] = []; let busyMs = 0, busySince = 0, lastNetFreeze = 0, lastDropout = -1e9;
+    const noteNetFreeze = (now: number, gap: number) => {
+      if (gap >= 900) {
+        lastDropout = now; netFreezes.length = 0;
+        log(`connection dropout: ${(gap / 1000).toFixed(1)} s without video. Extra buffering cannot cover a pause this long, so the delay stays as low as it was`);
+        return;
+      }
+      if (now - lastDropout < 20000) return;
       lastNetFreeze = now; netFreezes.push(now);
       while (netFreezes.length && netFreezes[0] < now - 20000) netFreezes.shift();
       if (netFreezes.length < 3) return;
       const want = busyMs === 0 ? 100 : busyMs < 160 && now - busySince > 20000 ? 160 : busyMs;
       if (want === busyMs) return;
       if (!busyMs) busySince = now;
-      log(`busy network: ${netFreezes.length} freezes in 20 s (something else is using the connection); WebRTC may now hold up to ${want} ms of video so late frames play evenly instead of being dropped`);
+      log(`busy network: ${netFreezes.length} short freezes in 20 s; WebRTC may now hold up to ${want} ms of video so late frames play evenly instead of being dropped`);
       busyMs = want;
     };
     const askKeyframe = (why: string) => {
@@ -444,8 +478,34 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       if (busyMs && performance.now() - lastNetFreeze > 45000) { log(`busy network over: no freeze for 45 s, WebRTC video buffer back to 0 ms`); busyMs = 0; netFreezes.length = 0; }
       for (const rx of pc.getReceivers()) { const r = rx as any; if (rx.track?.kind === "video" && "jitterBufferTarget" in r && r.jitterBufferTarget !== busyMs) { try { r.jitterBufferTarget = busyMs; log(`video jitterBufferTarget set to ${busyMs}`); } catch (e) { log(`video jitterBufferTarget ${busyMs} refused: ${String(e)}`); } } }
       void pc.getStats().then(r => {
-        let v: any = null, rtt = -1;
-        r.forEach((x: any) => { if (x.type === "inbound-rtp" && x.kind === "video") v = x; if (x.type === "candidate-pair" && x.nominated && typeof x.currentRoundTripTime === "number") rtt = x.currentRoundTripTime * 1000; });
+        let v: any = null, rtt = -1, pairId = "", pair: any = null;
+        const byId = new Map<string, any>();
+        r.forEach((x: any) => { byId.set(x.id, x); if (x.type === "inbound-rtp" && x.kind === "video") v = x; if (x.type === "transport" && x.selectedCandidatePairId) pairId = x.selectedCandidatePairId; });
+        // 5.2.178: round trip of the pair that really carries the stream. The last "nominated" pair in the list was
+        // used before, which can be an unused one (the 11 Dec logs read 1351 ms and 518 ms for whole sessions).
+        pair = pairId ? byId.get(pairId) : null;
+        if (!pair) byId.forEach((x: any) => { if (x.type === "candidate-pair" && x.state === "succeeded" && (x.selected || x.nominated) && (!pair || (x.bytesReceived ?? 0) > (pair.bytesReceived ?? 0))) pair = x; });
+        if (pair && typeof pair.currentRoundTripTime === "number") rtt = pair.currentRoundTripTime * 1000;
+        if (pair && pair.id !== pathId) {
+          pathId = pair.id;
+          const lc = byId.get(pair.localCandidateId), rc = byId.get(pair.remoteCandidateId);
+          const kind = (c: any) => !c ? "unknown" : c.candidateType === "relay" ? "relay server" : c.candidateType === "srflx" ? "public address" : c.candidateType === "prflx" ? "address learned while connecting" : "own network address";
+          const la = String(lc?.address ?? lc?.ip ?? ""), ra = String(rc?.address ?? rc?.ip ?? "");
+          // Network part (first 64 bits) of an IPv6 address; "" for IPv4, a hidden address or a Teredo address
+          // (2001:0::/32 goes over the internet, and two Teredo addresses can share their first 64 bits).
+          const net6 = (a: string) => {
+            if (!a.includes(":")) return "";
+            const [h, t] = a.split("%")[0].split("::"), hs = h ? h.split(":") : [], ts = t ? t.split(":") : [];
+            const all = t === undefined ? hs : [...hs, ...Array(Math.max(0, 8 - hs.length - ts.length)).fill("0"), ...ts];
+            const n = all.length === 8 ? all.slice(0, 4).map(x => parseInt(x, 16).toString(16)).join(":") : "";
+            return n === "0:0:0:0" || n.startsWith("2001:0:") ? "" : n;
+          };
+          const lan = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|f[cd][0-9a-f]{2}:|fe80:)/i.test(ra) || (!!net6(ra) && net6(ra) === net6(la));
+          const where = !ra ? "address not shown" : lan ? "inside the home network" : ra.includes(":") && !net6(la) ? "IPv6 address, cannot tell from here whether it is inside the home network" : "outside the home network";
+          // Only stated when the Xbox's address is known to be in the home network and this PC is not going through a VPN.
+          const direct = lan && lc?.candidateType === "host" && lc?.networkType !== "vpn";
+          log(`stream path: this PC (${kind(lc)}${lc?.networkType ? `, ${lc.networkType}` : ""}) to the Xbox (${kind(rc)}, ${where}), ${lc?.protocol ?? "?"}${direct ? ". Direct between the two devices: the internet line is not part of this path" : ""}`);
+        }
         if (!v) return;
         const cur: NetS = { t: performance.now(), pk: v.packetsReceived ?? 0, kb: (v.bytesReceived ?? 0) / 1024, lost: v.packetsLost ?? 0, pli: v.pliCount ?? 0, fr: v.framesReceived ?? 0, rtt };
         const last = net[net.length - 1];
@@ -494,17 +554,17 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       // Freeze recorder: a gap in the video from the Xbox (network or console) is logged with its length,
       // so a short freeze can be told apart from the PC pausing the picture (logged in draw()).
       if (burstAt && now - burstAt < 300) burstN++;
-      else if (burstAt) { log(`after the freeze: ${burstN} frames arrived in the first 300 ms (${burstN >= 8 ? "a burst: frames were held up on the way and then delivered" : "normal pace: the Xbox sent nothing during the gap"})`); burstAt = 0; }
+      else if (burstAt) { log(`after the freeze: ${burstN} frames arrived in the first 300 ms (${burstN >= 8 ? "a burst: frames were held up on the way and then delivered" : "normal pace: no backlog followed"})`); burstAt = 0; }
       if (lastArrive > 0 && now - lastArrive > 350 && now - connectedAt.current > 5000) {
         const gap = now - lastArrive, rtpNow = meta?.rtpTimestamp;
         const rtpJump = typeof rtpNow === "number" && rtpPrev >= 0 ? Math.round(((rtpNow - rtpPrev) >>> 0) / 90) : -1;
-        log(`freeze: no video for ${Math.round(gap)} ms; Xbox picture clock moved ${rtpJump >= 0 ? `${rtpJump} ms` : "?"} (${rtpJump < 0 ? "unknown" : rtpJump < 100 ? "the Xbox's picture itself paused, e.g. the console or game hitched" : "the Xbox's picture kept going but its frames never arrived"}); page loop longest pause ${Math.round(maxRafGap)} ms; ${netText()}`);
+        log(`freeze: no video for ${Math.round(gap)} ms; Xbox picture clock moved ${rtpJump >= 0 ? `${rtpJump} ms` : "?"} (${rtpJump < 0 ? "unknown" : rtpJump < 100 ? "this frame was made right after the last one, so it was held up or resent on the way here" : "the Xbox kept making frames, but the ones in between never arrived"}); page loop longest pause ${Math.round(maxRafGap)} ms; ${netText()}`);
         // Only when frames were lost on the way: if the Xbox's own picture paused, nothing is missing.
         // 5.2.171: and only when packets were really lost. Leaq's download logs asked 14 times with 1 packet lost in
         // total: the Xbox had skipped those frames itself, so the picture was intact and each keyframe only added data.
         burstAt = now; burstN = 0;
         // Not a network freeze when this PC paused the page (tabbed out, minimized) or the stream was reconnecting.
-        if (document.visibilityState === "visible" && maxRafGap < 200 && gap < 5000) noteNetFreeze(now);
+        if (document.visibilityState === "visible" && maxRafGap < 200 && gap < 5000) noteNetFreeze(now, gap);
         const lostNear = net.length >= 2 ? net[net.length - 1].lost - net[Math.max(0, net.length - 4)].lost : -1;
         if (rtpJump < 0 || rtpJump >= 100) { if (lostNear !== 0) askKeyframe("after a freeze"); else log("no keyframe asked: no packets were lost, the picture is intact"); }
       }
@@ -522,14 +582,20 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       // While the game's frame rate is irregular every frame is checked; once regular, a few of every 12 are.
       const locked = uncappedRun && cadence.locked && slot >= 0 && !cadence.isFree(now);
       // Uncapped only: Capped (leaq's approved 4x setup) keeps checking every frame.
-      const limitK = !uncappedRun || !(chkLimited ? chkCost > 2 : chkCost > 2.5) ? 0 : chkCost > 8 ? 9 : 6; // 5.2.173: from 4 ms (leaq's 5060: 3.8-5 ms x 600 per 10 s with Low-end GPU off)
+      // 5.2.178: once limited, stay limited until a check costs under 1.5 ms (was 2.0). Leaq's 11 Dec logs: the cost
+      // read 2.6-3.2 ms unlimited and 1.9-2.0 ms limited, so the mode flipped about once a second (793 times each way
+      // in 23 minutes); every flip restarts the picture comparison, and the flip lines filled half the log.
+      const limitK = !uncappedRun || !(chkLimited ? chkCost > 1.5 : chkCost > 2.5) ? 0 : chkCost > 8 ? 9 : 6; // 5.2.173: from 4 ms (leaq's 5060: 3.8-5 ms x 600 per 10 s with Low-end GPU off)
       if ((limitK > 0) !== chkLimited) { chkLimited = limitK > 0; log(chkLimited ? `picture checks limited: each costs ${chkCost.toFixed(1)} ms, so the irregular mode checks 3 of every ${limitK} frames` : `picture checks back to every frame when irregular (${chkCost.toFixed(1)} ms each)`); }
       // 5.2.176: irregular game frame rate and checks at 2.5-8 ms (leaq's 5060): instead of 3 of every 6 frames (the rest
       // guessed from the odd/even slot, often wrong when the game's frames are uneven), every frame 2+ slots after the last
       // new one is checked against the last checked picture; only the frame right after a new one is skipped as a repeat.
       // Same number of checks (~30/s), but each new game frame is seen by the picture, at most one slot late.
       const smartSkip = !locked && limitK === 6 && slot >= 0 && cadence.locked && cadence.isFree(now);
-      const doCheck = smartSkip ? cadence.sinceNew(slot) >= 2
+      // 5.2.178 (review): a new picture compares with the last checked one only while smart skipping; on a switch, start fresh.
+      if (smartSkip !== smartWas) { smartWas = smartSkip; prev = null; }
+      const since = cadence.sinceNew(slot);
+      const doCheck = smartSkip ? (since >= 2 || since < 1)
         : !locked ? (!limitK || slot < 0 || !cadence.locked || (chkPhase++ % limitK) < 3)
         : (chkPhase++ % (rtxWas ? 60 : 12)) < 3; // 5.2.169: RTX log, 15-25 ms per check
       if (smartSkip && !doCheck) chkSkipEarly++;
@@ -650,7 +716,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           // dropped rising with no loss = this PC's decoder.
           const pc = (sess.current.player as any)?._peerConnection as RTCPeerConnection | undefined;
           if (pc && typeof pc.getStats === "function") void pc.getStats().then(r => r.forEach((x: any) => {
-            if (x.type === "inbound-rtp" && x.kind === "video") log(`rtc: received ${x.framesReceived ?? "?"} decoded ${x.framesDecoded ?? "?"} dropped ${x.framesDropped ?? "?"} lost ${x.packetsLost ?? "?"} nack ${x.nackCount ?? "?"} pli ${x.pliCount ?? "?"} freezes ${x.freezeCount ?? "?"} decode ${typeof x.totalDecodeTime === "number" ? x.totalDecodeTime.toFixed(1) : "?"} s, jitter ${typeof x.jitter === "number" ? Math.round(x.jitter * 1000) : "?"} ms, held in WebRTC avg ${x.jitterBufferEmittedCount ? Math.round(1000 * x.jitterBufferDelay / x.jitterBufferEmittedCount) : "?"} ms since start`);
+            if (x.type === "inbound-rtp" && x.kind === "video") log(`rtc: received ${x.framesReceived ?? "?"} decoded ${x.framesDecoded ?? "?"} dropped ${x.framesDropped ?? "?"} lost ${x.packetsLost ?? "?"} nack ${x.nackCount ?? "?"} pli ${x.pliCount ?? "?"} freezes ${x.freezeCount ?? "?"} decode ${typeof x.totalDecodeTime === "number" ? x.totalDecodeTime.toFixed(1) : "?"} s, jitter ${typeof x.jitter === "number" ? Math.round(x.jitter * 1000) : "?"} ms, held in WebRTC ${(() => { const n = (x.jitterBufferEmittedCount ?? 0) - jbCount, d = (x.jitterBufferDelay ?? 0) - jbDelay; const t = jbDelay >= 0 && n > 0 ? `${(1000 * d / n).toFixed(1)} ms per frame in the last 10 s` : "? in the last 10 s"; jbDelay = x.jitterBufferDelay ?? 0; jbCount = x.jitterBufferEmittedCount ?? 0; return t; })()} (avg ${x.jitterBufferEmittedCount ? Math.round(1000 * x.jitterBufferDelay / x.jitterBufferEmittedCount) : "?"} ms since start, asked to hold ${busyMs} ms)`);
             if (x.type === "inbound-rtp" && x.kind === "video") { const rtt = net.length ? net[net.length - 1].rtt : -1; log(`delay parts: Opti Gods about ${Math.round(latMs)} ms (estimate); measured: round trip ${rtt >= 0 ? Math.round(rtt) : "?"} ms, decode ${x.framesDecoded ? (1000 * x.totalDecodeTime / x.framesDecoded).toFixed(1) : "?"} ms per frame since start`); }
           })).catch(() => {});
         }

@@ -56,7 +56,7 @@ export class Cadence {
     // and counts as a repeat (the next checked frame is compared with the last checked picture, so a real frame
     // skipped here still arrives one slot later). It used to fall to the fixed odd/even guess below, which is
     // wrong about half the time when the game's frames are uneven (leaq's club scene, ~28 FPS uneven).
-    if (this.isFree(now) && change === null && slot - this.lastNewSlot <= 1) dup = true;
+    if (this.isFree(now) && change === null && slot - this.lastNewSlot === 1) dup = true;
     else if (this.isFree(now) && change !== null) {
       // The picture decides. A long run without a "new" one (very slow movement) still lets one through.
       const since = slot - this.lastNewSlot;

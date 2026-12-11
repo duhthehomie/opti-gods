@@ -135,6 +135,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   }, []);
   const { user: account } = useAuth();
   const [xb, setXb] = useState<XboxAuthState | null>(null);
+  const [xboxStatusReady, setXboxStatusReady] = useState(!native);
   const [codeOpen, setCodeOpen] = useState(false);
   const [moveHud, setMoveHud] = useState(false);
   const [playing, setPlaying] = useState(false);
@@ -148,10 +149,20 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   const nativeH = Math.round(window.screen.height * (window.devicePixelRatio || 1));
   const own = useRef<XhomePlayerHandle>(null);
   const ownMode = !!xb && !usePage;
+  const autoStartXbox = useRef(false);
+  const autoStartXboxIssued = useRef(false);
   // 5.2.173: keep this page (and the stream) alive while another Opti Gods tab is open.
   useEffect(() => { setGta6Live(ownMode && playing); }, [ownMode, playing]);
   useEffect(() => () => setGta6Live(false), []);
-  useEffect(() => { if (native) void gta6XboxStatus().then(st => setXb(st.signed_in ? st : null)).catch(() => {}); }, [native]);
+  useEffect(() => {
+    if (!native) { setXboxStatusReady(true); return; }
+    let current = true;
+    void gta6XboxStatus()
+      .then(st => { if (current) setXb(st.signed_in ? st : null); })
+      .catch(() => {})
+      .finally(() => { if (current) setXboxStatusReady(true); });
+    return () => { current = false; };
+  }, [native]);
   const [gm, setGm] = useState(false);
   const [gmBusy, setGmBusy] = useState(false);
   const [stats, setStats] = useState<Gta6Stats | null>(null);
@@ -238,6 +249,34 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
     if (native) void gta6GamingFocus(false).catch(() => {});
   }, [native]);
   const lastError = useSyncExternalStore(subscribeGta6Errors, getGta6LastError);
+  const startXboxStreaming = useCallback(async () => {
+    if (starting) return;
+    clearGta6LastError();
+    setStarting(true);
+    try {
+      if (ownMode) await own.current?.start();
+      else if (usePage) await gta6StreamStart();
+      else setCodeOpen(true);
+    } catch (error) {
+      setOwnStatus("");
+      reportGta6Error("start streaming", error);
+    } finally {
+      setStarting(false);
+    }
+  }, [ownMode, starting, usePage]);
+
+  // Selecting Xbox starts Remote Play automatically. If this PC has not been
+  // signed in yet, finish the code sign-in first and then start the connection.
+  useEffect(() => {
+    if (!autoStartXbox.current || autoStartXboxIssued.current || platform !== "xbox" || !native || !xboxStatusReady || usePage) return;
+    if (!xb) {
+      setCodeOpen(true);
+      return;
+    }
+    if (!own.current) return;
+    autoStartXboxIssued.current = true;
+    void startXboxStreaming();
+  }, [native, ownMode, platform, startXboxStreaming, usePage, xb, xboxStatusReady]);
 
   useEffect(() => {
     const id = "gta6-font";
@@ -531,11 +570,11 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
               ) : (
                 <button type="button" data-testid="button-gta6-signin" onClick={guard("sign in", () => gta6StreamSignIn())} className={pill} style={{ background: "#d4121f" }}><LogIn className="w-4 h-4" />Sign in to Microsoft page</button>
               ))}
-              <button type="button" data-testid="button-gta6-back" onClick={() => { setShowSettings(false); setPlaying(false); setPlatform(null); }} className={cn(pill, "border border-white/25 hover:bg-white/10")}><ArrowLeft className="w-4 h-4" />Consoles</button>
+              <button type="button" data-testid="button-gta6-back" onClick={() => { autoStartXbox.current = false; autoStartXboxIssued.current = false; setShowSettings(false); setPlaying(false); setPlatform(null); }} className={cn(pill, "border border-white/25 hover:bg-white/10")}><ArrowLeft className="w-4 h-4" />Consoles</button>
               {playing ? (
                 <button type="button" data-testid="button-gta6-stop" onClick={guard("stop streaming", async () => { if (ownMode) await own.current?.stop(); else await gta6StreamReload(); setPlaying(false); })} className={pill} style={{ background: "#d4121f" }}><X className="w-4 h-4" />Stop streaming</button>
               ) : (
-                <button type="button" data-testid="button-gta6-start" disabled={starting} onClick={guard("start streaming", async () => { if (!ownMode) { if (!usePage) { setCodeOpen(true); return; } return gta6StreamStart(); } setStarting(true); try { await own.current?.start(); } finally { setStarting(false); } })} className={cn(pill, "disabled:opacity-60")} style={{ backgroundImage: GRAD }}><Play className="w-4 h-4" />{starting ? "Starting…" : "Start streaming"}</button>
+                <button type="button" data-testid="button-gta6-start" disabled={starting || (ownMode && !!ownStatus)} onClick={guard("start streaming", startXboxStreaming)} className={cn(pill, "disabled:opacity-60")} style={{ backgroundImage: GRAD }}><Play className="w-4 h-4" />{starting || (ownMode && !!ownStatus) ? "Connecting…" : "Start streaming"}</button>
               )}
               <span className={cn(pill, "gap-1.5 !pr-2", s.hud ? "" : "border border-white/25")} style={s.hud ? { backgroundImage: GRAD } : undefined}>
                 <button type="button" data-testid="button-gta6-fps" aria-pressed={s.hud} onClick={guard("toggle fps counter", () => { if (s.hud && moveHud) { setMoveHud(false); void gta6StreamHudMove(false); } set({ hud: !s.hud }); })} className="flex items-center gap-2">FPS {s.hud ? "ON" : "OFF"}</button>
@@ -556,7 +595,11 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
         ) : platform === null ? (
           <div className="flex-1 min-h-0 flex items-center justify-center gap-6 flex-wrap" data-testid="gta6-platform-picker">
             {([{ id: "xbox", name: "Xbox", note: "Stream from your Xbox with Microsoft's Remote Play", c: "#10c24a" }, { id: "playstation", name: "PlayStation", note: "Remote Play from your PlayStation", c: "#3a7bff" }] as const).map(p => (
-              <button key={p.id} type="button" data-testid={`button-gta6-platform-${p.id}`} onClick={() => setPlatform(p.id)}
+              <button key={p.id} type="button" data-testid={`button-gta6-platform-${p.id}`} onClick={() => {
+                if (p.id === "xbox") { autoStartXbox.current = true; autoStartXboxIssued.current = false; }
+                else { autoStartXbox.current = false; autoStartXboxIssued.current = false; }
+                setPlatform(p.id);
+              }}
                 className="w-64 rounded-2xl p-6 text-left text-white transition-transform hover:scale-[1.03]" style={{ background: "rgba(255,255,255,.05)", border: `1px solid ${p.c}99`, boxShadow: `0 0 30px ${p.c}33` }}>
                 <div className="text-2xl" style={HEAD}>{p.name}</div>
                 <div className="mt-2 text-xs text-white/60">{p.note}</div>
@@ -787,6 +830,11 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-black uppercase tracking-wider">Opti Gods error</div>
                 <div className="text-xs mt-1 break-words">{lastError.action}: {lastError.message}</div>
+                {platform === "xbox" && lastError.action === "start streaming" && (
+                  <button type="button" disabled={starting || (ownMode && !!ownStatus)} onClick={() => { clearGta6LastError(); void startXboxStreaming(); }} className="mt-3 flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-[11px] font-black text-red-900 hover:bg-red-100 disabled:opacity-50">
+                    <Play className="h-3.5 w-3.5" />{starting ? "Connecting…" : "Start streaming again"}
+                  </button>
+                )}
                 <button type="button" onClick={() => downloadGta6Log({ settings: s, fullscreen: fs })} className="mt-2 flex items-center gap-1.5 rounded-full bg-white/15 hover:bg-white/25 px-3 py-1 text-[11px] font-bold">
                   <Download className="w-3.5 h-3.5" />Download error log
                 </button>
