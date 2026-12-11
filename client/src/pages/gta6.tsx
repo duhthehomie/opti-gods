@@ -227,6 +227,16 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
     if (!allowed || !native) return;
     void gamingModeStatus().then(st => setGm(!!st?.enabled)).catch(() => {});
   }, [allowed, native]);
+  // The running GTA 6 stream is the game process while it is actually playing.
+  // The Gaming Mode agent boosts the Opti Gods process that renders the stream.
+  useEffect(() => {
+    if (!native) return;
+    void gta6GamingFocus(allowed && playing)
+      .catch(e => reportGta6Error("update GTA 6 Gaming Mode state", e));
+  }, [allowed, native, playing]);
+  useEffect(() => () => {
+    if (native) void gta6GamingFocus(false).catch(() => {});
+  }, [native]);
   const lastError = useSyncExternalStore(subscribeGta6Errors, getGta6LastError);
 
   useEffect(() => {
@@ -493,8 +503,8 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
             onClick={guard("gaming mode", async () => {
               setGmBusy(true);
               try {
-                if (gm) { await gta6GamingFocus(false); await disableGamingMode(); setGm(false); }
-                else { const st = await enableGamingMode(); await gta6GamingFocus(true); setGm(!!st?.enabled || true); playOptimizationActionSound(); }
+                if (gm) { await disableGamingMode(); setGm(false); }
+                else { const st = await enableGamingMode(); setGm(!!st?.enabled || true); playOptimizationActionSound(); }
               } finally { setGmBusy(false); }
             })}
             className="flex items-center gap-2 rounded-full px-5 py-2 text-xs font-black uppercase tracking-wider text-white disabled:opacity-60 transition-all"

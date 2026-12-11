@@ -245,6 +245,12 @@ export function GamingModePanel({ fivem = null, variant = "admin" }: { fivem?: G
   const broken = Boolean(status?.enabled && !status.agent_running);
   const games = status?.games ?? [];
   const isFiveM = (name: string) => /^fivem/i.test(name);
+  const isGta6Stream = (game: { detected_by: string }) => /opti gods gta 6 stream/i.test(game.detected_by);
+  const gameLabel = (game: { name: string; detected_by: string }) => isGta6Stream(game)
+    ? "GTA 6"
+    : isFiveM(game.name)
+      ? "FiveM"
+      : game.name.replace(/\.exe$/i, "");
   // FiveM switches between its launcher and game processes; any FiveM window in front counts.
   const tabbedIn = (game: { pid: number; name: string }) => Boolean(
     foreground && foreground.pid > 0 && (foreground.pid === game.pid || (isFiveM(game.name) && isFiveM(foreground.exe))),
@@ -344,6 +350,7 @@ export function GamingModePanel({ fivem = null, variant = "admin" }: { fivem?: G
             const watching = beatSeconds <= 8;
             const game = shownGames[0];
             const verified = Boolean(game?.priority_verified);
+            const name = game ? gameLabel(game) : "";
             const lowered = status?.lowered.length ?? 0;
             const eco = status?.efficiency_mode ?? 0;
             const tile = "rounded-lg border bg-black/40 px-3 py-2";
@@ -360,7 +367,7 @@ export function GamingModePanel({ fivem = null, variant = "admin" }: { fivem?: G
                 <div className={cn(tile, game ? (verified ? "border-emerald-500/30" : "border-amber-500/40") : "border-zinc-800")}>
                   <div className={cn(label, game ? (verified ? "text-emerald-400" : "text-amber-400") : "text-zinc-500")}>Game stability</div>
                   <div className="mt-0.5 truncate text-sm font-bold text-white" data-testid="text-stability-game">
-                    {game ? (verified ? `${game.name} · High priority ✓` : `${game.name} · ${game.priority}`) : "Ready — no game yet"}
+                    {game ? (verified ? `${name} · High priority ✓` : `${name} · ${game.priority}`) : "Ready — no game yet"}
                   </div>
                   <div className="text-[10px] text-zinc-500">
                     {game ? "Verified from Windows, rechecked every scan" : "Starts the moment any game opens"}
@@ -423,25 +430,37 @@ export function GamingModePanel({ fivem = null, variant = "admin" }: { fivem?: G
             </div>
             {shownGames.length ? shownGames.map(game => (
               <div key={game.pid} className="mt-1 text-sm" data-testid={`gaming-mode-game-${game.pid}`}>
-                <span className={cn("font-bold", tabbedIn(game) ? "text-red-100 drop-shadow-[0_0_6px_rgba(239,68,68,0.9)]" : "text-white")}>{/^fivem_/i.test(game.name) ? "FiveM" : game.name.replace(/\.exe$/i, "")}</span>
-                <span className={cn("ml-2 font-mono text-xs", game.priority_verified ? "text-emerald-400" : "text-red-400")}>
-                  {game.priority_verified ? "High priority ✓" : `${game.priority} (not raised)`}
-                </span>
-                {!player && /^fivem_/i.test(game.name) && (
-                  <div className="text-xs" data-testid="text-gaming-mode-fivem-state">
-                    {fivem?.state === "server"
-                      ? <span className="text-emerald-300">On server · <span className="font-bold text-white">{fivem.label}</span></span>
-                      : fivem?.state === "main_menu"
-                        ? <span className="text-zinc-300">In the main menu (not on a server)</span>
-                        : <span className="text-zinc-500">Checking server or menu…</span>}
+                <div className="flex items-center gap-2">
+                  {player && isGta6Stream(game) && (
+                    <img
+                      src="/game-covers/gta6.webp"
+                      alt="GTA 6 cover"
+                      className="h-12 w-12 shrink-0 rounded-md border border-red-500/40 object-cover"
+                      data-testid="img-gaming-mode-gta6-cover"
+                    />
+                  )}
+                  <div className="min-w-0">
+                    <span className={cn("font-bold", tabbedIn(game) ? "text-red-100 drop-shadow-[0_0_6px_rgba(239,68,68,0.9)]" : "text-white")}>{gameLabel(game)}</span>
+                    <span className={cn("ml-2 font-mono text-xs", game.priority_verified ? "text-emerald-400" : "text-red-400")}>
+                      {game.priority_verified ? "High priority ✓" : `${game.priority} (not raised)`}
+                    </span>
+                    {!player && isFiveM(game.name) && (
+                      <div className="text-xs" data-testid="text-gaming-mode-fivem-state">
+                        {fivem?.state === "server"
+                          ? <span className="text-emerald-300">On server · <span className="font-bold text-white">{fivem.label}</span></span>
+                          : fivem?.state === "main_menu"
+                            ? <span className="text-zinc-300">In the main menu (not on a server)</span>
+                            : <span className="text-zinc-500">Checking server or menu…</span>}
+                      </div>
+                    )}
+                    {!player && (
+                      <div className="text-[10px] text-zinc-500">
+                        {game.name} · PID {game.pid} · found by {game.detected_by} · power saving {game.power_throttling_off ? "off" : "not changed"}
+                      </div>
+                    )}
+                    {player && isCodGame(game.name) && <CodTweakLine state={codTweaks} />}
                   </div>
-                )}
-                {!player && (
-                  <div className="text-[10px] text-zinc-500">
-                    {game.name} · PID {game.pid} · found by {game.detected_by} · power saving {game.power_throttling_off ? "off" : "not changed"}
-                  </div>
-                )}
-                {player && isCodGame(game.name) && <CodTweakLine state={codTweaks} />}
+                </div>
               </div>
             )) : <div className="mt-1 text-sm text-zinc-400">No game running yet. Open any game and it is boosted within 2 s.</div>}
             {player && (
