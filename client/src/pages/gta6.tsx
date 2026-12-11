@@ -563,16 +563,24 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
     <AppLayout>
       <div className="relative p-3 flex flex-col gap-2 overflow-hidden" style={{ display: away ? "none" : undefined, height: "calc(100vh - 104px)", background: "radial-gradient(120% 80% at 50% 0%, #2d0a4a 0%, #1D002E 55%, #12001c 100%)" }}>
         {native && platform === "xbox" && (
-          <div className="shrink-0 flex justify-center" data-testid="gta6-start-row">
+          <div className="shrink-0 flex flex-col items-center gap-2" data-testid="gta6-start-row">
             {playing ? (
               <button type="button" data-testid="button-gta6-stop" onClick={guard("stop streaming", async () => { if (ownMode) await own.current?.stop(); else await gta6StreamReload(); setPlaying(false); })} className={cn(pill, "px-6")} style={{ background: "#d4121f" }}><X className="w-4 h-4" />Stop streaming</button>
             ) : (
               <button type="button" data-testid="button-gta6-start" disabled={starting || (ownMode && !!ownStatus)} onClick={guard("start streaming", startXboxStreaming)} className={cn(pill, "px-6 disabled:opacity-60")} style={{ backgroundImage: GRAD }}><Play className="w-4 h-4" />{starting || (ownMode && !!ownStatus) ? "Connecting…" : "Start streaming"}</button>
             )}
+            <div className="flex items-center gap-2 flex-wrap justify-center" data-testid="gta6-action-row">
+              <button type="button" data-testid="button-gta6-unfreeze" onClick={guard("unfreeze", async () => { if (ownMode) own.current?.unfreeze(); else await gta6StreamUnfreeze(); })} className={pill} style={{ background: "#0e7a3a" }}><Zap className="w-4 h-4" />Unfreeze</button>
+              <button type="button" data-testid="button-gta6-refresh" onClick={guard("refresh stream page", async () => { setPlaying(false); if (ownMode) await own.current?.stop(); else await gta6StreamReload(); })} className={cn(pill, "border border-white/25 hover:bg-white/10")}><RefreshCw className="w-4 h-4" />Refresh</button>
+              <button type="button" data-testid="button-gta6-fullscreen" onClick={guard("fullscreen", async () => { if (ownMode) own.current?.fullscreen(true); else await gta6StreamFullscreen(true); })} className={cn(pill, "border border-white/25 hover:bg-white/10")}><Maximize2 className="w-4 h-4" />Fullscreen</button>
+              <button type="button" data-testid="button-gta6-settings" onClick={() => setShowSettings(v => !v)} className={cn(pill, "border border-white/25 hover:bg-white/10")}><SlidersHorizontal className="w-4 h-4" />Settings</button>
+            </div>
           </div>
         )}
-        {(user || xb || account || platform === "xbox") && (
-                <div data-testid="gta6-profile" className="absolute top-2 right-3 z-10 flex w-[132px] flex-col items-center gap-1 text-center text-xs font-bold text-white" title={user ? "Xbox profile" : "Opti Gods account (Xbox profile not detected)"}>
+        <div className="flex items-end justify-between shrink-0">
+          <div>
+            {(user || xb || account || platform === "xbox") && (
+                <div data-testid="gta6-profile" className="flex w-[132px] shrink-0 flex-col items-center gap-1 text-center text-xs font-bold text-white" title={user ? "Xbox profile" : "Opti Gods account (Xbox profile not detected)"}>
                   {(user?.i || xb?.picture || account?.avatarUrl) && <img src={user?.i || xb?.picture || account?.avatarUrl || ""} alt="" className="h-10 w-10 rounded-full border-2 border-white/60 object-cover" referrerPolicy="no-referrer" />}
                   <span className="max-w-[128px] truncate" data-testid="text-gta6-gamertag">{xb?.gamertag || user?.n || account?.globalName || account?.username || ""}</span>
                   {platform === "xbox" && (
@@ -587,9 +595,6 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
                   )}
                 </div>
               )}
-        <div className="flex items-end justify-between shrink-0" style={{ paddingRight: user || xb || account || platform === "xbox" ? 140 : undefined }}>
-          <div>
-            <h1 className="text-3xl leading-none text-transparent bg-clip-text" style={{ ...HEAD, backgroundImage: GRAD }}>Opti Gods GTA 6 Streaming</h1>
             {platform !== "xbox" && <div className="mt-1 text-[11px] font-bold uppercase tracking-[0.35em] text-white/70">{platform === "playstation" ? "PlayStation" : "Choose a console"}</div>}
           </div>
           {platform === "xbox" && (
@@ -600,10 +605,6 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
                 <button type="button" data-testid="button-gta6-signin" onClick={guard("sign in", () => gta6StreamSignIn())} className={pill} style={{ background: "#d4121f" }}><LogIn className="w-4 h-4" />Sign in to Microsoft page</button>
               ))}
               {hotbar}
-              <button type="button" data-testid="button-gta6-unfreeze" onClick={guard("unfreeze", async () => { if (ownMode) own.current?.unfreeze(); else await gta6StreamUnfreeze(); })} className={pill} style={{ background: "#0e7a3a" }}><Zap className="w-4 h-4" />Unfreeze</button>
-              <button type="button" data-testid="button-gta6-refresh" onClick={guard("refresh stream page", async () => { setPlaying(false); if (ownMode) await own.current?.stop(); else await gta6StreamReload(); })} className={cn(pill, "border border-white/25 hover:bg-white/10")}><RefreshCw className="w-4 h-4" />Refresh</button>
-              <button type="button" data-testid="button-gta6-fullscreen" onClick={guard("fullscreen", async () => { if (ownMode) own.current?.fullscreen(true); else await gta6StreamFullscreen(true); })} className={cn(pill, "border border-white/25 hover:bg-white/10")}><Maximize2 className="w-4 h-4" />Fullscreen</button>
-              <button type="button" data-testid="button-gta6-settings" onClick={() => setShowSettings(v => !v)} className={cn(pill, "border border-white/25 hover:bg-white/10")}><SlidersHorizontal className="w-4 h-4" />Settings</button>
             </div>
           )}
         </div>

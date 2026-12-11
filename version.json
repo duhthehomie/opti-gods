@@ -1,4 +1,4 @@
 {
-  "version": "5.2.179",
-  "notes": "V5.2.179 \u2014 What's included:\n- GTA 6 tab: new layout. Title is Opti Gods GTA 6 Streaming; Game mode and FPS sit in the top bar; the profile, Forget and Consoles are under the picture at the top right; Start streaming is at the top center; Controller and the error log are in Settings.\n- Turning Game mode off now shows a popup, because Game mode optimizes the GTA 6 tab.\n- Less smear and grain on fast camera turns: sharpening drops harder in fast motion, the motion-blur trail is shorter on fast pans, and unclear matches fall back to the nearest real frame sooner."
+  "version": "5.2.180",
+  "notes": "V5.2.180 \u2014 What's included:\n- GTA 6 tab layout: the profile picture, gamertag, Forget and Consoles now sit top left where the title was (title removed). Unfreeze, Refresh, Fullscreen and Settings are directly under Start/Stop streaming.\n- Includes the 5.2.179 changes: Game mode off popup and less smear and grain on fast camera turns."
 }
