@@ -8,7 +8,7 @@ import {
   listenGta6Fullscreen, listenGta6LayerError, listenGta6LayerLog, listenGta6LayerUser, type Gta6LayerSettings,
 } from "@/lib/tauri-bridge";
 import {
-  clearGta6LastError, downloadGta6Log, logGta6Action, getGta6LastError, guard, reportGta6Error, subscribeGta6Errors, carryGta6LogOverRestart } from "@/lib/gta6-errors";
+  clearGta6LastError, downloadGta6Log, logGta6Action, getGta6LastError, guard, reportGta6Error, subscribeGta6Errors, carryGta6LogOverRestart, setGta6StreamStart, fmtStreamTime } from "@/lib/gta6-errors";
 import { Zap, Lock, Maximize2, AlertTriangle, Download, X, Play, ArrowLeft, SlidersHorizontal, RefreshCw, Gamepad2, LogIn, LogOut, Eye, EyeOff } from "lucide-react";
 import { FrameGenPopup } from "@/components/gta6-framegen";
 import { isNvidiaRtx, mixOf, mixName, methodOf, MIX_ALL, MIX_TRACK, MIX_AWARE, MIX_BLEND } from "@/lib/gta6-framegen";
@@ -139,6 +139,13 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   const [codeOpen, setCodeOpen] = useState(false);
   const [moveHud, setMoveHud] = useState(false);
   const [playing, setPlaying] = useState(false);
+  const [streamMs, setStreamMs] = useState(0);
+  useEffect(() => {
+    if (!playing) { setGta6StreamStart(null); setStreamMs(0); return; }
+    const t0 = Date.now(); setGta6StreamStart(t0);
+    const id = window.setInterval(() => setStreamMs(Date.now() - t0), 1000);
+    return () => window.clearInterval(id);
+  }, [playing]);
   const [fgOpen, setFgOpen] = useState(false);
   // With the code sign-in, Opti Gods plays the stream itself; the Microsoft page is only a fallback.
   const [usePage, setUsePage] = useState(false);
@@ -527,6 +534,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   // The hotbar in the header: Game mode, FPS counter (with its move button) and the quick buttons.
   const hotbar = (
     <span className="flex flex-wrap items-center justify-center gap-1 max-w-full rounded-3xl border border-white/25 p-1 [&_button]:whitespace-nowrap [&_button]:shrink-0" data-testid="gta6-hotbar">
+      {playing && <span data-testid="text-gta6-stream-timer" title="Time since Start streaming. Log lines show the same time as [+mm:ss]." className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold tabular-nums text-white">{fmtStreamTime(streamMs)}</span>}
       <button type="button" data-testid="button-gta6-gaming-mode" aria-pressed={gm} disabled={gmBusy} title={gm ? "Game mode is on: Opti Gods keeps the game at High priority and slows background apps while you play. Click to turn it off." : "Game mode: optimizes your PC for the GTA 6 stream while you play. Click to turn it on."}
         onClick={guard("gaming mode", toggleGm)} className={cn("flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold text-white disabled:opacity-60", gm ? "" : "bg-white/10 hover:bg-white/20")} style={gm ? { background: "#d4121f", boxShadow: "0 0 12px rgba(255,30,50,.6)" } : undefined}><Zap className="w-3.5 h-3.5" />Game mode {gm ? "ON" : "OFF"}</button>
       <span className={cn("flex items-center gap-1 rounded-full py-1 pl-3 pr-1 text-xs font-bold text-white", s.hud ? "" : "bg-white/10")} style={s.hud ? { backgroundImage: GRAD } : undefined}>

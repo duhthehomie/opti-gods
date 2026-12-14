@@ -1,4 +1,4 @@
 {
-  "version": "5.2.185",
-  "notes": "V5.2.185 \u2014 What's included:\n- GTA 6: new Brightness slider (0-100) next to Sharpness. It lifts dark scenes like night, on every frame.\n- Frame gen eases through camera changes instead of dropping to the plain 30 FPS frames.\n- Smooth Motion button shows before streaming; camera-cut log lines; Refresh restarts the stream."
+  "version": "5.2.186",
+  "notes": "V5.2.186 \u2014 What's included:\n- GTA 6: a stream timer (mm:ss) at the left of the top bar while streaming. Log lines show the same time as [+mm:ss].\n- Brightness slider (0-100) next to Sharpness.\n- Frame gen eases through camera changes; Smooth Motion button shows before streaming; camera-cut log lines."
 }
