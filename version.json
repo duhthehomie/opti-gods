@@ -1,4 +1,4 @@
 {
-  "version": "5.2.187",
-  "notes": "V5.2.187 \u2014 What's included:\n- GTA 6: the stream timer (mm:ss) moved into Settings. Log lines show the same time as [+mm:ss].\n- Brightness slider (0-100) next to Sharpness.\n- Frame gen eases through camera changes; Smooth Motion button shows before streaming; camera-cut log lines."
+  "version": "5.2.188",
+  "notes": "V5.2.188 \u2014 What's included:\n- Skipped tweaks stay out of Missing: apps not installed, items not on startup, already-debloated items, Defender removed, and protected services no longer come back. Only a CPU, GPU or motherboard change can re-queue a hardware skip.\n- GTA 6 stream timer in Settings, Brightness slider, smoother camera changes."
 }
