@@ -533,6 +533,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
         <button type="button" data-testid="button-gta6-fps" aria-pressed={s.hud} onClick={guard("toggle fps counter", () => { if (s.hud && moveHud) { setMoveHud(false); void gta6StreamHudMove(false); } set({ hud: !s.hud }); })}>FPS {s.hud ? "ON" : "OFF"}</button>
         <button type="button" data-testid="button-gta6-fps-move" title={moveHud ? "Locked in place when you click again" : "Click to move the FPS counter, click again to lock it"} disabled={!s.hud} aria-pressed={moveHud} onClick={guard("move fps counter", async () => { const n = !moveHud; await gta6StreamHudMove(n); setMoveHud(n); })} className={cn("rounded-full p-1 disabled:opacity-40", moveHud ? "bg-white text-black" : "bg-black/30 hover:bg-black/50")}>{moveHud ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}</button>
       </span>
+      {sm !== undefined && sm !== null && <button type="button" data-testid="button-gta6-hotbar-smooth-motion" aria-pressed={sm} disabled={smBusy} title={SM_TIP} onClick={guard("NVIDIA Smooth Motion", toggleSm)} className={cn("flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold text-white disabled:opacity-60", sm ? "" : "bg-white/10 hover:bg-white/20")} style={sm ? { background: "#76b900" } : undefined}><Zap className="w-3.5 h-3.5" />Smooth Motion {sm ? "ON" : "OFF"}</button>}
       {quickItems}
     </span>
   );
@@ -573,7 +574,6 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
               <button type="button" data-testid="button-gta6-unfreeze" onClick={guard("unfreeze", async () => { if (ownMode) own.current?.unfreeze(); else await gta6StreamUnfreeze(); })} className={pill} style={{ background: "#0e7a3a" }}><Zap className="w-4 h-4" />Unfreeze</button>
               <button type="button" data-testid="button-gta6-refresh" onClick={guard("refresh stream page", async () => { setPlaying(false); if (ownMode) await own.current?.stop(); else await gta6StreamReload(); })} className={cn(pill, "border border-white/25 hover:bg-white/10")}><RefreshCw className="w-4 h-4" />Refresh</button>
               <button type="button" data-testid="button-gta6-fullscreen" onClick={guard("fullscreen", async () => { if (ownMode) own.current?.fullscreen(true); else await gta6StreamFullscreen(true); })} className={cn(pill, "border border-white/25 hover:bg-white/10")}><Maximize2 className="w-4 h-4" />Fullscreen</button>
-              {sm !== undefined && sm !== null && <button type="button" data-testid="button-gta6-hotbar-smooth-motion" aria-pressed={sm} disabled={smBusy} title={SM_TIP} onClick={guard("NVIDIA Smooth Motion", toggleSm)} className={cn(pill, !sm && "border border-white/25 hover:bg-white/10")} style={sm ? { background: "#76b900" } : undefined}><Zap className="w-4 h-4" />Smooth Motion{sm ? " ON" : ""}</button>}
               <button type="button" data-testid="button-gta6-settings" onClick={() => setShowSettings(v => !v)} className={cn(pill, "border border-white/25 hover:bg-white/10")}><SlidersHorizontal className="w-4 h-4" />Settings</button>
             </div>
           </div>
