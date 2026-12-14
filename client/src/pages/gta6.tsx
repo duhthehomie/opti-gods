@@ -1,3 +1,4 @@
+import { useHardwareInfo } from "@/hooks/use-hardware-info";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AppLayout } from "@/components/layout/app-layout";
@@ -151,6 +152,8 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   const [usePage, setUsePage] = useState(false);
   const [ownStatus, setOwnStatus] = useState("");
   const [starting, setStarting] = useState(false);
+  const hwInfo = useHardwareInfo();
+  const nvGpu = /nvidia|geforce|rtx|gtx/i.test(`${hwInfo.gpuName} ${hwInfo.gpuVendor}`);
   const [gpu, setGpu] = useState<{ name: string; motionOk: boolean } | null>(null);
   const onGpu = useCallback((name: string, motionOk: boolean) => setGpu({ name, motionOk }), []);
   const nativeH = Math.round(window.screen.height * (window.devicePixelRatio || 1));
@@ -541,7 +544,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
         <button type="button" data-testid="button-gta6-fps-move" title={moveHud ? "Locked in place when you click again" : "Click to move the FPS counter, click again to lock it"} disabled={!s.hud} aria-pressed={moveHud} onClick={guard("move fps counter", async () => { const n = !moveHud; await gta6StreamHudMove(n); setMoveHud(n); })} className={cn("rounded-full p-1 disabled:opacity-40", moveHud ? "bg-white text-black" : "bg-black/30 hover:bg-black/50")}>{moveHud ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}</button>
       </span>
       {quickItems}
-      {sm !== undefined && sm !== null && <button type="button" data-testid="button-gta6-hotbar-smooth-motion" aria-pressed={sm} disabled={smBusy} title={SM_TIP} onClick={guard("NVIDIA Smooth Motion", toggleSm)} className={cn("flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold text-white disabled:opacity-60", sm ? "" : "bg-white/10 hover:bg-white/20")} style={sm ? { background: "#76b900" } : undefined}><Zap className="w-3.5 h-3.5" />Smooth Motion {sm ? "ON" : "OFF"}</button>}
+      {nvGpu && <button type="button" data-testid="button-gta6-hotbar-smooth-motion" aria-pressed={!!sm} disabled={smBusy} title={SM_TIP} onClick={guard("NVIDIA Smooth Motion", toggleSm)} className={cn("flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold text-white disabled:opacity-60", sm ? "" : "bg-white/10 hover:bg-white/20")} style={sm ? { background: "#76b900" } : undefined}><Zap className="w-3.5 h-3.5" />Smooth Motion {sm ? "ON" : "OFF"}</button>}
     </span>
   );
   const SHARP = [0, 0.25, 0.5, 0.75, 1];
@@ -554,7 +557,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
         <button type="button" data-testid="button-gta6-fs-controller" aria-pressed={pad} title="Controller on this PC: OFF stops this PC's controller from reaching the Xbox. A controller plugged into the Xbox itself always works." onClick={guard("fullscreen controller switch", () => { const n = !pad; own.current?.controller(n); setPad(n); })} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white", pad ? "" : "bg-white/10 hover:bg-white/20")} style={pad ? { backgroundImage: GRAD } : undefined}>Controller {pad ? "ON" : "OFF"}</button>
         <button type="button" data-testid="button-gta6-fs-fps" aria-pressed={s.hud} onClick={guard("fullscreen fps counter", () => set({ hud: !s.hud }))} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white", s.hud ? "" : "bg-white/10 hover:bg-white/20")} style={s.hud ? { backgroundImage: GRAD } : undefined}>FPS {s.hud ? "ON" : "OFF"}</button>
         <button type="button" data-testid="button-gta6-fs-sharp" title="Sharpness (click for the next step)" onClick={guard("fullscreen sharpness", () => set({ sharpen: SHARP.find(v => v > s.sharpen + 0.001) ?? 0 }))} className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20">Sharp {Math.round(s.sharpen * 100)}%</button>
-        {sm !== undefined && sm !== null && <button type="button" data-testid="button-gta6-fs-smooth-motion" aria-pressed={sm} disabled={smBusy} title={SM_TIP} onClick={guard("fullscreen NVIDIA Smooth Motion", toggleSm)} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white disabled:opacity-50", sm ? "" : "bg-white/10 hover:bg-white/20")} style={sm ? { background: "#76b900" } : undefined}>Smooth Motion {sm ? "ON" : "OFF"}</button>}
+        {nvGpu && <button type="button" data-testid="button-gta6-fs-smooth-motion" aria-pressed={!!sm} disabled={smBusy} title={SM_TIP} onClick={guard("fullscreen NVIDIA Smooth Motion", toggleSm)} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white disabled:opacity-50", sm ? "" : "bg-white/10 hover:bg-white/20")} style={sm ? { background: "#76b900" } : undefined}>Smooth Motion {sm ? "ON" : "OFF"}</button>}
       </span>
     </>
   );

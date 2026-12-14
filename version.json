@@ -1,4 +1,4 @@
 {
-  "version": "5.2.188",
-  "notes": "V5.2.188 \u2014 What's included:\n- Skipped tweaks stay out of Missing: apps not installed, items not on startup, already-debloated items, Defender removed, and protected services no longer come back. Only a CPU, GPU or motherboard change can re-queue a hardware skip.\n- GTA 6 stream timer in Settings, Brightness slider, smoother camera changes."
+  "version": "5.2.190",
+  "notes": "V5.2.190 \u2014 What's included:\n- GTA 6: the NVIDIA Smooth Motion button is back in the top bar and the fullscreen bar and now always shows on NVIDIA cards. If the driver has no setting for it, clicking opens the steps for the NVIDIA app (not the old Control Panel).\n- Skipped tweaks stay out of Missing; stream timer and Brightness slider in Settings."
 }
