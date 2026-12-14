@@ -513,7 +513,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
                 <button type="button" data-testid="button-gta6-framegen" title="Frame generation help" onClick={guard("frame generation help", () => setFgOpen(true))} className="rounded-full p-1.5 text-white hover:bg-white/10"><Zap className="w-4 h-4" /></button>
     </>
   );
-  const quick = <span className="flex items-center gap-1 rounded-full border border-white/25 p-1" data-testid="gta6-quick">{quickItems}</span>;
+  const quick = <span className="flex flex-wrap items-center justify-center gap-1 max-w-full rounded-3xl border border-white/25 p-1 [&_button]:whitespace-nowrap [&_button]:shrink-0" data-testid="gta6-quick">{quickItems}</span>;
   // Game mode: turning it off asks first (popup says what stops); turning it on works at once.
   const toggleGm = async () => {
     if (gm) { setGmAsk(true); return; }
@@ -526,7 +526,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   };
   // The hotbar in the header: Game mode, FPS counter (with its move button) and the quick buttons.
   const hotbar = (
-    <span className="flex flex-wrap items-center gap-1 rounded-full border border-white/25 p-1" data-testid="gta6-hotbar">
+    <span className="flex flex-wrap items-center justify-center gap-1 max-w-full rounded-3xl border border-white/25 p-1 [&_button]:whitespace-nowrap [&_button]:shrink-0" data-testid="gta6-hotbar">
       <button type="button" data-testid="button-gta6-gaming-mode" aria-pressed={gm} disabled={gmBusy} title={gm ? "Game mode is on: Opti Gods keeps the game at High priority and slows background apps while you play. Click to turn it off." : "Game mode: optimizes your PC for the GTA 6 stream while you play. Click to turn it on."}
         onClick={guard("gaming mode", toggleGm)} className={cn("flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold text-white disabled:opacity-60", gm ? "" : "bg-white/10 hover:bg-white/20")} style={gm ? { background: "#d4121f", boxShadow: "0 0 12px rgba(255,30,50,.6)" } : undefined}><Zap className="w-3.5 h-3.5" />Game mode {gm ? "ON" : "OFF"}</button>
       <span className={cn("flex items-center gap-1 rounded-full py-1 pl-3 pr-1 text-xs font-bold text-white", s.hud ? "" : "bg-white/10")} style={s.hud ? { backgroundImage: GRAD } : undefined}>
@@ -572,7 +572,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
             )}
             <div className="flex items-center gap-2 flex-wrap justify-center" data-testid="gta6-action-row">
               <button type="button" data-testid="button-gta6-unfreeze" onClick={guard("unfreeze", async () => { if (ownMode) own.current?.unfreeze(); else await gta6StreamUnfreeze(); })} className={pill} style={{ background: "#0e7a3a" }}><Zap className="w-4 h-4" />Unfreeze</button>
-              <button type="button" data-testid="button-gta6-refresh" onClick={guard("refresh stream page", async () => { setPlaying(false); if (ownMode) await own.current?.stop(); else await gta6StreamReload(); })} className={cn(pill, "border border-white/25 hover:bg-white/10")}><RefreshCw className="w-4 h-4" />Refresh</button>
+              <button type="button" data-testid="button-gta6-refresh" onClick={guard("refresh stream page", async () => { setPlaying(false); if (ownMode) { await own.current?.stop(); await startXboxStreaming(); } else await gta6StreamReload(); })} className={cn(pill, "border border-white/25 hover:bg-white/10")}><RefreshCw className="w-4 h-4" />Refresh</button>
               <button type="button" data-testid="button-gta6-fullscreen" onClick={guard("fullscreen", async () => { if (ownMode) own.current?.fullscreen(true); else await gta6StreamFullscreen(true); })} className={cn(pill, "border border-white/25 hover:bg-white/10")}><Maximize2 className="w-4 h-4" />Fullscreen</button>
               <button type="button" data-testid="button-gta6-settings" onClick={() => setShowSettings(v => !v)} className={cn(pill, "border border-white/25 hover:bg-white/10")}><SlidersHorizontal className="w-4 h-4" />Settings</button>
             </div>
