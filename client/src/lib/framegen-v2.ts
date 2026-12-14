@@ -731,10 +731,12 @@ export class FramegenV2 {
     const meanError = sum / n;
     const badFraction = textured ? bad / textured : 0;
     const sceneCut = meanError > 0.16 || badFraction > 0.7;
-    const strength = sceneCut ? 0 : 1 - 0.75 * smooth(0.2, 0.55, badFraction);
+    // 5.2.183: a camera change (leaving a car, starting to sprint) is often a fast move, not a real cut, so the output
+    // no longer drops to the plain 30 FPS frames: strength falls to a small floor at once and climbs back over ~4 pairs
+    // instead of jumping, and the last motion field is kept (the per-pixel match check already rejects it where wrong).
+    const target = sceneCut ? 0.15 : 1 - 0.75 * smooth(0.2, 0.55, badFraction);
+    const strength = target < this.strength ? target : this.strength + (target - this.strength) * 0.35;
     this.strength = strength;
-    // A cut invalidates the motion history and shows the pair without interpolation.
-    if (sceneCut) this.hasPrevFlow = false;
     this.lastStats = { meanError, badFraction, motionPx: mot[mot.length >> 1] ?? 0, strength, sceneCut };
     // 5.2.175 fast turns: leaq (5.2.174) saw heavy smear turning in a car or boat with motion blur on, and the least
     // smear with it off. While the whole picture moves fast (median 20-60+ px per game frame), the blur is turned down
