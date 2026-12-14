@@ -12,19 +12,23 @@ const NOT_APPLICABLE_KEY = "optigods-not-applicable-tweaks";
 // Skips that can change (an app or adapter added later) are retried only when the PC changes
 // (CPU, GPU, motherboard, network adapter or Windows build), never on a timer. leaq: no weekly re-queue.
 const SEEN_KEY = "optigods-not-applicable-seen";
-const RECHECK = /not installed|not on startup|not detected|does not have this setting|is not present|no discord cache|no connected wi-fi adapter|no active network adapter/i;
+// 5.2.188 (leaq: skipped tweaks kept coming back): apps that are not installed, items not on startup and anything
+// "already debloated" are NEVER retried by themselves (run them by hand from their tab after installing the app).
+// Only skips caused by this PC's own hardware (adapter lacking a setting, no network adapter) can be retried, and only
+// when the CPU, GPU or motherboard changes.
+const RECHECK = /does not have this setting|no connected wi-fi adapter|no active network adapter/i;
 
 /** This PC's fingerprint from the saved native hardware scan; "" when any part is missing (a partial or browser
  *  scan, Wi-Fi briefly off), so an incomplete scan never looks like a changed PC and nothing is retried. */
 function pcFingerprint(): string {
   const h = getScannedInfo();
   if (!h) return "";
-  const parts = [h.CPU, h.GPU, h.Motherboard, h.NicVendor, h.OsBuild].map(v => String(v ?? "").trim().toLowerCase());
+  const parts = [h.CPU, h.GPU, h.Motherboard].map(v => String(v ?? "").trim().toLowerCase());
   return parts.every(Boolean) ? parts.join("|") : "";
 }
 /** A changeable skip is due again only when it was stored on a different PC fingerprint. Old time stamps never are. */
 function recheckDue(msg: string, seenAt: number | string | undefined, fp: string): boolean {
-  return RECHECK.test(msg) && typeof seenAt === "string" && !!fp && seenAt !== fp;
+  return RECHECK.test(msg) && typeof seenAt === "string" && !!fp && seenAt !== fp && !seenAt.startsWith(`${fp}|`); // older 5-part fingerprints begin with the same CPU|GPU|board
 }
 // 5.2.159: the CPU power tweaks were wrongly skipped by builds before the power-plan fix; clear them once.
 const CPU_FIX_KEY = "optigods-na-fix-5.2.159";
@@ -41,7 +45,7 @@ const PERMANENT_SKIP = new RegExp([
   "not exposed by windows", "is not present", "does not have this setting", "windows protects",
   "is not enabled on", "no connected wi-fi adapter", "no active network adapter",
   "is not registered for this windows user", "not detected", "not supported by the active",
-  "requires 16gb\\+ ram", "windows 11 setting", "does not apply to this gpu", "driver key not found", "no discord cache folders",
+  "requires 16gb\\+ ram", "unavailable or removed", "defender is unavailable", "not installed for this windows user", "windows 11 setting", "does not apply to this gpu", "driver key not found", "no discord cache folders",
 ].join("|"), "i");
 
 interface RunItemLike { id: string; status: string; message?: string }
