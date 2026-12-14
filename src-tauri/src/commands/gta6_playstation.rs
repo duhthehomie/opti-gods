@@ -48,15 +48,16 @@ pub async fn gta6_ps_search(address: Option<String>) -> Result<Vec<PsHost>, Stri
         let socket = UdpSocket::bind("0.0.0.0:0").map_err(|e| format!("Could not open a network socket: {e}"))?;
         socket.set_broadcast(true).map_err(|e| format!("Could not enable network discovery: {e}"))?;
         socket.set_read_timeout(Some(Duration::from_millis(250))).map_err(|e| e.to_string())?;
-        let probe = b"SRCH * HTTP/1.1\ndevice-discovery-protocol-version:00030010\n";
+        // PS5 answers on UDP 9302 (protocol 00030010), PS4 on UDP 987 (protocol 00020020). Sending the PS5 probe to
+        // port 987 only (5.2.190 and older) never reached a PS5, so every search found nothing.
+        let probes: [(u16, &[u8]); 2] = [
+            (9302, &b"SRCH * HTTP/1.1\ndevice-discovery-protocol-version:00030010\n"[..]),
+            (987, &b"SRCH * HTTP/1.1\ndevice-discovery-protocol-version:00020020\n"[..]),
+        ];
         let mut sent = false;
-        // PS4 and PS5 both answer on UDP 987.
-        for port in [987u16] {
-            if let Some(ip) = target {
-                sent |= socket.send_to(probe, SocketAddr::new(ip, port)).is_ok();
-            } else {
-                sent |= socket.send_to(probe, SocketAddr::new(IpAddr::from([255, 255, 255, 255]), port)).is_ok();
-            }
+        for (port, probe) in probes {
+            let ip = target.unwrap_or(IpAddr::from([255, 255, 255, 255]));
+            sent |= socket.send_to(probe, SocketAddr::new(ip, port)).is_ok();
         }
         if !sent { return Err("Windows did not let Opti Gods send the discovery message. Check your firewall or network adapter.".to_string()); }
         let mut hosts: Vec<PsHost> = Vec::new();
