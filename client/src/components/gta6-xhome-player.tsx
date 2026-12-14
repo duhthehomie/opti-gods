@@ -869,7 +869,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       // Async per-pair stats (never blocks): scene cuts / menus / loading screens and the anti-smear strength.
       try { const fa = fg2.pollFade(); if (fa !== null) { fadeNow = fa >= 8; if (fa >= 3) fadePairs++; } } catch (e) { log(`fade check: ${String(e)}`); }
       // A whole-picture fade is blended, not treated as a scene cut (which would be a hard step).
-      try { const ps = fg2.pollStats(); if (ps?.sceneCut && !fadeNow) { cutAt = now; cuts++; statCutKey = pairKey2; } } catch (e) { log(`frame gen v2 stats: ${String(e)}`); }
+      try { const ps = fg2.pollStats(); if (ps?.sceneCut && !fadeNow) { cutAt = now; cuts++; statCutKey = pairKey2; if (cuts <= 6) { const a = `Xbox ${recent(uniq, now)} shown ${recent(out, now)}`, m = Math.round(ps.motionPx), e = ps.meanError.toFixed(2); log(`camera cut: before: ${a}, motion ${m} px, error ${e}`); setTimeout(() => { try { log(`camera cut +1 s: Xbox ${recent(uniq, performance.now())} shown ${recent(out, performance.now())}`); } catch {} }, 1000); } } } catch (e) { log(`frame gen v2 stats: ${String(e)}`); }
       render2(now);
       // Uncapped: keep making frames between refreshes (stops by itself when Uncapped is turned off).
       // Uncapped mode run (5.2.152 log: the page only drew 60-113 times a second there, in uneven bursts, so 4x showed
