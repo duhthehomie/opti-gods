@@ -77,7 +77,7 @@ export function getTweakRelevance(
   }
 
   // Memory-specific tweaks
-  if (tweakId.includes("DisableMemoryCompression")) {
+  if (tweakId.includes("DisableMemoryCompression") || tweakId === "MemDisableCompression" || tweakId === "FiveMDisableMemCompression") {
     // Only recommend disabling compression at 32GB+ — at 16GB heavy RAM users
     // (like gaming PCs at 80%+ utilisation) will see disk paging without it.
     return { applies: hw.ramGB >= 32, reason: hw.ramGB >= 32 ? undefined : `RAM-specific: Only recommended at 32GB+ (you have ${hw.ramGB}GB — keep compression ON to avoid disk paging)` };

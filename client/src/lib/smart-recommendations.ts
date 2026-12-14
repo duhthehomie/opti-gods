@@ -132,7 +132,6 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
     "FiveMCitizenDisableMedia","FiveMDisableDWM","FiveMDisableFullscreen",
     "FiveMDisableP2P","FiveMDNSOverride","FiveMSteamChildOff","FiveMSteamOverlayOff",
     "FiveMStreamPool","FiveMWorkingSet","FiveMExtendedMemory","FiveMAffinityMask",
-    "FiveMDisableMemCompression",
     // Registry — safe kernel tweaks every gaming PC benefits from
     "RegistryNTFSOptimize","RegistryIOPageLock","RegistryLargePageHeap",
     // Scheduler precision — reduces frame time variance on all CPUs
