@@ -204,9 +204,9 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
       { label: "Turn RTX off", run: () => setS(prev => ({ ...prev, vsr: false })) }, { label: "Keep", run: () => {} }] });
   }, []);
   useEffect(() => {
-    if (!allowed || !native || !gpu || !/nvidia/i.test(gpu.name)) return;
+    if (!allowed || !native || (gpu && !/nvidia/i.test(gpu.name))) return;
     void nvidiaSmoothMotion().then(setSm).catch(e => { logGta6Action(`Smooth Motion read: ${String(e)}`); setSm(null); });
-  }, [allowed, native, gpu]);
+  }, [allowed, native, !!gpu]);
   // Smooth Motion is only on while streaming: put the user's own global value back when the stream ends
   // (and when this tab opens, in case an earlier stream did not), and when the GTA 6 tab is left.
   useEffect(() => {
