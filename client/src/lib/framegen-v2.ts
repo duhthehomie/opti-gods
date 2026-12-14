@@ -509,6 +509,7 @@ uniform sampler2D u_fwd;
 uniform vec2 u_videoPx;
 uniform vec2 u_texel;
 uniform float u_sharp;
+uniform float u_bright;
 uniform int u_flip;
 in vec2 v_uv;
 out vec4 o;
@@ -528,7 +529,10 @@ void main() {
   float motionPx = length(texture(u_fwd, uv).xy * u_videoPx);
   float guard = smoothstep(0.02, 0.09, contrast) * (1.0 - 0.9 * smoothstep(4.0, 22.0, motionPx));
   vec3 w = amp * guard * (-1.0 / mix(8.0, 5.0, clamp(u_sharp, 0.0, 1.0))) * step(0.001, u_sharp);
-  o = vec4(clamp((b * w + d * w + f * w + h * w + e) / (1.0 + 4.0 * w), 0.0, 1.0), 1.0);
+  vec3 c = clamp((b * w + d * w + f * w + h * w + e) / (1.0 + 4.0 * w), 0.0, 1.0);
+  // Brightness 0..1 (slider 0..100): lifts gamma and a little gain, so dark nights come up the way GTA's own brightness does.
+  if (u_bright > 0.0) c = clamp(pow(c, vec3(1.0 / (1.0 + 1.2 * u_bright))) * (1.0 + 0.25 * u_bright), 0.0, 1.0);
+  o = vec4(c, 1.0);
 }`;
 
 // ───────────────────────────────── settings ─────────────────────────────────
@@ -544,6 +548,8 @@ export interface FramegenV2Settings {
   characterLock: number;
   /** 0..1 — CAS sharpen applied to all frames. */
   sharpen: number;
+  /** 0..1 — brightness lift (gamma + gain) on every output frame. */
+  bright?: number;
   hudAuto: boolean;
   hudZones: HudZone[];
   /** Coarse exhaustive search radius in coarse texels (6..12). 10 ≈ ±320 px at 1080p. */
@@ -905,6 +911,7 @@ export class FramegenV2 {
     gl.uniform2f(this.u(p, 'u_videoPx'), this.vw, this.vh);
     gl.uniform2f(this.u(p, 'u_texel'), 1 / this.mid!.w, 1 / this.mid!.h);
     gl.uniform1f(this.u(p, 'u_sharp'), s.debugView ? 0 : s.sharpen);
+    gl.uniform1f(this.u(p, 'u_bright'), s.debugView ? 0 : (s.bright ?? 0));
     gl.uniform1i(this.u(p, 'u_flip'), out.flipY ? 1 : 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo);
     gl.viewport(0, 0, out.w, out.h);

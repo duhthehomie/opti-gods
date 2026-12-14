@@ -332,7 +332,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     let engWas = "", pairKey2 = "", v2Ready = false, latMs = 0, glErrs = 0;
     const fg2Settings = (): FramegenV2Settings => {
       const S = sRef.current;
-      return { ...DEFAULT_FG2, occlusionStrictness: S.occl ?? 0.5, ghostSuppression: S.ghost ?? 5, characterLock: S.charLock ?? 0.015, sharpen: S.sharpen,
+      return { ...DEFAULT_FG2, occlusionStrictness: S.occl ?? 0.5, ghostSuppression: S.ghost ?? 5, characterLock: S.charLock ?? 0.015, sharpen: S.sharpen, bright: S.bright ?? 0,
         hudAuto: S.hudAuto ?? true, hudZones: (S.hudZones ?? GTA_HUD_ZONES) as HudZone[], searchRange: S.searchRange ?? 10, temporalPredictor: S.temporal ?? true,
         flowSmoothing: S.flowSmooth ?? true, debugView: (S.debugView ?? 0) as FramegenV2Settings["debugView"], blur: S.blur ?? 0, adaptiveStrength: S.antiSmear ?? true, lite: !!((S.presets ?? 0) & 8) };
     };

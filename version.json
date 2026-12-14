@@ -1,4 +1,4 @@
 {
-  "version": "5.2.184",
-  "notes": "V5.2.184 \u2014 What's included:\n- GTA 6: camera changes (leaving a car, starting to sprint) no longer drop the picture to the plain 30 FPS frames. Frame gen eases down and back up and keeps its motion data.\n- Smooth Motion button shows before you start streaming.\n- Log lines at each camera cut, Refresh restarts the stream, paywall labels."
+  "version": "5.2.185",
+  "notes": "V5.2.185 \u2014 What's included:\n- GTA 6: new Brightness slider (0-100) next to Sharpness. It lifts dark scenes like night, on every frame.\n- Frame gen eases through camera changes instead of dropping to the plain 30 FPS frames.\n- Smooth Motion button shows before streaming; camera-cut log lines; Refresh restarts the stream."
 }

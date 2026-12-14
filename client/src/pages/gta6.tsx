@@ -661,6 +661,9 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
                 <label className="block w-56 text-xs text-white/80">Sharpness {Math.round(s.sharpen * 100)}%
                   <input type="range" data-testid="slider-gta6-sharpness" min={0} max={1} step={0.05} value={s.sharpen} onChange={e => set({ sharpen: Number(e.target.value) })} className="w-full accent-pink-500" />
                 </label>
+                <label className="block w-56 text-xs text-white/80">Brightness {Math.round((s.bright ?? 0) * 100)}%
+                  <input type="range" data-testid="slider-gta6-brightness" min={0} max={1} step={0.05} value={s.bright ?? 0} onChange={e => set({ bright: Number(e.target.value) })} className="w-full accent-pink-500" />
+                </label>
                 <button type="button" data-testid="button-gta6-advanced" aria-expanded={adv} onClick={() => setAdv(v => !v)} className="ml-auto rounded-full border border-white/25 px-3 py-1 text-xs font-bold text-white hover:bg-white/10">Advanced {adv ? "▲" : "▼"}</button>
               </div>
               {adv && <>

@@ -1075,7 +1075,7 @@ export const gta6StreamClose = () => invoke<void>("gta6_stream_close");
  *  vsr: show the video directly so NVIDIA RTX Video Super Resolution can upscale it. out: output height (0 = fit screen). */
 /** mix (Opti Gods player): frame generators turned on together, 1 Blend + 2 Motion-aware + 4 Motion tracking.
  *  pace: Frame pacing, shows the console's real frames on an even clock before generating in-between frames. */
-export interface Gta6LayerSettings { enabled: boolean; mult: number; method: number; sharpen: number; scale: number; hud: boolean; autoLimit: boolean; vsr?: boolean; out?: number; pace?: boolean; mix?: number; blur?: number; lowDelay?: boolean; presets?: number;
+export interface Gta6LayerSettings { enabled: boolean; mult: number; method: number; sharpen: number; bright?: number; scale: number; hud: boolean; autoLimit: boolean; vsr?: boolean; out?: number; pace?: boolean; mix?: number; blur?: number; lowDelay?: boolean; presets?: number;
   /** Frame generation engine (Opti Gods player): v2 is the default, v1 the older one. */ engine?: "v1" | "v2";
   /** v2 settings: pacing buffer (ms), occlusion strictness, ghost suppression, character lock, search range, temporal predictor, flow smoothing, HUD protection, HUD zones (0..1, top-left), debug view. */
   jitterMs?: number; occl?: number; ghost?: number; charLock?: number; searchRange?: number; temporal?: boolean; flowSmooth?: boolean; hudAuto?: boolean; hudZones?: [number, number, number, number][]; debugView?: number;
