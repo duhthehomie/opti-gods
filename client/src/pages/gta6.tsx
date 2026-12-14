@@ -534,7 +534,6 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   // The hotbar in the header: Game mode, FPS counter (with its move button) and the quick buttons.
   const hotbar = (
     <span className="flex flex-wrap items-center justify-center gap-1 max-w-full rounded-3xl border border-white/25 p-1 [&_button]:whitespace-nowrap [&_button]:shrink-0" data-testid="gta6-hotbar">
-      {playing && <span data-testid="text-gta6-stream-timer" title="Time since Start streaming. Log lines show the same time as [+mm:ss]." className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold tabular-nums text-white">{fmtStreamTime(streamMs)}</span>}
       <button type="button" data-testid="button-gta6-gaming-mode" aria-pressed={gm} disabled={gmBusy} title={gm ? "Game mode is on: Opti Gods keeps the game at High priority and slows background apps while you play. Click to turn it off." : "Game mode: optimizes your PC for the GTA 6 stream while you play. Click to turn it on."}
         onClick={guard("gaming mode", toggleGm)} className={cn("flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold text-white disabled:opacity-60", gm ? "" : "bg-white/10 hover:bg-white/20")} style={gm ? { background: "#d4121f", boxShadow: "0 0 12px rgba(255,30,50,.6)" } : undefined}><Zap className="w-3.5 h-3.5" />Game mode {gm ? "ON" : "OFF"}</button>
       <span className={cn("flex items-center gap-1 rounded-full py-1 pl-3 pr-1 text-xs font-bold text-white", s.hud ? "" : "bg-white/10")} style={s.hud ? { backgroundImage: GRAD } : undefined}>
@@ -666,6 +665,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
                   </div>
                 </div>}
                 <button type="button" data-testid="button-gta6-controller" aria-pressed={pad} title="Controller OFF works for a controller connected to this PC. A controller plugged into or paired with the console stays active (the console reads it directly)." onClick={guard("controller switch", async () => { const next = !pad; if (ownMode) own.current?.controller(next); else await gta6StreamController(next); setPad(next); })} className={cn("flex items-center gap-2 rounded-full px-4 py-2 text-xs font-bold text-white", pad ? "" : "border border-white/25 hover:bg-white/10")} style={pad ? { backgroundImage: GRAD } : undefined}><Gamepad2 className="w-4 h-4" />Controller {pad ? "ON" : "OFF"}</button>
+                <div data-testid="text-gta6-stream-timer" title="Time since Start streaming. Log lines show the same time as [+mm:ss]." className="w-56 text-xs text-white/80">Streaming timer <span className="ml-1 font-bold tabular-nums text-white">{playing ? fmtStreamTime(streamMs) : "not streaming"}</span></div>
                 <label className="block w-56 text-xs text-white/80">Sharpness {Math.round(s.sharpen * 100)}%
                   <input type="range" data-testid="slider-gta6-sharpness" min={0} max={1} step={0.05} value={s.sharpen} onChange={e => set({ sharpen: Number(e.target.value) })} className="w-full accent-pink-500" />
                 </label>
