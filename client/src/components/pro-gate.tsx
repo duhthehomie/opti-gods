@@ -22,6 +22,7 @@ const PAYPAL_LINK = (import.meta.env.VITE_PAYPAL_LINK as string | undefined) || 
 const LEGACY_LINK = import.meta.env.VITE_PRO_PAYMENT_LINK as string | undefined;
 const STRIPE_PAYMENT_LINK = (import.meta.env.VITE_STRIPE_PAYMENT_LINK as string | undefined)?.trim()
   || "https://buy.stripe.com/00w8wQfsYbBqc924WD14402";
+const STRIPE_MANUAL_LINK = "https://buy.stripe.com/4gM7sM1C848Y1uo3Sz14403";
 
 const CRYPTO_ADDRESS = import.meta.env.VITE_CRYPTO_ADDRESS as string | undefined;
 const COINBASE_LINK = import.meta.env.VITE_COINBASE_LINK as string | undefined;
@@ -243,8 +244,8 @@ export function ProPaymentDialog({
         // Keep the card button usable in native builds even if the server-side
         // checkout configuration is temporarily unavailable. The existing
         // Stripe Payment Link still takes the buyer to the card checkout.
-        if (tier === "pro") {
-          await openExternal(STRIPE_PAYMENT_LINK);
+        if (tier === "pro" || tier === "manual") {
+          await openExternal(tier === "manual" ? STRIPE_MANUAL_LINK : STRIPE_PAYMENT_LINK);
           return;
         }
         throw new Error(data.error || "Checkout unavailable");
@@ -488,7 +489,7 @@ export function ProPaymentDialog({
                     ) : (
                       <>
                         <CreditCard className="w-4 h-4" />
-                        Full Opti Gods App Lifetime — ${price} with Card
+                        Pay with Card (App) — ${price}
                       </>
                     )}
                   </button>
@@ -548,7 +549,7 @@ export function ProPaymentDialog({
                     ) : manualDiscountData ? (
                       <>
                         <CreditCard className="w-4 h-4 text-red-400" />
-                        Pay ${manualDiscountData.discountedPrice} — Manual Opti (Done for You)
+                        Pay with Card (Manual) — ${manualDiscountData.discountedPrice}
                         <span className="ml-1 text-[10px] font-bold bg-green-500/20 text-green-300 px-1.5 py-0.5 rounded-full border border-green-500/30">
                           {manualDiscountData.percentOff}% OFF
                         </span>
@@ -556,7 +557,7 @@ export function ProPaymentDialog({
                     ) : (
                       <>
                         <CreditCard className="w-4 h-4 text-red-400" />
-                        Pay $20 — Manual Opti (Done for You)
+                        Pay with Card (Manual) — $20
                       </>
                     )}
                   </button>
