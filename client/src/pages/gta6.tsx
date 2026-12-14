@@ -420,7 +420,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   const presetSettings = (f: number): Partial<Gta6LayerSettings> => {
     const gpuPart = gpuPartOf(f);
     // The Motion blur button's strong blur stays on when another preset is clicked (5.2.160: it used to be reset).
-    const strongBlur = (s.blur ?? 0) >= 0.4 ? s.blur : undefined;
+    const strongBlur = (s.blur ?? 0) >= 0.2 ? s.blur : undefined;
     if (!(f & 7)) return { presets: f, blur: strongBlur ?? 0, lowDelay: false, jitterMs: 6, ...(pre & 2 ? { mult: 0 } : {}), ...gpuPart };
     return { presets: f, enabled: true, mix: MIX_ALL, mult: f & 2 ? 8 : 0, autoLimit: true, pace: !!(f & 1), lowDelay: !!(f & 4),
       jitterMs: f & 1 && f & 4 ? 4 : f & 1 ? 10 : f & 4 ? 2 : 6, blur: strongBlur ?? (f & 1 ? 0.15 : 0), ...(f & 1 ? { ghost: 5, sharpen: 0.35 } : {}), ...gpuPart };
@@ -474,8 +474,10 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   };
   // Motion blur button: strong RSMB-style blur (60%) on top of whatever presets are lit; off goes back to the
   // preset's own blur (Smoothest keeps its light 15%). Presets stay lit.
-  const blurOn = (s.blur ?? 0) >= 0.4;
-  const toggleBlur = () => set({ blur: blurOn ? (smoothOn ? 0.15 : 0) : 0.5, presets: pre, ...(fgActive(s) ? {} : { enabled: true, mult: 0 }) });
+  const blurOn = (s.blur ?? 0) >= 0.2;
+  const BLUR_STEPS = [0.25, 0.5, 0.75, 1];
+  const blurNext = BLUR_STEPS.find(v => v > (blurOn ? (s.blur ?? 0) : 0) + 0.001);
+  const toggleBlur = () => set({ blur: blurNext ?? (smoothOn ? 0.15 : 0), presets: pre, ...(fgActive(s) ? {} : { enabled: true, mult: 0 }) });
   // Multiplier pill / list: only the multiplier changes. Smoothest, Lowest delay and Low-end GPU stay lit;
   // Max FPS (uncapped) is lit exactly while the multiplier is on Uncapped.
   // "Not now" on a multiplier above the screen keeps it capped to the screen, with Max FPS off.
@@ -519,7 +521,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
                 {ownMode && <button type="button" data-testid="button-gta6-preset-max" aria-pressed={maxOn} title={`Max FPS: 8x frame generation (8 new frames per game frame). ${uncActive ? "Uncapped: up to 240 from a 30 FPS game." : `Capped: tops out at your ${hzL || "screen's"} fps; switch to Uncapped for 240.`} Works together with the other presets.`} onClick={guard("preset max fps", () => togglePreset(2))} className={presetCls(maxOn)} style={presetStyle(maxOn)}>Max FPS</button>}
                 {ownMode && <button type="button" data-testid="button-gta6-preset-fast" aria-pressed={fastOn} title="Lowest delay: one new frame per screen refresh with only a 2 ms pacing buffer and no motion blur. Works together with the other presets. RTX stays as it is." onClick={guard("preset lowest delay", () => togglePreset(4))} className={presetCls(fastOn)} style={presetStyle(fastOn)}>Lowest delay</button>}
                 {ownMode && v2 && <button type="button" data-testid="button-gta6-preset-lowend" aria-pressed={lowOn} title="Low-end GPU: keeps auto quality at level 2 or lighter (a smaller motion search) and lighter sharpening, for GTX 1650-class cards. Works together with the other presets." onClick={guard("preset low-end gpu", () => togglePreset(8))} className={presetCls(lowOn)} style={presetStyle(lowOn)}>Low-end GPU</button>}
-                {ownMode && <button type="button" data-testid="button-gta6-motion-blur" aria-pressed={blurOn} title="Motion blur (RSMB style): smooth, wavy blur along the motion for driving and clips. Made from the frame generation motion, so frame generation turns on with it. The HUD stays sharp. Works together with the presets." onClick={guard("motion blur button", toggleBlur)} className={presetCls(blurOn)} style={presetStyle(blurOn)}>Motion blur</button>}
+                {ownMode && <button type="button" data-testid="button-gta6-motion-blur" aria-pressed={blurOn} title="Motion blur (RSMB style): smooth, wavy blur along the motion for driving and clips. Made from the frame generation motion, so frame generation turns on with it. The HUD stays sharp. Each click goes up 25%, 50%, 75%, 100%, then off. Works together with the presets." onClick={guard("motion blur button", toggleBlur)} className={presetCls(blurOn)} style={presetStyle(blurOn)}>Motion blur {blurOn ? `${Math.round((s.blur ?? 0) * 100)}%` : "OFF"}</button>}
                 <button type="button" data-testid="button-gta6-framegen" title="Frame generation help" onClick={guard("frame generation help", () => setFgOpen(true))} className="rounded-full p-1.5 text-white hover:bg-white/10"><Zap className="w-4 h-4" /></button>
     </>
   );
