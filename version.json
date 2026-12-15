@@ -1,4 +1,4 @@
 {
-  "version": "5.2.194",
-  "notes": "V5.2.192 \u2014 What's included:\n- PlayStation: simple buttons. Install player, Pair PlayStation (once), then Start streaming. After pairing, opening PlayStation starts the stream by itself.\n- PlayStation search finds a PS5 (port 9302)."
+  "version": "5.2.195",
+  "notes": "V5.2.195 \u2014 PlayStation player starts fullscreen; GTA 6 streaming is shown in the admin panel."
 }

@@ -180,7 +180,7 @@ pub async fn gta6_ps_player_start(host: String, nickname: String) -> Result<(), 
             if nickname.is_empty() { return Err("Press Search once so Opti Gods knows your PlayStation's name.".to_string()); }
             let mut child = std::process::Command::new(&exe)
                 .current_dir(exe.parent().unwrap_or(&player_dir()))
-                .args(["stream", nickname.as_str(), host.as_str()])
+                .args(["stream", nickname.as_str(), host.as_str(), "--fullscreen"])
                 .spawn().map_err(|e| format!("Could not start the player: {e}"))?;
             // A player that closes within a few seconds did not start the stream (unknown console name or not paired).
             std::thread::sleep(Duration::from_secs(5));

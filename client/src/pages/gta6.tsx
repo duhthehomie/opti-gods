@@ -19,6 +19,7 @@ import { Gta6HudZones } from "@/components/gta6-hud-zones";
 import { GTA_HUD_ZONES } from "@/lib/framegen-v2";
 import { Gta6StatsPanel } from "@/components/gta6-stats-panel";
 import { PlayStationSetup } from "@/components/gta6-playstation";
+import { reportGta6Stream } from "@/lib/gta6-presence";
 import { setGta6Live } from "@/lib/gta6-keepalive";
 import { playOptimizationActionSound } from "@/lib/action-sound";
 import { cn } from "@/lib/utils";
@@ -140,6 +141,13 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   const [codeOpen, setCodeOpen] = useState(false);
   const [moveHud, setMoveHud] = useState(false);
   const [playing, setPlaying] = useState(false);
+  // Admin panel presence: report while the Xbox stream plays (start, every 45 s, stop).
+  useEffect(() => {
+    if (!playing || platform !== "xbox") return;
+    reportGta6Stream("xbox", "start");
+    const t = window.setInterval(() => reportGta6Stream("xbox", "beat"), 45000);
+    return () => { window.clearInterval(t); reportGta6Stream("xbox", "stop"); };
+  }, [playing, platform]);
   const [streamMs, setStreamMs] = useState(0);
   useEffect(() => {
     if (!playing) { setGta6StreamStart(null); setStreamMs(0); return; }

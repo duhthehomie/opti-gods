@@ -4,6 +4,7 @@ import { gta6PsSearch, gta6PsPlayerStatus, gta6PsPlayerInstall, gta6PsPlayerOpen
 import { guard, logGta6Action, downloadGta6Log, subscribeGta6Errors, getGta6LastError, reportGta6Error } from "@/lib/gta6-errors";
 import { playOptimizationActionSound } from "@/lib/action-sound";
 import { cn } from "@/lib/utils";
+import { reportGta6Stream } from "@/lib/gta6-presence";
 
 /**
  * PlayStation setup for the GTA 6 tab. Working now: finding the console on the
@@ -79,6 +80,14 @@ export function PlayStationSetup({ onBack, fullscreen }: { onBack: () => void; f
   const [player, setPlayer] = useState<PsPlayer | null>(null);
   const [busy, setBusy] = useState<"" | "install" | "start">("");
   const autoStarted = useRef(false);
+  // The player runs in its own window; report presence for the admin panel while this screen is open after a start.
+  const [live, setLive] = useState(false);
+  useEffect(() => {
+    if (!live) return;
+    reportGta6Stream("playstation", "start");
+    const t = window.setInterval(() => reportGta6Stream("playstation", "beat"), 45000);
+    return () => { window.clearInterval(t); reportGta6Stream("playstation", "stop"); };
+  }, [live]);
   const [found, setFound] = useState<PsHost[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
@@ -111,6 +120,7 @@ export function PlayStationSetup({ onBack, fullscreen }: { onBack: () => void; f
       await gta6PsPlayerStart(host, name);
       logGta6Action("PlayStation player started");
       playOptimizationActionSound();
+      setLive(true);
       setStatus({ ok: true, text: "Streaming started in the PlayStation player window." });
     } finally { setBusy(""); }
   });
