@@ -16,7 +16,7 @@ const KEY = "optigods.gta6.ps";
 export function loadPsSaved(): { host: string; name: string } { const v = load(); return { host: v.host, name: v.name }; }
 const HEAD = { fontFamily: "'Bowlby One', 'DM Sans', sans-serif" } as const;
 // Public lookup: type the PSN username, it shows the Account ID already in the right format (ends in =).
-const PSN_ID_SITE = "https://psn.flipscreen.games/";
+const PSN_ID_SITE = "https://pyrosoft.pro/psnid/";
 // Backup: direct download of the newest chiaki-ng Windows installer (stable file name on every release).
 const CHIAKI = "https://github.com/chiaki-ng/chiaki-ng/releases/latest/download/chiaki-ng-win_x64-MSYS2-installer.exe";
 
@@ -199,14 +199,14 @@ export function PlayStationSetup({ onBack, onStream, autoStart, fullscreen }: { 
       </div>
 
       {popup === "account" && (
-        <Popup onClose={() => setPopup(null)} title="Get your PSN Account ID" intro="You only do this once. The ID is not a password and never changes."
+        <Popup onClose={() => setPopup(null)} title="Get your PSN Account ID" intro="You only do this once. The ID is not a password and never changes. A PS5 is not needed for this step, only your PlayStation account."
           heading="Easiest way, 1 minute, no download"
           steps={[
             "Press the red button below. A website opens in your browser.",
-            <>Type your <b>PSN username</b> (the name your friends see) and press Submit. No password needed.</>,
-            <>Copy the <b>Encoded ID</b> it shows. It is 12 characters ending in =, for example FYHpffQQIhE=.</>,
-            "Paste it into the PSN Account ID box here.",
-            <>Nothing found? On your PS5 open Settings → Users and Accounts → Privacy, set <b>who can find you in search</b> to Anyone, try again, then change it back.</>,
+            <>Under Step 1, press <b>Sign in with PlayStation</b>. Sign in on Sony's own page (your password goes to Sony, not to that site).</>,
+            <>After signing in, the page looks blank or says "redirect". That is normal. <b>Click the address bar at the top of your browser and copy the whole address.</b> It starts with https://remoteplay.dl.playstation.net/remoteplay/redirect?code=</>,
+            <>Go back to the first tab. Under Step 2, paste the address into the box and press <b>Get my Account ID</b>. Do this right away, the code expires within moments.</>,
+            <>Copy the Account ID it shows (letters and numbers ending in =) and paste it into the PSN Account ID box here.</>,
           ]}
           warning="Never paste your NPSSO cookie on any website. It is your signed-in session, and anyone with it can act as you on PSN. If you already did, sign out of all devices in your PlayStation account settings and change your password."
           link={{ label: "Open the Account ID website", url: PSN_ID_SITE }}

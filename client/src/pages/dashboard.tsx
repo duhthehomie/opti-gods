@@ -1,3 +1,4 @@
+import { FREE_NATIVE_TWEAK_LIMIT } from "@shared/native-tweak-ids";
 import { startForegroundPolling } from "@/lib/foreground-polling";
 import { getMissingRecommendationIds } from "@/lib/missing-recommendations";
 import { getProValidationActionIds } from "@/lib/pro-validation-actions";
@@ -693,7 +694,7 @@ export default function Dashboard() {
     if (bulkApplying || (native && (!nativeDetectionReady || nativeDetectionError || recommendedApplied)) || proStatusLoading) return;
     if (!isPro) {
       // ProUnlockButton owns the paywall for guests and free users. Do not
-      // silently redirect or consume the 15-tweak allowance from this CTA.
+      // silently redirect or consume the free tweak allowance from this CTA.
       return;
     }
     if (native) {
@@ -829,7 +830,7 @@ export default function Dashboard() {
       .map(([id]) => id));
   const freeAllowedIds = matchedRecommendedIds
     .filter(id => { const saved = readBest15Ids(); return saved.length === 0 || saved.includes(id); })
-    .slice(0, 15);
+    .slice(0, FREE_NATIVE_TWEAK_LIMIT);
   const activeIdsForDisplay = native
     ? getCountedConfirmedIds(allActiveIdsForDisplay, matchedRecommendedIds, isPro)
     : isPro ? allActiveIdsForDisplay : new Set(freeAllowedIds.filter(id => allActiveIdsForDisplay.has(id)));
@@ -866,7 +867,7 @@ export default function Dashboard() {
     : missingRecommendedCount === 0
       ? "Review recommended tweaks"
       : `Apply ${missingRecommendedCount} pending tweaks`;
-  const freeUnavailableCount = Math.max(0, matchedRecommendedIds.length - 15);
+  const freeUnavailableCount = Math.max(0, matchedRecommendedIds.length - FREE_NATIVE_TWEAK_LIMIT);
   const recApplied = native
     ? scoreIds.filter(id => activeIdsForDisplay.has(id)).length
     : scoreIds.filter(id => (tweaks as Record<string, boolean>)[id]).length;
@@ -1176,7 +1177,7 @@ export default function Dashboard() {
               ? native
                 ? "Pick a preset, confirm the warning, and review every compatible Windows result in Applied Tweaks. Script-only choices remain available for the downloadable .bat."
                 : "Select a preset for your downloadable script. Browser mode cannot confirm Windows changes."
-              : "Quick Boost presets require a linked Pro Discord account. Free accounts can enable the best 15 tweaks for their saved system scan."}
+              : "Quick Boost presets require a linked Pro Discord account. Free accounts can enable up to 100 free tweaks for their saved system scan."}
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {QUICK_BOOST_PRESETS.map((preset, i) => {

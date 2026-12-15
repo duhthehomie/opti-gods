@@ -145,7 +145,7 @@ export function WebsiteAppPreview({ path, onNavigate, workspace = false }: {
                     onClick={() => setDialogOpen(true)}
                     className="inline-flex min-h-8 items-center rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-[9px] font-bold text-red-300"
                   >
-                    <Zap className="mr-1.5 h-3 w-3" /> Get 15 Free Tweaks
+                    <Zap className="mr-1.5 h-3 w-3" /> Get 100 Free Tweaks
                   </button>
                   <button
                     type="button"
@@ -284,7 +284,7 @@ export function WebsiteAppPreview({ path, onNavigate, workspace = false }: {
           <DialogHeader>
             <DialogTitle className="font-display text-lg">Windows app required</DialogTitle>
             <DialogDescription className="leading-relaxed text-zinc-400">
-              Browsing is free. Applying tweaks, choosing a power plan, and running optimization require the Windows app. The free download includes 15 free tweaks; Full Optimize requires Pro in the Windows app.
+              Browsing is free. Applying tweaks, choosing a power plan, and running optimization require the Windows app. The free download includes up to 100 free tweaks; Full Optimize requires Pro in the Windows app.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

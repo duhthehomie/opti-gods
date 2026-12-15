@@ -20,7 +20,7 @@ import { join } from "path";
 import { GAME_WHITELIST } from "@shared/game-whitelist";
 import { buildSafePreset, hardwareFromRig, GAME_DETECT_PACK_IDS, EXPERT_TWEAK_IDS, FORBIDDEN_AUTO_TWEAKS, MANUAL_ONLY_TWEAK_IDS, NVIDIA_CAPTURE_PROTECTED_IDS, type PresetHardware, type PresetGoal, type PresetGpuVendor, type PresetOsVersion } from "@shared/preset-builder";
 import { getLatestGhRelease, bustGhCache, GH_CACHE_TTL } from "./github-release";
-import { FREE_NATIVE_TWEAK_LIMIT, NATIVE_TWEAK_ID_SET, selectBestInstantTweaks } from "@shared/native-tweak-ids";
+import { FREE_NATIVE_TWEAK_LIMIT, FREE_INSTANT_TWEAK_ID_SET, selectBestInstantTweaks } from "@shared/native-tweak-ids";
 import { buildSafeWindowsCommandOverride } from "./windows-tweak-commands";
 import { buildNativeBatchCommandFix } from "./native-batch-command-fixes";
 import { PRO_VALIDATION_COMMANDS } from "./pro-validation-commands";
@@ -1955,7 +1955,7 @@ export async function registerRoutes(
   const freeEligibleId = (id: unknown): id is string =>
     trustedTweakId(id) && !EXPERT_TWEAK_IDS.has(id) && !PRO_ONLY_TWEAK_IDS.has(id);
   // Must mirror src-tauri's NATIVE_TWEAKS plus its tiny trusted fallback table.
-  const NATIVE_EXECUTABLE_ALLOWLIST = NATIVE_TWEAK_ID_SET;
+  const NATIVE_EXECUTABLE_ALLOWLIST = FREE_INSTANT_TWEAK_ID_SET;
 
   // Gaming Mode access: every Pro account, plus Discord accounts the admin unlocks.
   // The Windows app asks this before showing the Gaming Mode switch in AI Optimize.
@@ -2048,7 +2048,7 @@ export async function registerRoutes(
     const userId = await allowanceAuth(req);
     if (!userId) return res.status(401).json({ error: "Open this page in the Opti Gods Windows app.", code: "OG-AUTH-001" });
     if (await requirePaidPro(req)) return res.json({ pro: true, used: 0, remaining: null, limit: null });
-    return res.json({ pro: false, ...(await storage.getPerformanceAllowance(userId)), limit: 15 });
+    return res.json({ pro: false, ...(await storage.getPerformanceAllowance(userId)), limit: FREE_NATIVE_TWEAK_LIMIT });
   });
 
   app.post("/api/device/link", async (req, res) => {
@@ -2118,7 +2118,7 @@ export async function registerRoutes(
     }
     if (req.body?.mode === "best" && req.body?.preview === true && !isPro) {
       const activeIds = await storage.getConsumedPerformanceTweakIds(userId);
-      return res.json({ pro: false, idempotencyKey: key, authorizedIds: Array.from(new Set(ids)), activeIds, ...(await storage.getPerformanceAllowance(userId)), limit: 15 });
+      return res.json({ pro: false, idempotencyKey: key, authorizedIds: Array.from(new Set(ids)), activeIds, ...(await storage.getPerformanceAllowance(userId)), limit: FREE_NATIVE_TWEAK_LIMIT });
     }
     // The free/native path is deliberately bounded. Pro receives the complete
     // hardware-compatible core preset, which can exceed 128 app tweaks.

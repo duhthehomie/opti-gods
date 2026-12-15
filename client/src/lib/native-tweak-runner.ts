@@ -1,4 +1,5 @@
 import { backupTweakState } from "./tweak-state-backup";
+import { getProStatus } from "@/lib/pro-status";
 import { apiUrl } from "@/lib/api-base";
 import { readRegistryAppliedState } from "@/lib/tweak-readback";
 import { applyTweak, cancelNvidiaPresetImport, createRestorePoint, detectAppliedTweaks, getNativeAuthToken, getRecordedAppliedTweaks, importNvidiaPreset, isNative, listenScriptTweakProgress, resetNvidiaPresetImportCancel, runTrustedScriptTweak } from "@/lib/tauri-bridge";
@@ -8,7 +9,7 @@ import { getNativeAuthHeaders, getPersistentDeviceId, PRO_SESSION_KEY } from "@/
 import { NATIVE_RESTORE_CREATED_KEY } from "@/lib/native-readiness";
 import { getCompatibilitySkipMessage } from "@/lib/tweak-run-outcome";
 import { NVIDIA_PRESET_REQUEUE_RELEASE_KEY, NVIDIA_UI_RELEASE_KEY_PREFIX } from "@/lib/nvidia-preset-eligibility";
-import { FREE_NATIVE_TWEAK_LIMIT, NATIVE_TWEAK_ID_SET } from "@shared/native-tweak-ids";
+import { FREE_NATIVE_TWEAK_LIMIT, FREE_EXTRA_TWEAK_ID_SET, FREE_INSTANT_TWEAK_ID_SET, NATIVE_TWEAK_ID_SET } from "@shared/native-tweak-ids";
 import { NVIDIA_CAPTURE_PROTECTED_IDS } from "@shared/preset-builder";
 import { boundedWindowsRead } from "@/lib/applied-tweak-state";
 import { getWindowsProcessCount } from "@/lib/tauri-bridge";
@@ -230,6 +231,7 @@ export function recordScriptTweakResult(
 }
 
 export function isScriptOnlyTweakId(id: string): boolean {
+  if (!getProStatus() && FREE_EXTRA_TWEAK_ID_SET.has(id)) return false; // free members run these through a server ticket, not the Pro script runner
   return !NATIVE_TWEAK_ID_SET.has(id) && !SCRIPT_ONLY_EXCLUDED_IDS.has(id);
 }
 
@@ -574,7 +576,7 @@ async function applyTweakBatchInternal(
           // Keep the hardware filter in force for the free path too. The
           // previous code replaced compatibleIds with every native ID, which
           // reintroduced GTX 1060 entries after the first filter.
-          queuedIds = compatibleIds.filter(id => NATIVE_TWEAK_ID_SET.has(id)).slice(0, FREE_NATIVE_TWEAK_LIMIT);
+          queuedIds = compatibleIds.filter(id => FREE_INSTANT_TWEAK_ID_SET.has(id)).slice(0, FREE_NATIVE_TWEAK_LIMIT);
         } else {
           queuedIds = compatibleIds;
         }
@@ -716,7 +718,7 @@ async function applyTweakBatchInternal(
   // may already occupy allowance slots, and Best 15 must report each ticket
   // result (rather than silently omitting IDs).
   const entitledIds = native
-    ? allowance.pro ? pendingIds : pendingIds.filter(id => NATIVE_TWEAK_ID_SET.has(id))
+    ? allowance.pro ? pendingIds : pendingIds.filter(id => FREE_INSTANT_TWEAK_ID_SET.has(id))
     : allowance.pro
       ? pendingIds
       : pendingIds.slice(0, Math.max(0, allowance.remaining ?? 0));
@@ -729,7 +731,7 @@ async function applyTweakBatchInternal(
   const reconcileConfirmedIds = async () => {
     if (allowance.pro || !windowsDetectedIds.length) return;
     for (const id of windowsDetectedIds) {
-      if (!NATIVE_TWEAK_ID_SET.has(id)) continue;
+      if (!FREE_INSTANT_TWEAK_ID_SET.has(id)) continue;
       try {
         await reconcileConfirmedNativeTweak(id);
       } catch (error) {

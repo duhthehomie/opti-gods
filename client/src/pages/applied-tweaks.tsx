@@ -16,7 +16,7 @@ import {
   recoverStuckNativeTweakRun,
   runScriptOnlyTweak,
 } from "@/lib/native-tweak-runner";
-import { FREE_NATIVE_TWEAK_LIMIT, NATIVE_TWEAK_ID_SET } from "@shared/native-tweak-ids";
+import { FREE_NATIVE_TWEAK_LIMIT, FREE_INSTANT_TWEAK_ID_SET } from "@shared/native-tweak-ids";
 import { useOptimizationStore } from "@/store/use-optimization-store";
 import { getTweakMeta } from "@/lib/tweak-registry";
 import { getHardwareAwareTweakTitle, getTweakCompatibility } from "@/lib/tweak-compatibility";
@@ -428,7 +428,7 @@ export default function AppliedTweaksPage() {
       const hardwareSkippedIds = recoverable.filter(id => !isNvidiaAction(id) && !getTweakCompatibility(id).ok);
       const nativeUnsupportedIds = recoverable.filter(id =>
         (!getTweakMeta(id) && !isNvidiaAction(id))
-        || (!NATIVE_TWEAK_ID_SET.has(id) && !isNvidiaAction(id) && !isScriptOnlyTweakId(id)),
+        || (!FREE_INSTANT_TWEAK_ID_SET.has(id) && !isNvidiaAction(id) && !isScriptOnlyTweakId(id)),
       );
       let initialSkippedIds = Array.from(new Set([...queuedSkippedIds, ...hardwareSkippedIds, ...nativeUnsupportedIds]));
       const initialSkippedMessages: Record<string, string> = { ...(queuedOptions.initialSkippedMessages ?? {}) };
@@ -481,13 +481,13 @@ export default function AppliedTweaksPage() {
          if (entitlement.pro === false) {
           const allowanceCandidates = executable;
           executable = allowanceCandidates
-            .filter(id => NATIVE_TWEAK_ID_SET.has(id))
+            .filter(id => FREE_INSTANT_TWEAK_ID_SET.has(id))
             .slice(0, FREE_NATIVE_TWEAK_LIMIT);
           const allowed = new Set(executable);
           const limitedIds = allowanceCandidates.filter(id => !allowed.has(id));
           initialSkippedIds = Array.from(new Set([...initialSkippedIds, ...limitedIds]));
           for (const id of limitedIds) {
-            initialSkippedMessages[id] = NATIVE_TWEAK_ID_SET.has(id)
+            initialSkippedMessages[id] = FREE_INSTANT_TWEAK_ID_SET.has(id)
               ? `The free instant-apply limit is ${FREE_NATIVE_TWEAK_LIMIT}; this tweak was not run.`
               : isNvidiaAction(id)
                 ? "The NVIDIA profile preset requires Pro and was not imported."
@@ -556,7 +556,7 @@ export default function AppliedTweaksPage() {
      runItems
        .filter(item => item.status === "queued" || item.status === "running" || item.status === "stopped")
        .map(item => item.id)
-       .filter(id => (NATIVE_TWEAK_ID_SET.has(id) || isNvidiaAction(id) || isScriptOnlyTweakId(id)) && (isNvidiaAction(id) || getTweakCompatibility(id).ok)),
+       .filter(id => (FREE_INSTANT_TWEAK_ID_SET.has(id) || isNvidiaAction(id) || isScriptOnlyTweakId(id)) && (isNvidiaAction(id) || getTweakCompatibility(id).ok)),
    ));
    const retryStuckAvailable = runIsStuck || runItems.some(item => item.status === "stopped");
   const failedIds = Array.from(new Set(
@@ -636,7 +636,7 @@ export default function AppliedTweaksPage() {
         (latest?.items ?? [])
           .filter(item => item.status === "stopped" || item.status === "queued" || item.status === "running")
           .map(item => item.id)
-          .filter(id => (NATIVE_TWEAK_ID_SET.has(id) || isNvidiaAction(id) || isScriptOnlyTweakId(id)) && (isNvidiaAction(id) || getTweakCompatibility(id).ok)),
+          .filter(id => (FREE_INSTANT_TWEAK_ID_SET.has(id) || isNvidiaAction(id) || isScriptOnlyTweakId(id)) && (isNvidiaAction(id) || getTweakCompatibility(id).ok)),
       ));
       if (!ids.length) {
         toast({ title: "No compatible stuck tweaks to retry", description: "Review the Skipped tab for items that need a different fix." });

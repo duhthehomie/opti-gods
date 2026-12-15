@@ -1423,7 +1423,7 @@ export class DatabaseStorage implements IStorage {
   }
 
   async getPerformanceAllowance(discordUserId: string): Promise<{ used: number; remaining: number }> {
-    // Keep the displayed 15-slot count honest after a renderer or network
+    // Keep the displayed free-slot count honest after a renderer or network
     // crash. An in-flight native ticket is protected until its result arrives
     // or the ticket's own 15-minute recovery window expires.
     await this.reclaimExpiredPerformanceReservations(discordUserId);
@@ -1433,7 +1433,7 @@ export class DatabaseStorage implements IStorage {
         sql`${performanceTweakAllowance.status} IN ('consumed','reserved')`,
       ));
     const used = row?.used ?? 0;
-    return { used, remaining: Math.max(0, 15 - used) };
+    return { used, remaining: Math.max(0, FREE_NATIVE_TWEAK_LIMIT - used) };
   }
 
   async getConsumedPerformanceTweakIds(discordUserId: string): Promise<string[]> {

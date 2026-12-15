@@ -1,3 +1,4 @@
+import { FREE_NATIVE_TWEAK_LIMIT } from "@shared/native-tweak-ids";
 import { getMissingRecommendationIds } from "@/lib/missing-recommendations";
 import { getProValidationActionIds } from "@/lib/pro-validation-actions";
 import { authorizeHardwarePreset } from "@/lib/hardware-preset";
@@ -395,7 +396,7 @@ export default function TweaksPage() {
       const value = JSON.parse(localStorage.getItem(BEST_15_IDS_KEY) || "[]");
       if (!Array.isArray(value)) return [] as string[];
       const knownIds = new Set(TWEAK_REGISTRY.map(tweak => tweak.id));
-      return Array.from(new Set(value.filter((id): id is string => typeof id === "string" && knownIds.has(id)))).slice(0, 15);
+      return Array.from(new Set(value.filter((id): id is string => typeof id === "string" && knownIds.has(id)))).slice(0, FREE_NATIVE_TWEAK_LIMIT);
     } catch {
       return [] as string[];
     }
@@ -404,7 +405,7 @@ export default function TweaksPage() {
     ? getEligibleSmartRecommendationIds(
         Array.from(smartRecs.ids),
         id => getTweakCompatibility(id).ok,
-      ).filter(id => TWEAK_REGISTRY.some(tweak => tweak.id === id)).slice(0, 15)
+      ).filter(id => TWEAK_REGISTRY.some(tweak => tweak.id === id)).slice(0, FREE_NATIVE_TWEAK_LIMIT)
     : [];
   const best15Ids = serverBest15Ids.length > 0 ? serverBest15Ids : fallbackBest15Ids;
   const best15IdSignature = best15Ids.join("|");
@@ -420,7 +421,7 @@ export default function TweaksPage() {
     if (isPro || !accessReady) return;
     const store = useOptimizationStore.getState();
     const selected = Object.entries(store.tweaks).filter(([, enabled]) => enabled).map(([id]) => id);
-    const allowed = best15IdSet.size > 0 ? best15IdSet : new Set(selected.slice(0, 15));
+    const allowed = best15IdSet.size > 0 ? best15IdSet : new Set(selected.slice(0, FREE_NATIVE_TWEAK_LIMIT));
     if (selected.some(id => !allowed.has(id))) {
       store.setAllTweaks(Object.fromEntries(
         Object.keys(store.tweaks).map(id => [id, allowed.has(id) && Boolean(store.tweaks[id])]),
@@ -514,7 +515,7 @@ export default function TweaksPage() {
     .filter(([, enabled]) => enabled)
     .map(([id]) => id)
     .filter(id => isPro || best15IdSet.size === 0 || best15IdSet.has(id))
-    .slice(0, isPro ? TWEAK_REGISTRY.length : 15);
+    .slice(0, isPro ? TWEAK_REGISTRY.length : FREE_NATIVE_TWEAK_LIMIT);
   const runSelected = async () => {
     setConfirmApply(false);
     if (!selectedIds.length) return;
@@ -525,14 +526,14 @@ export default function TweaksPage() {
         const approval = await authorizeHardwarePreset();
         allowedIds = approval.authorizedIds.filter(id =>
           id !== NVIDIA_PRESET_ACTION_ID && getTweakCompatibility(id).ok,
-        ).slice(0, 15);
+        ).slice(0, FREE_NATIVE_TWEAK_LIMIT);
         localStorage.setItem(BEST_15_IDS_KEY, JSON.stringify(allowedIds));
         if (selectedIds.length === best15Ids.length && best15Ids.every(id => selectedIds.includes(id))) {
           requestedIds = allowedIds;
         }
       }
       const allowed = new Set(allowedIds);
-      const safeIds = isPro ? selectedIds : requestedIds.filter(id => allowed.has(id)).slice(0, 15);
+      const safeIds = isPro ? selectedIds : requestedIds.filter(id => allowed.has(id)).slice(0, FREE_NATIVE_TWEAK_LIMIT);
       if (!safeIds.length) return;
       const result = await applyTweakBatch(safeIds);
       // Native mode navigates to the live runner. Browser mode still reports
@@ -620,7 +621,7 @@ export default function TweaksPage() {
                 ? activeTab === "all"
                   ? `${visibleSections.length} section${visibleSections.length !== 1 ? "s" : ""} matched to your hardware.`
                   : `${visibleSections.length} section${visibleSections.length !== 1 ? "s" : ""} in the ${TABS.find(t => t.id === activeTab)?.label} category.`
-                : `Showing up to ${Math.min(best15.length, 15)} hardware-matched tweaks. Full Tweaks is locked on Free.`}
+                : `Showing up to ${Math.min(best15.length, FREE_NATIVE_TWEAK_LIMIT)} hardware-matched tweaks. Full Tweaks is locked on Free.`}
             </p>
           </div>
           <div className="flex gap-2 flex-wrap">
@@ -686,7 +687,7 @@ export default function TweaksPage() {
               <div className="flex items-center gap-2">
                 <Zap className="w-4 h-4 text-red-400" />
                 <h2 className="text-sm font-black uppercase tracking-wider text-white">
-                  {isPro ? matchedProIds.length : Math.min(best15.length, 15)} tweaks match this PC
+                  {isPro ? matchedProIds.length : Math.min(best15.length, FREE_NATIVE_TWEAK_LIMIT)} tweaks match this PC
                 </h2>
               </div>
               <p className="mt-1 text-xs text-zinc-400">
@@ -697,8 +698,8 @@ export default function TweaksPage() {
                       ? "Could not verify applied tweaks, so the missing count is unavailable."
                       : `${missingMatchedIds.length} compatible tweaks are still missing. Already-applied Windows changes are excluded.`
                   : best15ServerAuthorized
-                    ? "Free access is limited to the 15 server-authorized picks below. Full Tweaks requires Pro."
-                    : "Only a 15-tweak hardware-matched preview is shown. Load a server-authorized Best 15 from the dashboard to apply free changes. Full Tweaks requires Pro."}
+                    ? "Free access is limited to the 100 server-authorized picks below. Full Tweaks requires Pro."
+                    : "Only a hardware-matched preview of up to 100 tweaks is shown. Load your server-authorized free tweaks from the dashboard to apply free changes. Full Tweaks requires Pro."}
               </p>
             </div>
             {isPro ? (
@@ -739,7 +740,7 @@ export default function TweaksPage() {
               <div>
                 <div className="flex items-center gap-2">
                   <Target className="w-4 h-4 text-red-400" />
-                  <h2 className="text-sm font-black text-white">Your Best 15</h2>
+                  <h2 className="text-sm font-black text-white">Your Free Tweaks</h2>
                   <span className="rounded bg-red-500/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-red-300 border border-red-500/30">
                     Hardware matched
                   </span>
@@ -748,8 +749,8 @@ export default function TweaksPage() {
                   {isPro
                     ? "These are the hardware-matched recommendations for this PC. Open any one to review its toggle."
                     : best15ServerAuthorized
-                      ? "These are the 15 server-authorized picks for this PC. Select only from this list; Windows changes still require server authorization."
-                      : "This is a hardware-matched preview. To apply Free tweaks, load the server-authorized Best 15 from the dashboard after scanning."}
+                      ? "These are the server-authorized free picks (up to 100) for this PC. Select only from this list; Windows changes still require server authorization."
+                      : "This is a hardware-matched preview. To apply Free tweaks, load your server-authorized free tweaks from the dashboard after scanning."}
                 </p>
               </div>
             </div>

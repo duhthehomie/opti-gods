@@ -12,7 +12,7 @@ export default function WebsiteDownload() {
       <section className="w-full space-y-5 rounded-2xl border border-red-500/20 bg-zinc-950 p-6" data-testid="website-download">
         <h1 className="text-2xl font-bold">Download Opti Gods</h1>
         <p className="text-sm text-zinc-400">
-          Get the latest Windows installer. Free download · Includes 15 free tweaks.
+          Get the latest Windows installer. Free download · Includes up to 100 free tweaks.
         </p>
         <p className="text-xs text-zinc-500" role="status">
           {isError

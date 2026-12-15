@@ -3,7 +3,7 @@ import { getTweakCompatibility } from "@/lib/tweak-compatibility";
 import { TWEAK_REGISTRY, getTweakMeta } from "@/lib/tweak-registry";
 import { isNvidiaAction, isScriptOnlyTweakId } from "@/lib/native-tweak-runner";
 import { readNotApplicableTweakIds } from "@/lib/not-applicable-tweaks";
-import { NATIVE_TWEAK_ID_SET } from "@shared/native-tweak-ids";
+import { FREE_NATIVE_TWEAK_LIMIT, FREE_INSTANT_TWEAK_ID_SET, NATIVE_TWEAK_ID_SET } from "@shared/native-tweak-ids";
 import { RETIRED_TWEAK_IDS, RUNTIME_ONLY_TWEAK_IDS } from "@shared/retired-tweak-ids";
 import { BEST_15_IDS_KEY } from "@/lib/queryClient";
 import { detectInstalledGames, isNative } from "@/lib/tauri-bridge";
@@ -50,7 +50,7 @@ export function useInstalledProfileGameIds(): { ids: string[]; error: string | n
 /** Same test the run page uses before marking a tweak "no trusted batch action". */
 export function hasRunnableWindowsAction(id: string): boolean {
   if (isNvidiaAction(id)) return true;
-  return Boolean(getTweakMeta(id)) && (NATIVE_TWEAK_ID_SET.has(id) || isScriptOnlyTweakId(id));
+  return Boolean(getTweakMeta(id)) && (FREE_INSTANT_TWEAK_ID_SET.has(id) || isScriptOnlyTweakId(id));
 }
 
 /**
@@ -72,7 +72,7 @@ export function getScoredRecommendationIds(recIds: Iterable<string>, nvidiaPrese
       id => id === NVIDIA_PRESET_ID ? nvidiaPresetEligible : getTweakCompatibility(id).ok,
     ),
     ...(nvidiaPresetEligible && getTweakCompatibility(NVIDIA_MSI_PRO_ID).ok ? [NVIDIA_MSI_PRO_ID] : []),
-    // Last, so installed game profiles never shift the free 15-tweak allowance.
+    // Last, so installed game profiles never shift the free tweak allowance.
     ...installedProfileGameIds.filter(id => PROFILE_GAME_IDS.includes(id) && REGISTRY_IDS.has(id) && getTweakCompatibility(id).ok),
   ].filter(id => !isNeverApplicableHere(id, notApplicable))));
 }
@@ -107,10 +107,10 @@ export function readBest15Ids(): string[] {
   }
 }
 
-/** Free users are scored only on their 15 allowed tweaks; Pro on everything confirmed. */
+/** Free users are scored only on their allowed free tweaks; Pro on everything confirmed. */
 export function getCountedConfirmedIds(confirmed: Set<string>, scoredIds: readonly string[], isPro: boolean): Set<string> {
   if (isPro) return confirmed;
   const saved = readBest15Ids();
-  const freeAllowed = scoredIds.filter(id => saved.length === 0 || saved.includes(id)).slice(0, 15);
+  const freeAllowed = scoredIds.filter(id => saved.length === 0 || saved.includes(id)).slice(0, FREE_NATIVE_TWEAK_LIMIT);
   return new Set(freeAllowed.filter(id => confirmed.has(id)));
 }

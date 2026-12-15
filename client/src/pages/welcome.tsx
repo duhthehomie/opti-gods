@@ -323,7 +323,7 @@ export default function Welcome() {
                     className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-zinc-500 hover:text-zinc-300 text-xs font-semibold tracking-wide transition-colors hover:bg-white/4"
                   >
                     <Eye className="w-3.5 h-3.5" />
-                    Browse tweaks without signing in
+                    Browse tweaks without signing in (use the free tweaks)
                   </button>
 
                   <div className="pt-1 flex items-start gap-2 text-[10px] text-zinc-600 leading-relaxed">

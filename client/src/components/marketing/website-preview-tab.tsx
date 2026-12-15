@@ -129,7 +129,7 @@ function BrowserHardwarePreview({ onApply }: Pick<PreviewTabProps, "onApply">) {
       <div className="rounded-lg border border-red-500/20 p-3"><p className="text-lg font-bold text-red-300" data-testid="preview-catalog-count">{total}</p><p className="text-[10px] text-zinc-400">Unique tweaks in the full catalog—not all are compatible with every PC.</p></div>
       <div className="rounded-lg border border-white/10 p-3"><p className="text-xs font-bold">Your compatible Full Optimize count</p><p className="mt-1 text-[10px] text-zinc-400">Calculated after a validated Windows scan. The browser cannot verify your exact CPU, installed RAM, VRAM, or Windows build, so no personal total is guessed here.</p></div>
     </div>
-    <p className="text-[10px] text-zinc-400">Free Windows download: 15 free tweaks. Pro: the full compatible preset after your Windows scan.</p>
+    <p className="text-[10px] text-zinc-400">Free Windows download: up to 100 free tweaks. Pro: the full compatible preset after your Windows scan.</p>
     <button type="button" className={action} onClick={onApply}>Full Optimize · Get the Windows app</button>
   </section>;
 }
@@ -150,7 +150,7 @@ function ReleasePreview() {
     <section className={`${panel} space-y-3`}>
       <h3 className="text-sm font-bold">Software Updates</h3>
       <p className="text-xs text-zinc-400">{data ? `Latest GitHub release: v${data.latestVersion}` : isError ? "Release details unavailable. The download link checks for the latest installer." : "Checking GitHub…"}</p>
-      <p className="text-[10px] text-zinc-500">Free Windows download · Includes 15 free tweaks. No installed app is detected or updated in this preview.</p>
+      <p className="text-[10px] text-zinc-500">Free Windows download · Includes up to 100 free tweaks. No installed app is detected or updated in this preview.</p>
       <a className={`${action} inline-flex`} href={apiUrl("/api/download/latest")}>Download for Windows</a>
     </section>
   );
@@ -202,7 +202,7 @@ export function WebsitePreviewTab({ path, onNavigate, onApply }: PreviewTabProps
         <p className="text-xs text-zinc-400">Get help, report a problem, or ask about Opti Gods.</p>
         <a href={DISCORD_INVITE} target="_blank" rel="noreferrer" className={`${button} inline-flex`}>Open Discord support</a>
         <a href={buildSupportMailto()} className={`${button} ml-2 inline-flex`}>Email support</a>
-        <details className="text-[10px] text-zinc-400"><summary className="cursor-pointer text-zinc-200">Can I try the app for free?</summary><p className="mt-2">Yes. The free Windows download includes 15 free tweaks.</p></details>
+        <details className="text-[10px] text-zinc-400"><summary className="cursor-pointer text-zinc-200">Can I try the app for free?</summary><p className="mt-2">Yes. The free Windows download includes up to 100 free tweaks.</p></details>
       </section>;
       break;
     case "/updates":
@@ -212,7 +212,7 @@ export function WebsitePreviewTab({ path, onNavigate, onApply }: PreviewTabProps
       content = <section className={`${panel} space-y-3`}>
         <h3 className="text-sm font-bold">Account</h3>
         <p className="text-xs text-zinc-400">Account preview · no personal account loaded.</p>
-        <dl className="space-y-2 text-[10px] text-zinc-400"><div><dt className="text-zinc-200">Discord account</dt><dd>Sign in inside the app to view your profile.</dd></div><div><dt className="text-zinc-200">Free access</dt><dd>15 free tweaks included with the Windows download.</dd></div><div><dt className="text-zinc-200">Pro status</dt><dd>Not checked in this preview.</dd></div></dl>
+        <dl className="space-y-2 text-[10px] text-zinc-400"><div><dt className="text-zinc-200">Discord account</dt><dd>Sign in inside the app to view your profile.</dd></div><div><dt className="text-zinc-200">Free access</dt><dd>Up to 100 free tweaks included with the Windows download.</dd></div><div><dt className="text-zinc-200">Pro status</dt><dd>Not checked in this preview.</dd></div></dl>
         <button type="button" className={button} onClick={() => onNavigate("/support")}>Browse support</button>
       </section>;
       break;
