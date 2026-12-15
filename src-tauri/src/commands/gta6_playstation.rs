@@ -74,6 +74,126 @@ pub async fn gta6_ps_search(address: Option<String>) -> Result<Vec<PsHost>, Stri
     }).await.map_err(|e| format!("Discovery worker failed: {e}"))?
 }
 
+// ─── PlayStation player (chiaki-ng, free open-source Remote Play) ───────────────
+// Opti Gods downloads the portable player once, opens it for the one-time pairing, and afterwards starts the
+// stream directly. The picture is shown in the player's own window.
+
+#[derive(Serialize)]
+pub struct PsPlayer { pub installed: bool, pub paired: bool }
+
+#[cfg(windows)]
+fn player_dir() -> std::path::PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA").unwrap_or_else(|| "C:\\Users\\Public".into());
+    std::path::PathBuf::from(base).join("OptiGods").join("chiaki-ng")
+}
+
+#[cfg(windows)]
+fn find_player_exe(dir: &std::path::Path, depth: u32) -> Option<std::path::PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut folders = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() { folders.push(path); }
+        else if path.file_name().and_then(|n| n.to_str()).map(|n| n.eq_ignore_ascii_case("chiaki-ng.exe")).unwrap_or(false) { return Some(path); }
+    }
+    if depth == 0 { return None; }
+    folders.into_iter().find_map(|d| find_player_exe(&d, depth - 1))
+}
+
+#[cfg(windows)]
+fn hidden(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW)
+}
+
+/// Whether the player is downloaded and whether a console is already paired in it (the player keeps its
+/// registered consoles in the current user's registry, so pairing is needed only once).
+#[tauri::command]
+pub fn gta6_ps_player_status() -> PsPlayer {
+    #[cfg(windows)]
+    {
+        let installed = find_player_exe(&player_dir(), 3).is_some();
+        let mut cmd = std::process::Command::new("reg");
+        cmd.args(["query", "HKCU\\Software\\Chiaki\\Chiaki", "/s"]);
+        let paired = hidden(&mut cmd).output().map(|o| String::from_utf8_lossy(&o.stdout).contains("registered_hosts")).unwrap_or(false);
+        PsPlayer { installed, paired }
+    }
+    #[cfg(not(windows))]
+    { PsPlayer { installed: false, paired: false } }
+}
+
+/// Downloads the newest portable chiaki-ng from its GitHub releases and unpacks it for this Windows user.
+#[tauri::command]
+pub async fn gta6_ps_player_install() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        tokio::task::spawn_blocking(move || {
+            let dir = player_dir();
+            std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create the player folder: {e}"))?;
+            let script = format!(
+                "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; \
+                 $rel=Invoke-RestMethod -Uri 'https://api.github.com/repos/streetpea/chiaki-ng/releases/latest' -Headers @{{'User-Agent'='OptiGods'}}; \
+                 $asset=$rel.assets | Where-Object {{ $_.name -like 'chiaki-ng-win_x64-MSYS2-portable-*.zip' }} | Select-Object -First 1; \
+                 if(-not $asset){{ throw 'The player download was not found on GitHub.' }}; \
+                 $zip=Join-Path $env:TEMP 'optigods-chiaki-ng.zip'; Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing; \
+                 Expand-Archive -Path $zip -DestinationPath '{}' -Force; Remove-Item $zip -Force",
+                dir.display().to_string().replace('\'', "''"));
+            let mut cmd = std::process::Command::new("powershell");
+            cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script]);
+            let out = hidden(&mut cmd).output().map_err(|e| format!("Could not start the player download: {e}"))?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr);
+                return Err(format!("The player download failed: {}", err.lines().next().unwrap_or("unknown error")));
+            }
+            if find_player_exe(&dir, 3).is_none() { return Err("The player downloaded but chiaki-ng.exe was not found inside it.".to_string()); }
+            Ok(())
+        }).await.map_err(|e| format!("Player download worker failed: {e}"))?
+    }
+    #[cfg(not(windows))]
+    { Err("The PlayStation player is available in the Windows app.".to_string()) }
+}
+
+/// Opens the player so the console can be registered once.
+#[tauri::command]
+pub fn gta6_ps_player_open() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let exe = find_player_exe(&player_dir(), 3).ok_or("The player is not installed yet.")?;
+        std::process::Command::new(&exe).current_dir(exe.parent().unwrap_or(&player_dir())).spawn().map_err(|e| format!("Could not open the player: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    { Err("The PlayStation player is available in the Windows app.".to_string()) }
+}
+
+/// Starts the stream for a console that is already paired.
+#[tauri::command]
+pub async fn gta6_ps_player_start(host: String, nickname: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        tokio::task::spawn_blocking(move || {
+            let exe = find_player_exe(&player_dir(), 3).ok_or("The player is not installed yet.")?;
+            let host = host.trim().to_string();
+            if host.parse::<IpAddr>().is_err() { return Err("Enter your PlayStation's IP address first.".to_string()); }
+            let nickname = nickname.trim().to_string();
+            if nickname.is_empty() { return Err("Press Search once so Opti Gods knows your PlayStation's name.".to_string()); }
+            let mut child = std::process::Command::new(&exe)
+                .current_dir(exe.parent().unwrap_or(&player_dir()))
+                .args(["stream", nickname.as_str(), host.as_str()])
+                .spawn().map_err(|e| format!("Could not start the player: {e}"))?;
+            // A player that closes within a few seconds did not start the stream (unknown console name or not paired).
+            std::thread::sleep(Duration::from_secs(5));
+            match child.try_wait() {
+                Ok(Some(status)) => Err(format!("The player closed right away (exit {}). Pair this PlayStation again, then press Start streaming.", status.code().unwrap_or(-1))),
+                _ => Ok(()),
+            }
+        }).await.map_err(|e| format!("Player start worker failed: {e}"))?
+    }
+    #[cfg(not(windows))]
+    { let _ = (host, nickname); Err("The PlayStation player is available in the Windows app.".to_string()) }
+}
+
 /// GTA 6 tab Gaming Mode: tells the Gaming Mode agent to treat the Opti Gods window as the game.
 #[tauri::command]
 pub fn gta6_gaming_focus(on: bool) -> Result<(), String> {

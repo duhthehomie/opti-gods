@@ -1099,6 +1099,11 @@ export const listenGta6LayerError = (h: (msg: string) => void) => tauriListen<st
 
 export type PsHost = { address: string; name: string; kind: string; state: string };
 export const gta6PsSearch = (address?: string) => invoke<PsHost[]>("gta6_ps_search", { address: address ?? null });
+export type PsPlayer = { installed: boolean; paired: boolean };
+export const gta6PsPlayerStatus = () => invoke<PsPlayer>("gta6_ps_player_status");
+export const gta6PsPlayerInstall = () => invoke<void>("gta6_ps_player_install");
+export const gta6PsPlayerOpen = () => invoke<void>("gta6_ps_player_open");
+export const gta6PsPlayerStart = (host: string, nickname: string) => invoke<void>("gta6_ps_player_start", { host, nickname });
 export const gta6GamingFocus = (on: boolean) => invoke<void>("gta6_gaming_focus", { on });
 /** GTA 6 Uncapped mode: active = this run started with screen sync off; wanted = saved for the next start. */
 export type Gta6UncappedStatus = { active: boolean; wanted: boolean };

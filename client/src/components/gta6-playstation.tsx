@@ -1,6 +1,6 @@
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ArrowLeft, ExternalLink, HelpCircle, Search, X } from "lucide-react";
-import { gta6PsSearch, openExternal, type PsHost } from "@/lib/tauri-bridge";
+import { gta6PsSearch, gta6PsPlayerStatus, gta6PsPlayerInstall, gta6PsPlayerOpen, gta6PsPlayerStart, openExternal, type PsHost, type PsPlayer } from "@/lib/tauri-bridge";
 import { guard, logGta6Action, downloadGta6Log, subscribeGta6Errors, getGta6LastError, reportGta6Error } from "@/lib/gta6-errors";
 import { playOptimizationActionSound } from "@/lib/action-sound";
 import { cn } from "@/lib/utils";
@@ -18,10 +18,10 @@ const PSN_ID_SITE = "https://psn.flipscreen.games/";
 // Backup: direct download of the newest chiaki-ng Windows installer (stable file name on every release).
 const CHIAKI = "https://github.com/chiaki-ng/chiaki-ng/releases/latest/download/chiaki-ng-win_x64-MSYS2-installer.exe";
 
-interface Saved { host: string; accountId: string }
+interface Saved { host: string; accountId: string; name: string }
 function load(): Saved {
-  try { const v = JSON.parse(localStorage.getItem(KEY) ?? ""); if (v && typeof v.host === "string") return { host: v.host, accountId: String(v.accountId ?? "") }; } catch { /* none saved */ }
-  return { host: "", accountId: "" };
+  try { const v = JSON.parse(localStorage.getItem(KEY) ?? ""); if (v && typeof v.host === "string") return { host: v.host, accountId: String(v.accountId ?? ""), name: String(v.name ?? "") }; } catch { /* none saved */ }
+  return { host: "", accountId: "", name: "" };
 }
 
 /** Same look as the update popup: dark card, red "What's included" style list. */
@@ -75,7 +75,10 @@ export function PlayStationSetup({ onBack, fullscreen }: { onBack: () => void; f
   const initial = load();
   const [host, setHost] = useState(initial.host);
   const [accountId, setAccountId] = useState(initial.accountId);
-  const [code, setCode] = useState("");
+  const [name, setName] = useState(initial.name);
+  const [player, setPlayer] = useState<PsPlayer | null>(null);
+  const [busy, setBusy] = useState<"" | "install" | "start">("");
+  const autoStarted = useRef(false);
   const [found, setFound] = useState<PsHost[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
@@ -91,7 +94,7 @@ export function PlayStationSetup({ onBack, fullscreen }: { onBack: () => void; f
       logGta6Action(`PlayStation search finished: ${list.length} found ${list.map(h => `${h.address} ${h.kind} ${h.state}`).join("; ")}`);
       setFound(list);
       const awake = list.filter(h => h.state === "ready");
-      if (list.length) { setHost((awake[0] ?? list[0]).address); }
+      if (list.length) { const pick = awake[0] ?? list[0]; setHost(pick.address); setName(pick.name || ""); persist(pick.address, pick.name || ""); }
       if (awake.length) playOptimizationActionSound();
       else if (list.length) reportGta6Error("search for PlayStation", `${list[0].name || list[0].kind} is in rest mode. Turn it on with the PS button on the controller or console, wait for the home screen, then press Search again.`);
       else { reportGta6Error("search for PlayStation", "No PlayStation answered. It is probably turned off: turn it on with the PS button, wait for the home screen, then press Search again. If it is already on, see the steps in the popup."); setPopup("nohost"); }
@@ -99,17 +102,47 @@ export function PlayStationSetup({ onBack, fullscreen }: { onBack: () => void; f
   });
 
   const accountOk = /^[A-Za-z0-9+/]{11}=$/.test(accountId.trim()) || /^\d{5,20}$/.test(accountId.trim());
-  const pair = () => {
-    logGta6Action("Pair and save pressed");
+  const persist = (h: string, n: string, id = accountId) => localStorage.setItem(KEY, JSON.stringify({ host: h.trim(), accountId: id.trim(), name: n }));
+  const refresh = async () => { try { const raw = await gta6PsPlayerStatus(); const p = { ...raw, paired: raw.paired || localStorage.getItem(KEY + ".paired") === "1" }; setPlayer(p); return p; } catch { return null; } };
+  const start = guard("start PlayStation streaming", async () => {
+    setBusy("start"); setStatus(null);
+    try {
+      logGta6Action(`PlayStation start streaming (${host.trim()}, ${name || "no name"})`);
+      await gta6PsPlayerStart(host, name);
+      logGta6Action("PlayStation player started");
+      playOptimizationActionSound();
+      setStatus({ ok: true, text: "Streaming started in the PlayStation player window." });
+    } finally { setBusy(""); }
+  });
+  const install = guard("install PlayStation player", async () => {
+    setBusy("install"); setStatus(null);
+    try {
+      logGta6Action("PlayStation player download started");
+      await gta6PsPlayerInstall();
+      logGta6Action("PlayStation player installed");
+      playOptimizationActionSound();
+      await refresh();
+    } finally { setBusy(""); }
+  });
+  const pair = guard("pair PlayStation", async () => {
     if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(host.trim())) return setStatus({ ok: false, text: "Enter your PlayStation's IP address, or press Search." });
-    if (!accountOk) return setStatus({ ok: false, text: "The PSN Account ID looks wrong. Press Get Account ID for the steps." });
-    if (!/^\d{8}$/.test(code.trim())) return setStatus({ ok: false, text: "The pairing code is exactly 8 digits. Press the ? next to it for the steps." });
-    localStorage.setItem(KEY, JSON.stringify({ host: host.trim(), accountId: accountId.trim() }));
-    setCode("");
-    logGta6Action("PlayStation host and Account ID saved");
-    setStatus({ ok: true, text: "Host and Account ID saved on this PC. The 8-digit code was checked but not sent: linking to the console and streaming are not built yet, so there is nothing to pair with." });
-  };
-  const remove = () => { logGta6Action("PlayStation details deleted"); localStorage.removeItem(KEY); setHost(""); setAccountId(""); setCode(""); setFound(null); setStatus({ ok: true, text: "Saved PlayStation details removed from this PC." }); };
+    if (!accountOk) return setStatus({ ok: false, text: "The PSN Account ID looks wrong. Press Get Account ID." });
+    persist(host, name);
+    try { await navigator.clipboard.writeText(accountId.trim()); } catch { /* clipboard unavailable */ }
+    logGta6Action("PlayStation pairing: player opened, Account ID copied");
+    await gta6PsPlayerOpen();
+    setStatus({ ok: true, text: `Player opened. Press Register, paste the Account ID (already copied), enter host ${host.trim()} and the 8-digit code from your PS5 (Settings, System, Remote Play, Link Device). This is needed only once.` });
+  });
+  const remove = () => { logGta6Action("PlayStation details deleted"); localStorage.removeItem(KEY); localStorage.removeItem(KEY + ".paired"); setHost(""); setAccountId(""); setName(""); setFound(null); setStatus({ ok: true, text: "Saved PlayStation details removed from this PC." }); };
+
+  // Opening PlayStation again after pairing starts the stream by itself.
+  useEffect(() => {
+    void refresh().then(p => {
+      if (!p || autoStarted.current) return;
+      const saved = load();
+      if (p.installed && p.paired && saved.host && saved.name) { autoStarted.current = true; void start(); }
+    });
+  }, []);
 
   return (
     <div className="flex-1 min-h-0 overflow-auto" data-testid="gta6-playstation">
@@ -118,17 +151,12 @@ export function PlayStationSetup({ onBack, fullscreen }: { onBack: () => void; f
           <p className="text-lg text-white" style={HEAD}>PlayStation setup</p>
           <button type="button" onClick={onBack} className={cn(btn, "flex items-center gap-1.5")}><ArrowLeft className="h-3.5 w-3.5" />Consoles</button>
         </div>
-        <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
-          Test build: finding your PlayStation and saving your details work. Pairing and the video stream are not built yet, so you cannot play from here.
-        </p>
-
         <section className="space-y-2">
           <h3 className="text-[11px] font-bold uppercase tracking-widest text-white/60">Host</h3>
           <p className="text-[11px] text-white/50">PS5 Settings → Network → Connection Status shows the IP. Keep the PlayStation on or in rest mode.</p>
           <div className="flex gap-2">
             <input data-testid="input-ps-host" value={host} onChange={e => setHost(e.target.value)} placeholder="192.168.1.x" className={cn(input, "flex-1")} />
             <button type="button" data-testid="button-ps-search" disabled={searching} onClick={search} className={cn(btn, "flex items-center gap-1.5")}><Search className="h-3.5 w-3.5" />{searching ? "Searching…" : "Search"}</button>
-            <button type="button" disabled title="Wake needs pairing, which is not built yet" className={btn}>Wake</button>
           </div>
           {found && found.length > 0 && (
             <ul className="space-y-1" data-testid="ps-found">
@@ -142,18 +170,24 @@ export function PlayStationSetup({ onBack, fullscreen }: { onBack: () => void; f
         </section>
 
         <section className="space-y-2">
-          <h3 className="text-[11px] font-bold uppercase tracking-widest text-white/60">Pair (first time)</h3>
-          <div className="flex items-center gap-2">
-            <label className="w-32 shrink-0 text-xs text-white">PSN Account ID</label>
-            <input data-testid="input-ps-account" value={accountId} onChange={e => setAccountId(e.target.value)} placeholder="Example: FYHpffQQIhE=" className={cn(input, "flex-1")} />
-            <button type="button" data-testid="button-ps-account-id" onClick={() => { logGta6Action("Get Account ID popup opened"); setPopup("account"); }} className={btn}>Get Account ID</button>
-          </div>
-          <div className="flex items-center gap-2">
-            <label className="w-32 shrink-0 text-xs text-white">8-digit pairing code</label>
-            <input data-testid="input-ps-code" value={code} onChange={e => setCode(e.target.value.replace(/\D/g, "").slice(0, 8))} inputMode="numeric" placeholder="••••••••" className={cn(input, "w-40")} />
-            <button type="button" aria-label="How to get the pairing code" onClick={() => setPopup("code")} className="text-white/60 hover:text-white"><HelpCircle className="h-4 w-4" /></button>
-            <button type="button" data-testid="button-ps-pair" onClick={() => { pair(); }} className={cn(btn, "ml-auto")}>Pair and save</button>
-          </div>
+          <h3 className="text-[11px] font-bold uppercase tracking-widest text-white/60">Player</h3>
+          {player && !player.installed && (
+            <button type="button" data-testid="button-ps-install" disabled={busy === "install"} onClick={install} className={cn(btn, "w-full bg-red-600 hover:bg-red-500 border-red-500")}>{busy === "install" ? "Installing player… (about 120 MB)" : "Install player"}</button>
+          )}
+          {player?.installed && !player.paired && (
+            <>
+              <div className="flex items-center gap-2">
+                <label className="w-32 shrink-0 text-xs text-white">PSN Account ID</label>
+                <input data-testid="input-ps-account" value={accountId} onChange={e => { setAccountId(e.target.value); persist(host, name, e.target.value); }} placeholder="Example: FYHpffQQIhE=" className={cn(input, "flex-1")} />
+                <button type="button" data-testid="button-ps-account-id" onClick={() => { logGta6Action("Get Account ID popup opened"); setPopup("account"); }} className={btn}>Get Account ID</button>
+              </div>
+              <button type="button" data-testid="button-ps-pair" onClick={() => { void pair(); }} className={cn(btn, "w-full bg-red-600 hover:bg-red-500 border-red-500")}>Pair PlayStation</button>
+              <button type="button" data-testid="button-ps-paired-done" onClick={() => { localStorage.setItem(KEY + ".paired", "1"); void refresh(); }} className={cn(btn, "w-full")}>I paired it</button>
+            </>
+          )}
+          {player?.installed && player.paired && (
+            <button type="button" data-testid="button-ps-start" disabled={busy === "start" || !host.trim() || !name} onClick={() => { void start(); }} className={cn(btn, "w-full bg-red-600 hover:bg-red-500 border-red-500")}>{busy === "start" ? "Starting…" : !name ? "Press Search first" : "Start streaming"}</button>
+          )}
           <div className="flex items-center justify-between pt-1">
             <p className="text-[11px] text-white/50">Removes only the details saved on this PC. Your PlayStation is not changed.</p>
             <button type="button" data-testid="button-ps-delete" onClick={remove} className={btn}>Delete</button>

@@ -1,4 +1,4 @@
 {
-  "version": "5.2.191",
-  "notes": "V5.2.191 \u2014 What's included:\n- PlayStation: search now asks the right port for a PS5 (9302) as well as a PS4, so it can find your console.\n- GTA 6: Smooth Motion and Motion blur steps from 5.2.190."
+  "version": "5.2.192",
+  "notes": "V5.2.192 \u2014 What's included:\n- PlayStation: simple buttons. Install player, Pair PlayStation (once), then Start streaming. After pairing, opening PlayStation starts the stream by itself.\n- PlayStation search finds a PS5 (port 9302)."
 }
