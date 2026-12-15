@@ -94,7 +94,7 @@ fn find_player_exe(dir: &std::path::Path, depth: u32) -> Option<std::path::PathB
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() { folders.push(path); }
-        else if path.file_name().and_then(|n| n.to_str()).map(|n| n.eq_ignore_ascii_case("chiaki-ng.exe")).unwrap_or(false) { return Some(path); }
+        else if path.file_name().and_then(|n| n.to_str()).map(|n| n.eq_ignore_ascii_case("chiaki.exe")).unwrap_or(false) { return Some(path); }
     }
     if depth == 0 { return None; }
     folders.into_iter().find_map(|d| find_player_exe(&d, depth - 1))
@@ -146,7 +146,7 @@ pub async fn gta6_ps_player_install() -> Result<(), String> {
                 let err = String::from_utf8_lossy(&out.stderr);
                 return Err(format!("The player download failed: {}", err.lines().next().unwrap_or("unknown error")));
             }
-            if find_player_exe(&dir, 3).is_none() { return Err("The player downloaded but chiaki-ng.exe was not found inside it.".to_string()); }
+            if find_player_exe(&dir, 3).is_none() { return Err("The player downloaded but chiaki.exe was not found inside it.".to_string()); }
             Ok(())
         }).await.map_err(|e| format!("Player download worker failed: {e}"))?
     }
