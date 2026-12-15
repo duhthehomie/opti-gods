@@ -10,7 +10,7 @@ use tauri::webview::{PageLoadEvent, WebviewBuilder};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl};
 
 /// Same as the main window's additionalBrowserArgs in tauri.conf.json (keep the two in step).
-const WEBVIEW2_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --force_high_performance_gpu";
+const WEBVIEW2_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --force_high_performance_gpu --auto-select-desktop-capture-source=hiaki";
 /// GTA 6 Uncapped mode: screen sync and the frame-rate limit off, so frames beyond the monitor's refresh
 /// rate are really sent to the screen (with possible tearing). Only works when set at startup.
 const UNCAPPED_ARGS: &str = " --disable-gpu-vsync --disable-frame-rate-limit";

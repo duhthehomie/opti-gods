@@ -194,6 +194,91 @@ pub async fn gta6_ps_player_start(host: String, nickname: String) -> Result<(), 
     { let _ = (host, nickname); Err("The PlayStation player is available in the Windows app.".to_string()) }
 }
 
+/// Strips the title bar and border from the player window and moves it far off screen (still drawn by Windows),
+/// so the Opti Gods player can capture just the picture. Prints the window title; exit 3 = no window yet.
+#[cfg(windows)]
+const PS_WINDOW_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+Add-Type -Namespace OG -Name W -MemberDefinition '
+[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int cx, int cy, uint f);
+[DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
+[DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr h, int i, int v);
+'
+$p = Get-Process -Name chiaki -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+if (-not $p) { exit 3 }
+$h = $p.MainWindowHandle
+$style = [OG.W]::GetWindowLong($h, -16)
+$style = $style -band (-bnot 0x00CF0000)
+[void][OG.W]::SetWindowLong($h, -16, $style)
+[void][OG.W]::SetWindowPos($h, [IntPtr]::Zero, -20000, 0, 1920, 1080, 0x74)
+Write-Output $p.MainWindowTitle
+"#;
+
+/// Starts the player for the Opti Gods GTA 6 player page: no fullscreen, 1080p 60, and the window is moved off
+/// screen with no frame, so the page can show its picture (with our hotbar, frame generation and fullscreen).
+#[tauri::command]
+pub async fn gta6_ps_capture_start(host: String, nickname: String) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        tokio::task::spawn_blocking(move || {
+            let exe = find_player_exe(&player_dir(), 3).ok_or("The player is not installed yet.")?;
+            let host = host.trim().to_string();
+            if host.parse::<IpAddr>().is_err() { return Err("Enter your PlayStation's IP address first.".to_string()); }
+            let nickname = nickname.trim().to_string();
+            if nickname.is_empty() { return Err("Press Search once so Opti Gods knows your PlayStation's name.".to_string()); }
+            // Best effort: ask the player for 1080p at 60 frames a second (its default is lower). Harmless if a name is unknown to it.
+            for (k, v) in [("resolution_local", "4"), ("resolution_remote", "4"), ("fps", "60"), ("fps_local", "60"), ("fps_remote", "60")] {
+                let mut c = std::process::Command::new("reg");
+                hidden(&mut c).args(["add", r"HKCU\Software\Chiaki\Chiaki\settings", "/v", k, "/t", "REG_DWORD", "/d", v, "/f"]);
+                let _ = c.output();
+            }
+            // Only one player at a time.
+            { let mut c = std::process::Command::new("taskkill"); hidden(&mut c).args(["/IM", "chiaki.exe", "/F"]); let _ = c.output(); }
+            std::thread::sleep(Duration::from_millis(500));
+            let mut child = std::process::Command::new(&exe)
+                .current_dir(exe.parent().unwrap_or(&player_dir()))
+                .args(["stream", nickname.as_str(), host.as_str()])
+                .spawn().map_err(|e| format!("Could not start the player: {e}"))?;
+            let started = Instant::now();
+            let mut last = String::from("the player window did not appear");
+            while started.elapsed() < Duration::from_secs(25) {
+                std::thread::sleep(Duration::from_millis(700));
+                if let Ok(Some(status)) = child.try_wait() {
+                    return Err(format!("The player closed right away (exit {}). Pair this PlayStation again, then press Start streaming.", status.code().unwrap_or(-1)));
+                }
+                let mut c = std::process::Command::new(crate::commands::windows_powershell_executable());
+                hidden(&mut c).args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", PS_WINDOW_SCRIPT]);
+                match c.output() {
+                    Ok(o) if o.status.success() => return Ok(String::from_utf8_lossy(&o.stdout).trim().to_string()),
+                    Ok(o) if o.status.code() == Some(3) => {}
+                    Ok(o) => last = format!("window setup failed: {}", String::from_utf8_lossy(&o.stderr).trim()),
+                    Err(e) => last = format!("window setup could not run: {e}"),
+                }
+            }
+            Err(format!("Could not prepare the player window ({last})."))
+        }).await.map_err(|e| format!("Player start worker failed: {e}"))?
+    }
+    #[cfg(not(windows))]
+    { let _ = (host, nickname); Err("The PlayStation player is available in the Windows app.".to_string()) }
+}
+
+/// Closes the PlayStation player (the Opti Gods page stopped streaming).
+#[tauri::command]
+pub fn gta6_ps_capture_stop() -> Result<(), String> {
+    #[cfg(windows)]
+    { stop_player_blocking(); Ok(()) }
+    #[cfg(not(windows))]
+    { Err("The PlayStation player is available in the Windows app.".to_string()) }
+}
+
+/// Also called when Opti Gods exits, so a hidden player never keeps streaming (and playing sound) on its own.
+#[cfg(windows)]
+pub fn stop_player_blocking() {
+    let mut c = std::process::Command::new("taskkill");
+    hidden(&mut c).args(["/IM", "chiaki.exe", "/F"]);
+    let _ = c.output();
+}
+
 /// GTA 6 tab Gaming Mode: tells the Gaming Mode agent to treat the Opti Gods window as the game.
 #[tauri::command]
 pub fn gta6_gaming_focus(on: bool) -> Result<(), String> {

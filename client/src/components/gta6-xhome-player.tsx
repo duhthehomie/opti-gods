@@ -1,6 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from "react";
 import { Player, ApiClient, Gamepad } from "@/lib/xcloud-player.js";
-import { gta6XhomeLogin, gta6XhomeRequest, gta6XhomeTransferToken, gta6UncappedStatus, isNative, scanHardware, type Gta6LayerSettings } from "@/lib/tauri-bridge";
+import { gta6XhomeLogin, gta6XhomeRequest, gta6XhomeTransferToken, gta6UncappedStatus, gta6PsCaptureStart, gta6PsCaptureStop, isNative, scanHardware, type Gta6LayerSettings } from "@/lib/tauri-bridge";
 import { Cadence } from "@/lib/gta6-cadence";
 import { logGta6Action, reportGta6Error } from "@/lib/gta6-errors";
 import { FrameGen, mixOf, MIX_TRACK } from "@/lib/gta6-framegen";
@@ -62,7 +62,7 @@ export type Gta6Stats = { fps: number; sent: number; out: number; low: number; h
   q: number; str: number; cut: boolean };
 /** rtx-drop: the RTX video is dropping our generated frames. legacy: frame gen v2 could not (re)start, v1 is used. */
 export type Gta6Notice = "rtx-drop" | "legacy";
-type Props = { settings: Gta6LayerSettings; controllerOn: boolean; onPlaying: (on: boolean) => void; onStatus: (text: string) => void; onFullscreen: (on: boolean) => void; onGpu?: (gpu: string, motionOk: boolean) => void; onStats?: (st: Gta6Stats) => void; onNotice?: (n: Gta6Notice) => void; bar?: ReactNode;
+type Props = { settings: Gta6LayerSettings; controllerOn: boolean; onPlaying: (on: boolean) => void; onStatus: (text: string) => void; onFullscreen: (on: boolean) => void; onGpu?: (gpu: string, motionOk: boolean) => void; onStats?: (st: Gta6Stats) => void; onNotice?: (n: Gta6Notice) => void; bar?: ReactNode; capture?: { host: string; name: string };
   /** 5.2.173: the user is on another Opti Gods tab; the stream stays connected but nothing is drawn. */
   background?: boolean };
 
@@ -83,7 +83,9 @@ class NativeApiClient extends (ApiClient as any) {
   delete(url: string) { return this.call("DELETE", url, null); }
 }
 
-export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePlayer({ settings, controllerOn, onPlaying, onStatus, onFullscreen, onGpu, onStats, onNotice, bar, background = false }, ref) {
+export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePlayer({ settings, controllerOn, onPlaying, onStatus, onFullscreen, onGpu, onStats, onNotice, bar, capture, background = false }, ref) {
+  const captureRef = useRef(capture); captureRef.current = capture;
+  const [tap, setTap] = useState(false);
   const statsCb = useRef(onStats); statsCb.current = onStats;
   const noticeCb = useRef(onNotice); noticeCb.current = onNotice;
   const [isFs, setIsFs] = useState(false);
@@ -127,6 +129,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     try { s.pad?.detach(); } catch { /* already gone */ }
     try { s.player?.destroy(); } catch { /* already gone */ }
     if (endSession && s.stream) { try { await s.stream.stop(); log("session stopped"); } catch (e) { log(`stop session: ${String(e)}`); } }
+    if (captureRef.current) { void gta6PsCaptureStop().catch(() => {}); setTap(false); }
     s.pad = undefined; s.player = undefined; s.stream = undefined;
     onPlaying(false);
   }, [onPlaying]);
@@ -200,7 +203,49 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     log("video connection offered, waiting for the console");
   }, [attachPad, cleanup, onPlaying, onStatus]);
 
+  /** PlayStation: the player (chiaki-ng, a separate program) runs off screen; its window picture is captured into the
+   *  same layer as the Xbox video (frame generation, upscale, hotbar, fullscreen). The player plays the sound and
+   *  reads the controller itself. */
+  const showCapture = useCallback(async () => {
+    const s = sess.current;
+    const md = navigator.mediaDevices as MediaDevices | undefined;
+    if (!md?.getDisplayMedia) throw new Error("This WebView cannot capture the PlayStation player window.");
+    let ms: MediaStream;
+    try { ms = await md.getDisplayMedia({ video: { frameRate: { ideal: 60, max: 60 } }, audio: false }); }
+    catch (e) { throw new Error(`Could not capture the PlayStation player window: ${String((e as Error)?.message ?? e)}`); }
+    if (s.stopped) { ms.getTracks().forEach(t => t.stop()); return; }
+    const v = document.createElement("video");
+    v.muted = true; v.playsInline = true; v.autoplay = true;
+    v.style.cssText = "position:absolute;inset:0;width:100%;height:100%;object-fit:fill";
+    document.getElementById(HOLDER_ID)?.appendChild(v);
+    v.srcObject = ms;
+    const track = ms.getVideoTracks()[0];
+    const st = track?.getSettings?.() ?? {};
+    log(`capture picture ${st.width ?? "?"}x${st.height ?? "?"} at ${st.frameRate ?? "?"} fps (surface ${(st as any).displaySurface ?? "?"})`);
+    await v.play().catch(e => log(`capture video play: ${String(e)}`));
+    s.player = { getVideoElement: () => v, destroy: () => { ms.getTracks().forEach(t => t.stop()); v.srcObject = null; v.remove(); void gta6PsCaptureStop().catch(() => {}); } };
+    track?.addEventListener("ended", () => { if (s.stopped) return; log("capture ended (the PlayStation player closed)"); onStatus("The PlayStation player closed. Press Start streaming again."); void cleanup(true); });
+    setTap(false); onStatus(""); onPlaying(true); connectedAt.current = performance.now();
+    log("PlayStation picture is shown (controller works inside the player)");
+  }, [cleanup, onPlaying, onStatus]);
+
+  const startCapture = useCallback(async (host: string, name: string) => {
+    await cleanup(true);
+    const s = sess.current;
+    s.stopped = false;
+    onStatus("Starting the PlayStation player…");
+    const title = await gta6PsCaptureStart(host, name);
+    log(`player window ready ("${title}"), connecting to ${name}`);
+    if (s.stopped) return;
+    onStatus("Connecting your PlayStation…");
+    // Give the player a moment to connect; if the browser wants a click for screen capture, show a button.
+    await new Promise(r => window.setTimeout(r, 2500));
+    try { await showCapture(); }
+    catch (e) { log(`capture needs a click: ${String(e)}`); onStatus(""); setTap(true); }
+  }, [cleanup, onStatus, showCapture]);
+
   const start = useCallback(async () => {
+    if (captureRef.current) { await startCapture(captureRef.current.host, captureRef.current.name); return; }
     await cleanup(true);
     const s = sess.current;
     s.stopped = false;
@@ -256,7 +301,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       } catch (e) { window.clearInterval(poll); reportGta6Error("start streaming", e); onStatus(""); await cleanup(true); }
     }, 1000);
     s.timers.push(poll);
-  }, [cleanup, connectPlayer, onStatus]);
+  }, [cleanup, connectPlayer, onStatus, startCapture]);
 
   // The Opti Gods layer: frame generation (Motion tracking / Motion-aware / Blend), sharpen and output size.
   // NVIDIA RTX upscaling or layer off: the console video is shown directly instead.
@@ -808,9 +853,11 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       const bx = box.current?.getBoundingClientRect();
       if (!bx || bx.width < 2 || bx.height < 2) return;
       const va = (video.videoWidth || 16) / (video.videoHeight || 9);
-      const dw = Math.min(bx.width, bx.height * va), dh = dw / va;
+      // PlayStation capture: fill the whole box (no black bars at any window size or screen shape).
+      const fill = !!captureRef.current;
+      const dw = fill ? bx.width : Math.min(bx.width, bx.height * va), dh = fill ? bx.height : dw / va;
       const css = `${Math.round(dw)}px`;
-      for (const el of rv ? [cv, rv] : [cv]) if (el.style.width !== css) { el.style.width = css; el.style.height = `${Math.round(dh)}px`; el.style.left = `${Math.round((bx.width - dw) / 2)}px`; el.style.top = `${Math.round((bx.height - dh) / 2)}px`; }
+      for (const el of rv ? [cv, rv] : [cv]) if (el.style.width !== css || el.style.height !== `${Math.round(dh)}px`) { el.style.width = css; el.style.height = `${Math.round(dh)}px`; el.style.left = `${Math.round((bx.width - dw) / 2)}px`; el.style.top = `${Math.round((bx.height - dh) / 2)}px`; }
       const r = { width: dw, height: dh };
       let w: number, h: number;
       if (both) {
@@ -1115,6 +1162,11 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         </div>
       )}
       <canvas ref={canvas} className="pointer-events-none absolute left-0 top-0" style={{ display: "none" }} />
+      {tap && (
+        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/70">
+          <button type="button" data-testid="button-gta6-ps-show" onClick={() => { void showCapture().catch(e => reportGta6Error("show PlayStation picture", e)); }} className="rounded-full px-6 py-3 text-sm font-bold text-white" style={{ background: "#3a7bff" }}>Show the PlayStation picture</button>
+        </div>
+      )}
       {ov && (
         <div className="pointer-events-none absolute left-1.5 top-1.5 z-10 flex flex-col items-start gap-0.5" data-testid="gta6-stats-overlay">
           <div className="whitespace-nowrap rounded px-1.5 py-[1px] text-[10px] leading-[1.35] text-white" style={{ fontFamily: "Consolas, monospace", background: "rgba(0,0,0,.55)" }} data-testid="text-gta6-stats-line">{ovText || "Waiting for the stream…"}</div>

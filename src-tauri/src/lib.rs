@@ -88,6 +88,7 @@ pub fn run() {
                         // App exit: put the global NVIDIA Smooth Motion value back if Opti Gods changed it.
                         if let Err(err) = commands::misc::smooth_motion_restore_blocking() { log::error!("[smooth_motion] exit restore failed: {err}"); }
                         if let Err(err) = commands::amd_afmf::afmf_restore_blocking() { log::error!("[afmf] exit restore failed: {err}"); }
+                        commands::gta6_playstation::stop_player_blocking();
                         commands::performance::shutdown_diagnostics();
                         commands::performance::set_monitoring_focus(false);
                     }
@@ -199,6 +200,8 @@ pub fn run() {
             commands::gta6_playstation::gta6_ps_player_install,
             commands::gta6_playstation::gta6_ps_player_open,
             commands::gta6_playstation::gta6_ps_player_start,
+            commands::gta6_playstation::gta6_ps_capture_start,
+            commands::gta6_playstation::gta6_ps_capture_stop,
             commands::gta6_xbox_auth::gta6_xbox_code_start,
             commands::gta6_xbox_auth::gta6_xbox_status,
             commands::gta6_xbox_auth::gta6_xbox_signout,

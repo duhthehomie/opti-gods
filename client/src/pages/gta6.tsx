@@ -18,7 +18,7 @@ import { XhomePlayer, fgOn, UNCAPPED, uncappedTip, savedHz, type XhomePlayerHand
 import { Gta6HudZones } from "@/components/gta6-hud-zones";
 import { GTA_HUD_ZONES } from "@/lib/framegen-v2";
 import { Gta6StatsPanel } from "@/components/gta6-stats-panel";
-import { PlayStationSetup } from "@/components/gta6-playstation";
+import { PlayStationSetup, loadPsSaved } from "@/components/gta6-playstation";
 import { reportGta6Stream } from "@/lib/gta6-presence";
 import { setGta6Live } from "@/lib/gta6-keepalive";
 import { playOptimizationActionSound } from "@/lib/action-sound";
@@ -104,6 +104,10 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   const [snap, setSnap] = useState<string | null>(null);
   const [fs, setFs] = useState(false);
   const [platform, setPlatform] = useState<null | "xbox" | "playstation">(null);
+  // PlayStation: after Start streaming on the setup screen, the picture plays in this page like the Xbox one.
+  const [psLive, setPsLive] = useState(false);
+  const psIssued = useRef(false);
+  const psSkipAuto = useRef(false);
   const [pad, setPad] = useState(true);
   const [user, setUser] = useState<{ n: string; i: string } | null>(null);
   const [showSettings, setShowSettings] = useState(false);
@@ -143,10 +147,11 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   const [playing, setPlaying] = useState(false);
   // Admin panel presence: report while the Xbox stream plays (start, every 45 s, stop).
   useEffect(() => {
-    if (!playing || platform !== "xbox") return;
-    reportGta6Stream("xbox", "start");
-    const t = window.setInterval(() => reportGta6Stream("xbox", "beat"), 45000);
-    return () => { window.clearInterval(t); reportGta6Stream("xbox", "stop"); };
+    if (!playing || (platform !== "xbox" && platform !== "playstation")) return;
+    const plat = platform;
+    reportGta6Stream(plat, "start");
+    const t = window.setInterval(() => reportGta6Stream(plat, "beat"), 45000);
+    return () => { window.clearInterval(t); reportGta6Stream(plat, "stop"); };
   }, [playing, platform]);
   const [streamMs, setStreamMs] = useState(0);
   useEffect(() => {
@@ -166,7 +171,8 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   const onGpu = useCallback((name: string, motionOk: boolean) => setGpu({ name, motionOk }), []);
   const nativeH = Math.round(window.screen.height * (window.devicePixelRatio || 1));
   const own = useRef<XhomePlayerHandle>(null);
-  const ownMode = !!xb && !usePage;
+  const ownMode = (platform === "xbox" && !!xb && !usePage) || (platform === "playstation" && psLive);
+  const streamUi = platform === "xbox" || (platform === "playstation" && psLive);
   const autoStartXbox = useRef(false);
   const autoStartXboxIssued = useRef(false);
   // 5.2.173: keep this page (and the stream) alive while another Opti Gods tab is open.
@@ -283,6 +289,12 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
       setStarting(false);
     }
   }, [ownMode, starting, usePage]);
+
+  useEffect(() => {
+    if (platform !== "playstation" || !psLive || psIssued.current || !own.current) return;
+    psIssued.current = true;
+    void startXboxStreaming();
+  }, [platform, psLive, startXboxStreaming, ownMode]);
 
   // Selecting Xbox starts Remote Play automatically. If this PC has not been
   // signed in yet, finish the code sign-in first and then start the connection.
@@ -583,7 +595,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   return (
     <AppLayout>
       <div className="relative p-3 flex flex-col gap-2 overflow-hidden" style={{ display: away ? "none" : undefined, height: "calc(100vh - 104px)", background: "radial-gradient(120% 80% at 50% 0%, #2d0a4a 0%, #1D002E 55%, #12001c 100%)" }}>
-        {native && platform === "xbox" && (
+        {native && streamUi && (
           <div className="shrink-0 flex flex-col items-center gap-2" data-testid="gta6-start-row">
             {playing ? (
               <button type="button" data-testid="button-gta6-stop" onClick={guard("stop streaming", async () => { if (ownMode) await own.current?.stop(); else await gta6StreamReload(); setPlaying(false); })} className={cn(pill, "px-6")} style={{ background: "#d4121f" }}><X className="w-4 h-4" />Stop streaming</button>
@@ -617,10 +629,11 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
                 </div>
               )}
             {platform !== "xbox" && <div className="mt-1 text-[11px] font-bold uppercase tracking-[0.35em] text-white/70">{platform === "playstation" ? "PlayStation" : "Choose a console"}</div>}
+            {platform === "playstation" && psLive && <button type="button" data-testid="button-gta6-ps-back" onClick={guard("back to PlayStation setup", async () => { await own.current?.stop(); psSkipAuto.current = true; psIssued.current = false; setShowSettings(false); setPlaying(false); setPsLive(false); })} className="mt-1 rounded-full border border-white/25 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-white/10">PlayStation setup</button>}
           </div>
-          {platform === "xbox" && (
+          {streamUi && (
             <div className="flex items-center gap-2 flex-wrap justify-end">
-              {usePage && (user ? (
+              {platform === "xbox" && usePage && (user ? (
                 <button type="button" data-testid="button-gta6-signout" onClick={guard("sign out", async () => { await gta6StreamSignOut(); setUser(null); playOptimizationActionSound(); })} className={pill} style={{ background: "#d4121f" }}><LogOut className="w-4 h-4" />Sign out</button>
               ) : (
                 <button type="button" data-testid="button-gta6-signin" onClick={guard("sign in", () => gta6StreamSignIn())} className={pill} style={{ background: "#d4121f" }}><LogIn className="w-4 h-4" />Sign in to Microsoft page</button>
@@ -645,8 +658,8 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
               </button>
             ))}
           </div>
-        ) : platform === "playstation" ? (
-          <PlayStationSetup onBack={() => setPlatform(null)} fullscreen={fs} />
+        ) : platform === "playstation" && !psLive ? (
+          <PlayStationSetup onBack={() => setPlatform(null)} onStream={() => { psIssued.current = false; setPsLive(true); }} autoStart={!psSkipAuto.current} fullscreen={fs} />
         ) : (
           <>
             {!ownMode && (
@@ -660,7 +673,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
                 onMouseEnter={() => { if (!ownMode) void gta6StreamFocus().catch(() => {}); }}>
                 {ownMode ? (
                   <div className="relative h-full w-full">
-                    <XhomePlayer ref={own} settings={s} controllerOn={pad} onPlaying={setPlaying} onStatus={setOwnStatus} onFullscreen={setFs} onGpu={onGpu} onStats={fs ? undefined : setStats} onNotice={onNotice} bar={fsBar} background={away} />
+                    <XhomePlayer ref={own} settings={s} capture={platform === "playstation" ? loadPsSaved() : undefined} controllerOn={pad} onPlaying={setPlaying} onStatus={setOwnStatus} onFullscreen={setFs} onGpu={onGpu} onStats={fs ? undefined : setStats} onNotice={onNotice} bar={fsBar} background={away} />
                     {!playing && <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-white/60" data-testid="gta6-own-status">{ownStatus}</div>}
                   </div>
                 ) : !usePage ? null : blocked ? "Paused while a popup is open" : null}</div>
@@ -887,7 +900,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-black uppercase tracking-wider">Opti Gods error</div>
                 <div className="text-xs mt-1 break-words">{lastError.action}: {lastError.message}</div>
-                {platform === "xbox" && lastError.action === "start streaming" && (
+                {streamUi && lastError.action === "start streaming" && (
                   <button type="button" disabled={starting || (ownMode && !!ownStatus)} onClick={() => { clearGta6LastError(); void startXboxStreaming(); }} className="mt-3 flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-[11px] font-black text-red-900 hover:bg-red-100 disabled:opacity-50">
                     <Play className="h-3.5 w-3.5" />{starting ? "Connecting…" : "Start streaming again"}
                   </button>

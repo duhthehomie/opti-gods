@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ArrowLeft, ExternalLink, HelpCircle, Search, X } from "lucide-react";
-import { gta6PsSearch, gta6PsPlayerStatus, gta6PsPlayerInstall, gta6PsPlayerOpen, gta6PsPlayerStart, openExternal, type PsHost, type PsPlayer } from "@/lib/tauri-bridge";
+import { gta6PsSearch, gta6PsPlayerStatus, gta6PsPlayerInstall, gta6PsPlayerOpen, openExternal, type PsHost, type PsPlayer } from "@/lib/tauri-bridge";
 import { guard, logGta6Action, downloadGta6Log, subscribeGta6Errors, getGta6LastError, reportGta6Error } from "@/lib/gta6-errors";
 import { playOptimizationActionSound } from "@/lib/action-sound";
 import { cn } from "@/lib/utils";
-import { reportGta6Stream } from "@/lib/gta6-presence";
 
 /**
  * PlayStation setup for the GTA 6 tab. Working now: finding the console on the
@@ -13,6 +12,8 @@ import { reportGta6Stream } from "@/lib/gta6-presence";
  * are marked as such here instead of pretending to work.
  */
 const KEY = "optigods.gta6.ps";
+/** Saved console details, used by the stream page. */
+export function loadPsSaved(): { host: string; name: string } { const v = load(); return { host: v.host, name: v.name }; }
 const HEAD = { fontFamily: "'Bowlby One', 'DM Sans', sans-serif" } as const;
 // Public lookup: type the PSN username, it shows the Account ID already in the right format (ends in =).
 const PSN_ID_SITE = "https://psn.flipscreen.games/";
@@ -70,7 +71,7 @@ function Popup({ title, intro, heading, steps, warning, link, link2, onClose }: 
   );
 }
 
-export function PlayStationSetup({ onBack, fullscreen }: { onBack: () => void; fullscreen: boolean }) {
+export function PlayStationSetup({ onBack, onStream, autoStart, fullscreen }: { onBack: () => void; onStream: () => void; autoStart: boolean; fullscreen: boolean }) {
   useSyncExternalStore(subscribeGta6Errors, getGta6LastError);
   useEffect(() => { logGta6Action("PlayStation screen opened"); return () => logGta6Action("PlayStation screen closed"); }, []);
   const initial = load();
@@ -80,14 +81,6 @@ export function PlayStationSetup({ onBack, fullscreen }: { onBack: () => void; f
   const [player, setPlayer] = useState<PsPlayer | null>(null);
   const [busy, setBusy] = useState<"" | "install" | "start">("");
   const autoStarted = useRef(false);
-  // The player runs in its own window; report presence for the admin panel while this screen is open after a start.
-  const [live, setLive] = useState(false);
-  useEffect(() => {
-    if (!live) return;
-    reportGta6Stream("playstation", "start");
-    const t = window.setInterval(() => reportGta6Stream("playstation", "beat"), 45000);
-    return () => { window.clearInterval(t); reportGta6Stream("playstation", "stop"); };
-  }, [live]);
   const [found, setFound] = useState<PsHost[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
@@ -114,15 +107,10 @@ export function PlayStationSetup({ onBack, fullscreen }: { onBack: () => void; f
   const persist = (h: string, n: string, id = accountId) => localStorage.setItem(KEY, JSON.stringify({ host: h.trim(), accountId: id.trim(), name: n }));
   const refresh = async () => { try { const raw = await gta6PsPlayerStatus(); const p = { ...raw, paired: raw.paired || localStorage.getItem(KEY + ".paired") === "1" }; setPlayer(p); return p; } catch { return null; } };
   const start = guard("start PlayStation streaming", async () => {
-    setBusy("start"); setStatus(null);
-    try {
-      logGta6Action(`PlayStation start streaming (${host.trim()}, ${name || "no name"})`);
-      await gta6PsPlayerStart(host, name);
-      logGta6Action("PlayStation player started");
-      playOptimizationActionSound();
-      setLive(true);
-      setStatus({ ok: true, text: "Streaming started in the PlayStation player window." });
-    } finally { setBusy(""); }
+    persist(host, name);
+    logGta6Action(`PlayStation start streaming (${host.trim()}, ${name || "no name"})`);
+    playOptimizationActionSound();
+    onStream();
   });
   const install = guard("install PlayStation player", async () => {
     setBusy("install"); setStatus(null);
@@ -150,7 +138,7 @@ export function PlayStationSetup({ onBack, fullscreen }: { onBack: () => void; f
     void refresh().then(p => {
       if (!p || autoStarted.current) return;
       const saved = load();
-      if (p.installed && p.paired && saved.host && saved.name) { autoStarted.current = true; void start(); }
+      if (autoStart && p.installed && p.paired && saved.host && saved.name) { autoStarted.current = true; void start(); }
     });
   }, []);
 
