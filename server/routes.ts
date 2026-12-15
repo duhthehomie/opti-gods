@@ -9,6 +9,7 @@ import { sendProCode, isEmailConfigured } from "./email";
 import { notifyCriticalEvent, notifySale, sendNewRigAlert, postAuditLog } from "./alerts";
 import { CPU_POWER_TWEAKS, buildCpuPowerCommand } from "./cpu-power-tweaks";
 import { getTweakUndoEntry } from "./tweak-undo-map";
+import { freeUndoCommand, FREE_EXTRA_IDS_WITH_UNDO } from "./free-tweak-undo";
 import { pollNvidiaDrivers } from "./nvidia-poller";
 import { registerAuthRoutes, validateNativeToken } from "./auth";
 import { autoSendState, runAutoSend } from "./auto-send";
@@ -20,7 +21,7 @@ import { join } from "path";
 import { GAME_WHITELIST } from "@shared/game-whitelist";
 import { buildSafePreset, hardwareFromRig, GAME_DETECT_PACK_IDS, EXPERT_TWEAK_IDS, FORBIDDEN_AUTO_TWEAKS, MANUAL_ONLY_TWEAK_IDS, NVIDIA_CAPTURE_PROTECTED_IDS, type PresetHardware, type PresetGoal, type PresetGpuVendor, type PresetOsVersion } from "@shared/preset-builder";
 import { getLatestGhRelease, bustGhCache, GH_CACHE_TTL } from "./github-release";
-import { FREE_NATIVE_TWEAK_LIMIT, FREE_INSTANT_TWEAK_ID_SET, selectBestInstantTweaks } from "@shared/native-tweak-ids";
+import { FREE_NATIVE_TWEAK_LIMIT, FREE_EXTRA_TWEAK_ID_SET, FREE_INSTANT_TWEAK_ID_SET, selectBestInstantTweaks } from "@shared/native-tweak-ids";
 import { buildSafeWindowsCommandOverride } from "./windows-tweak-commands";
 import { buildNativeBatchCommandFix } from "./native-batch-command-fixes";
 import { PRO_VALIDATION_COMMANDS } from "./pro-validation-commands";
@@ -1953,7 +1954,9 @@ export async function registerRoutes(
   // Keep the historical multi-device command separate for legacy callers.
   const PRO_ONLY_TWEAK_IDS = new Set<string>(["EnableNvidiaMSIPro", "OpenMsiUtilityPro", "ImportNvidiaPresetPro", ...PRO_VALIDATION_ACTION_IDS]);
   const freeEligibleId = (id: unknown): id is string =>
-    trustedTweakId(id) && !EXPERT_TWEAK_IDS.has(id) && !PRO_ONLY_TWEAK_IDS.has(id);
+    trustedTweakId(id) && !EXPERT_TWEAK_IDS.has(id) && !PRO_ONLY_TWEAK_IDS.has(id) &&
+    // A free tweak must be reversible: extras without a reviewed undo are never offered.
+    (!FREE_EXTRA_TWEAK_ID_SET.has(id) || FREE_EXTRA_IDS_WITH_UNDO.has(id));
   // Must mirror src-tauri's NATIVE_TWEAKS plus its tiny trusted fallback table.
   const NATIVE_EXECUTABLE_ALLOWLIST = FREE_INSTANT_TWEAK_ID_SET;
 
@@ -2224,6 +2227,22 @@ export async function registerRoutes(
     if (!await allowanceOwnerMatches(req, userId)) return res.status(403).json({ error: "Native Windows authorization required", code: "OG-AUTH-002" });
     const cancelled = await storage.cancelNativeTweakTicket(userId, String(req.body?.ticket || ""));
     return cancelled ? res.json({ ok: true }) : res.status(409).json({ error: "Ticket already consumed or invalid" });
+  });
+  // Free members can undo any free-allowance tweak that has no native undo. The server
+  // supplies the reviewed command; the renderer never sends script text.
+  app.post("/api/performance-allowance/undo-command", async (req, res) => {
+    const userId = await allowanceAuth(req);
+    if (!userId) return res.status(401).json({ error: "Windows device authorization required", code: "OG-AUTH-001" });
+    if (!await allowanceOwnerMatches(req, userId)) {
+      return res.status(403).json({ error: "Native Windows authorization required", code: "OG-AUTH-002" });
+    }
+    const tweakId = req.body?.tweakId;
+    if (typeof tweakId !== "string" || !FREE_EXTRA_TWEAK_ID_SET.has(tweakId)) {
+      return res.status(400).json({ error: "This tweak does not use server-provided undo.", code: "OG-TWEAK-004" });
+    }
+    const command = freeUndoCommand(tweakId);
+    if (!command) return res.status(404).json({ error: "No reviewed undo exists for this tweak.", code: "OG-TWEAK-005" });
+    return res.json({ ok: true, command });
   });
   app.post("/api/performance-allowance/release", async (req, res) => {
     const userId = await allowanceAuth(req);

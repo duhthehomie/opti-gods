@@ -1,5 +1,6 @@
 import { apiUrl } from "@/lib/api-base";
 import { detectAppliedTweaks, isNative, undoTweak } from "@/lib/tauri-bridge";
+import { FREE_EXTRA_TWEAK_ID_SET } from "@shared/native-tweak-ids";
 import { useOptimizationStore } from "@/store/use-optimization-store";
 
 const TOKEN_KEY = "optigods-native-undo-tokens";
@@ -76,7 +77,7 @@ export async function undoAppliedTweaks(
         continue;
       }
       const nativeToken = tokenFor(id);
-      if (nativeToken) {
+      if (nativeToken || FREE_EXTRA_TWEAK_ID_SET.has(id)) {
         const result = await undoTweak(id, nativeToken);
         if (result.ok) {
           useOptimizationStore.getState().setTweak(id, false);

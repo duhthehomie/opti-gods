@@ -106,6 +106,7 @@ pub fn run() {
             commands::actions::run_restore_categories,
             commands::tweaks::apply_tweak,
             commands::tweaks::undo_tweak,
+            commands::tweaks::undo_server_tweak,
             commands::tweaks::list_tweaks,
             commands::tweaks::detect_applied_tweaks,
             commands::tweaks::read_registry_values,

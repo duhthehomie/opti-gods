@@ -16,7 +16,7 @@ import {
   recoverStuckNativeTweakRun,
   runScriptOnlyTweak,
 } from "@/lib/native-tweak-runner";
-import { FREE_NATIVE_TWEAK_LIMIT, FREE_INSTANT_TWEAK_ID_SET } from "@shared/native-tweak-ids";
+import { FREE_NATIVE_TWEAK_LIMIT, FREE_INSTANT_TWEAK_ID_SET, FREE_EXTRA_TWEAK_ID_SET } from "@shared/native-tweak-ids";
 import { useOptimizationStore } from "@/store/use-optimization-store";
 import { getTweakMeta } from "@/lib/tweak-registry";
 import { getHardwareAwareTweakTitle, getTweakCompatibility } from "@/lib/tweak-compatibility";
@@ -834,7 +834,7 @@ export default function AppliedTweaksPage() {
         return "unavailable";
       }
       const nativeToken = tokenFor(id);
-      if (nativeToken) {
+      if (nativeToken || FREE_EXTRA_TWEAK_ID_SET.has(id)) {
         const result = await undoTweak(id, nativeToken);
         if (result.ok) {
           const releaseResponse = await fetch(apiUrl("/api/performance-allowance/release"), {

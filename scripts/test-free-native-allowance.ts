@@ -6,6 +6,7 @@
 // change package.json or add another test runner to the desktop build.
 
 import { strict as assert } from "node:assert";
+import { freeUndoCommand } from "../server/free-tweak-undo";
 import { EXPERT_TWEAK_IDS, FORBIDDEN_AUTO_TWEAKS, NVIDIA_CAPTURE_PROTECTED_IDS } from "../shared/preset-builder";
 import {
   BEST_15_PRIORITY,
@@ -82,6 +83,13 @@ test("no expert, forbidden, capture-protected or Pro-only ID is in the added fre
     assert.ok(!id.startsWith("game_"), `${id} is a game pack`);
   }
   assert.equal(new Set(FREE_EXTRA_TWEAK_IDS).size, FREE_EXTRA_TWEAK_IDS.length);
+});
+
+test("every free extra tweak has a reviewed undo command", () => {
+  for (const id of FREE_EXTRA_TWEAK_IDS) {
+    const cmd = freeUndoCommand(id);
+    assert.ok(cmd && cmd.trim().length > 20, `${id} has no undo`);
+  }
 });
 
 if (failed > 0) {

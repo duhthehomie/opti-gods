@@ -10,6 +10,8 @@
 // Detection uses the global `__TAURI_INTERNALS__` that Tauri 2 injects on
 // boot. We deliberately do NOT statically import @tauri-apps/api so that
 // `npm run build` for the web bundle doesn't try to resolve it.
+import { PRO_SESSION_KEY, getPersistentDeviceId } from "@/lib/queryClient";
+import { FREE_EXTRA_TWEAK_ID_SET } from "@shared/native-tweak-ids";
 
 export interface NativeTweakResult {
   ok: boolean;
@@ -198,6 +200,20 @@ export async function undoTweak(
 ): Promise<NativeTweakResult> {
   if (!isNative()) {
     return webFallbackTweak(id, "undo");
+  }
+  if (FREE_EXTRA_TWEAK_ID_SET.has(id)) {
+    // Free-allowance extras are reversed by a reviewed command from the server.
+    const nativeAuth = await getNativeAuthToken();
+    let proSession: string | null = null;
+    let deviceId: string | null = null;
+    try {
+      proSession = localStorage.getItem(PRO_SESSION_KEY);
+      deviceId = getPersistentDeviceId();
+    } catch { /* storage unavailable */ }
+    const credential = nativeAuth || (proSession ? `pro:${proSession}` : null) || (deviceId ? `device:${deviceId}` : null);
+    return invoke<NativeTweakResult>("undo_server_tweak", {
+      args: { id, native_auth: credential },
+    });
   }
   return invoke<NativeTweakResult>("undo_tweak", {
     args: { id, undo_token: undoToken ?? null },

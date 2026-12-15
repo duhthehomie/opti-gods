@@ -106,6 +106,12 @@ pub struct UndoArgs {
     pub undo_token: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub struct ServerUndoArgs {
+    pub id: String,
+    pub native_auth: Option<String>,
+}
+
 #[tauri::command]
 pub fn list_tweaks() -> Vec<TweakDescriptor> {
     NATIVE_TWEAKS
@@ -723,6 +729,93 @@ pub fn undo_tweak(args: UndoArgs) -> TweakResult {
             result.message.push_str(
                 " Windows undo succeeded, but its applied-history marker could not be cleared.",
             );
+        }
+    }
+    result
+}
+
+/// Undo for a free-allowance tweak that has no native engine entry. The reviewed
+/// undo PowerShell comes only from the authenticated optigods.com server (the same
+/// trust model as the apply ticket); nothing is accepted from the renderer.
+#[tauri::command]
+pub async fn undo_server_tweak(args: ServerUndoArgs) -> TweakResult {
+    let fail = |id: String, message: String, kind: NativeErrorKind, stage: NativeErrorStage| TweakResult {
+        ok: false,
+        id,
+        message,
+        undo_token: None,
+        requires_reboot: false,
+        via_powershell: false,
+        error_kind: Some(kind),
+        error_stage: Some(stage),
+    };
+    if args.id.is_empty()
+        || args.id.len() > 64
+        || !args.id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return fail(args.id, "Invalid tweak id.".into(), NativeErrorKind::Execution, NativeErrorStage::Execution);
+    }
+    #[cfg(windows)]
+    if let Err(error) = crate::commands::restore::require_verified_checkpoint() {
+        return fail(args.id, error, NativeErrorKind::Restore, NativeErrorStage::Restore);
+    }
+    let auth = match args.native_auth.as_deref().filter(|value| !value.is_empty() && value.len() <= 8192) {
+        Some(value) => value,
+        None => return fail(args.id, "Sign in to the Opti Gods app before undoing this tweak.".into(), NativeErrorKind::Auth, NativeErrorStage::Authorization),
+    };
+    let client = match reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+    {
+        Ok(client) => client,
+        Err(error) => return fail(args.id, format!("Could not start secure undo authorization: {error}"), NativeErrorKind::Auth, NativeErrorStage::Authorization),
+    };
+    let base = if cfg!(debug_assertions) { "http://127.0.0.1:5000" } else { "https://optigods.com" };
+    let mut request = client.post(format!("{base}/api/performance-allowance/undo-command"));
+    request = if let Some(device_id) = auth.strip_prefix("device:") {
+        request.header("X-Device-ID", device_id)
+    } else if let Some(pro_session) = auth.strip_prefix("pro:") {
+        request.header("X-Pro-Session", pro_session)
+    } else {
+        request.header("X-Native-Auth", auth)
+    };
+    let response = match request.json(&serde_json::json!({ "tweakId": &args.id })).send().await {
+        Ok(response) if response.status().is_success() => response,
+        Ok(response) => {
+            let detail = response.text().await.unwrap_or_default();
+            let message = serde_json::from_str::<serde_json::Value>(&detail)
+                .ok()
+                .and_then(|body| body.get("error").or_else(|| body.get("message")).and_then(|v| v.as_str()).map(str::to_owned))
+                .filter(|text| !text.trim().is_empty())
+                .unwrap_or_else(|| "The server did not provide an undo for this tweak.".into());
+            return fail(args.id, message, NativeErrorKind::Auth, NativeErrorStage::Authorization);
+        }
+        Err(_) => return fail(args.id, "Could not reach the Opti Gods server to get the undo. Check your connection and try again.".into(), NativeErrorKind::Auth, NativeErrorStage::Authorization),
+    };
+    let body: serde_json::Value = match response.json().await {
+        Ok(value) => value,
+        Err(_) => return fail(args.id, "The server returned an invalid undo response.".into(), NativeErrorKind::Auth, NativeErrorStage::Authorization),
+    };
+    let snippet = match body.get("command").and_then(|v| v.as_str()).filter(|text| !text.trim().is_empty()) {
+        Some(text) => text.to_owned(),
+        None => return fail(args.id, "The server did not provide an undo for this tweak.".into(), NativeErrorKind::Execution, NativeErrorStage::Execution),
+    };
+    let id = args.id.clone();
+    #[allow(unused_mut)]
+    let mut result = match tokio::task::spawn_blocking(move || run_powershell(&snippet, &id, true)).await {
+        Ok(result) => result,
+        Err(error) => return fail(args.id, format!("PowerShell worker stopped unexpectedly: {error}"), NativeErrorKind::Execution, NativeErrorStage::Execution),
+    };
+    #[cfg(windows)]
+    if result.ok {
+        if let Err(error) = crate::win32::registry::delete_value(
+            crate::win32::registry::Hive::CurrentUser,
+            r"Software\OptiGods\AppliedTweaks",
+            &result.id,
+        ) {
+            eprintln!("[applied-history] Could not clear tweak history for {}: {error:#}", result.id);
+            result.message.push_str(" Windows undo succeeded, but its applied-history marker could not be cleared.");
         }
     }
     result
