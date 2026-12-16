@@ -1,4 +1,4 @@
 {
-  "version": "5.2.199",
-  "notes": "V5.2.199 \u2014 GTA 6 tab: steadier frame pacing in Uncapped mode, a clean restart after the stream stalls, and a Brightness button on the hotbar. Every free tweak now has a working Undo button, and free accounts can use up to 100 tweaks matched to their PC."
+  "version": "5.2.200",
+  "notes": "V5.2.200 \u2014 GTA 6 tab: with Brightness on, black areas no longer show a checkerboard of small squares. The streaming timer now also shows in the small counter at the top of the picture, so you can see it in fullscreen and in screenshots. Controller connected to this PC: stick movements now reach the Xbox exactly as you make them, with no extra dead zone added. Button presses and stick moves are sent to the Xbox right away instead of with the next video frame. The delay shown in Uncapped mode with Frame Generation off is now correct."
 }

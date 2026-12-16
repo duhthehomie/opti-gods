@@ -2,7 +2,8 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import { Player, ApiClient, Gamepad } from "@/lib/xcloud-player.js";
 import { gta6XhomeLogin, gta6XhomeRequest, gta6XhomeTransferToken, gta6UncappedStatus, gta6PsCaptureStart, gta6PsCaptureStop, isNative, scanHardware, type Gta6LayerSettings } from "@/lib/tauri-bridge";
 import { Cadence } from "@/lib/gta6-cadence";
-import { logGta6Action, reportGta6Error } from "@/lib/gta6-errors";
+import { PadFast } from "@/lib/gta6-pad";
+import { logGta6Action, reportGta6Error, gta6StreamTimer } from "@/lib/gta6-errors";
 import { FrameGen, mixOf, MIX_TRACK } from "@/lib/gta6-framegen";
 import { GlHud } from "@/lib/gl-hud";
 import { startFrameSource, type FrameSource } from "@/lib/gta6-frame-source";
@@ -59,7 +60,10 @@ export type Gta6Stats = { fps: number; sent: number; out: number; low: number; h
   /** Busy network mode: extra WebRTC buffer in ms (0 = off). */
   busy: number;
   /** Auto quality level (-1 = off), anti-smear strength 0-1, scene cut in the last half second. */
-  q: number; str: number; cut: boolean };
+  q: number; str: number; cut: boolean;
+  /** Stream timer "mm:ss", the same time the log lines start with ("" while not streaming). Shown in the counter
+   *  so it stays visible in fullscreen and in screenshots (leaq, 5.2.200: "so i can better talk to u for logs"). */
+  timer: string };
 /** rtx-drop: the RTX video is dropping our generated frames. legacy: frame gen v2 could not (re)start, v1 is used. */
 export type Gta6Notice = "rtx-drop" | "legacy";
 type Props = { settings: Gta6LayerSettings; controllerOn: boolean; onPlaying: (on: boolean) => void; onStatus: (text: string) => void; onFullscreen: (on: boolean) => void; onGpu?: (gpu: string, motionOk: boolean) => void; onStats?: (st: Gta6Stats) => void; onNotice?: (n: Gta6Notice) => void; bar?: ReactNode; capture?: { host: string; name: string };
@@ -102,8 +106,8 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
   // RTX + frame gen: the generated frames are fed into this video so NVIDIA RTX Video Super Resolution upscales them.
   const rtxV = useRef<HTMLVideoElement>(null);
   const sRef = useRef(settings); sRef.current = settings;
-  const sess = useRef<{ api?: any; stream?: any; player?: any; pad?: any; timers: number[]; stopped: boolean }>({ timers: [], stopped: true });
-  const [hud, setHud] = useState<Gta6Stats>({ fps: 0, sent: 0, out: 0, low: 0, hz: 60, draw: 60, eff: 1, src: "", dst: "", fast: false, rtx: "", ftMs: 0, jitterMs: 0, eng: "", latMs: 0, busy: 0, q: -1, str: 1, cut: false });
+  const sess = useRef<{ api?: any; stream?: any; player?: any; pad?: any; padFast?: PadFast; timers: number[]; stopped: boolean }>({ timers: [], stopped: true });
+  const [hud, setHud] = useState<Gta6Stats>({ fps: 0, sent: 0, out: 0, low: 0, hz: 60, draw: 60, eff: 1, src: "", dst: "", fast: false, rtx: "", ftMs: 0, jitterMs: 0, eng: "", latMs: 0, busy: 0, q: -1, str: 1, cut: false, timer: "" });
   // Shown for a few seconds after the stream connects: monitor SDR/HDR, resolution and refresh rate.
   const [badge, setBadge] = useState<{ until: number; text: string } | null>(null);
   const connectedAt = useRef(0);
@@ -130,7 +134,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     try { s.player?.destroy(); } catch { /* already gone */ }
     if (endSession && s.stream) { try { await s.stream.stop(); log("session stopped"); } catch (e) { log(`stop session: ${String(e)}`); } }
     if (captureRef.current) { void gta6PsCaptureStop().catch(() => {}); setTap(false); }
-    s.pad = undefined; s.player = undefined; s.stream = undefined;
+    s.pad = undefined; s.padFast = undefined; s.player = undefined; s.stream = undefined;
     onPlaying(false);
   }, [onPlaying]);
 
@@ -138,12 +142,16 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
 
   /** The controller stays plugged in to the Xbox for the whole session (plugging it in again is what made the
    *  Xbox show "has started playing remotely"). Controller OFF instead sends a controller with nothing pressed
-   *  60 times a second, so the PC controller's buttons and sticks never reach the game. */
+   *  60 times a second, so the PC controller's buttons and sticks never reach the game.
+   *  5.2.200 (leaq: "the controller always feel VERY heavy"): a controller on this PC is passed on as it is. The
+   *  player library cut the first 20% of every stick direction before the game applied its own dead zone on top;
+   *  that is off now (gamepad_deadzone 0), the same as a controller plugged into the Xbox. Changes are also sent
+   *  the moment they are read instead of with the next video frame (PadFast, lib/gta6-pad.ts). */
   const attachPad = useCallback(() => {
     const s = sess.current;
     if (!s.player || s.pad) return;
     try {
-      const pad: any = new Gamepad(0, { enable_keyboard: false });
+      const pad: any = new Gamepad(0, { enable_keyboard: false, gamepad_deadzone: 0 });
       const real = pad.getGamepadState.bind(pad);
       pad.getGamepadState = () => {
         if (padOn.current) return real();
@@ -152,6 +160,9 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         const idle = pad.getDefaultFamepadFrame(); idle.GamepadIndex = 0; return idle;
       };
       s.pad = pad; pad.attach(s.player); log(`controller attached (${padOn.current ? "ON" : "OFF: nothing is sent"})`);
+      // Without the fast path the controller still works the old way (read 60 times a second, sent with video frames).
+      try { s.padFast = new PadFast(pad, s.player._channels.input); log("controller on this PC: no dead zone added, changes sent to the Xbox at once"); }
+      catch (e) { log(`controller fast path could not start, using the player's own timing: ${String(e)}`); }
     } catch (e) { reportGta6Error("attach controller", e); }
   }, []);
 
@@ -785,6 +796,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       if (!direct_) video.requestVideoFrameCallback(onFrame);
     };
     const draw = (now: number) => {
+      sess.current.padFast?.tick();
       if (lastRafAt) { const g = now - lastRafAt; if (g > maxRafGap) maxRafGap = g; } lastRafAt = now;
       if (now - lastArrive < 400) maxRafGap = 0; // only page pauses during a video gap count
       // Uncapped mode (5.2.156 log): with screen sync off the page drew 700-850 times a second while focused, and the
@@ -825,6 +837,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           const ls = fg2?.lastStats, w = pacer.takeWaits();
           log(`frames last 10 s: engine ${v2() ? `v2 (delay about ${Math.round(latMs)} ms, jitter buffer ${sRef.current.jitterMs ?? 6} ms (using ${pacer.bufferMs.toFixed(1)}), waited for the Xbox ${w.n}x (${Math.round(w.ms)} ms in total, longest ${w.max.toFixed(1)} ms), quality ${(sRef.current.autoQ ?? true) ? `L${tuner.level}` : "manual"}, scene cuts ${cuts}${ls ? `, motion ${Math.round(ls.motionPx)} px, strength ${Math.round(ls.strength * 100)}%, bad match ${Math.round(ls.badFraction * 100)}%, fast-turn blur cut ${Math.round((fg2?.fastPan ?? 0) * 75)}%` : ""})` : "v1"}${glLost ? ", WebGL context LOST (picture shown directly)" : ""}, Xbox sent ${diagSent}, shown ${recent(out, now)} FPS (made ${Math.round((madeTot - madeD) / 10)}/s)${(() => { const o = outMs + (outAt ? now - Math.max(outAt, diagAt) : 0); return o > 200 ? `, tabbed out ${(o / 1000).toFixed(1)} s of these 10 s` : ""; })()}${sRef.current.pace ? `, pacing moved ${paced} frames, ${lateN} late` : ""}, ${diagNew} new (${diagEarly} right after another), ${diagDup} repeated, cadence ${slotSrc} slot ${cadence.par} ${cadence.isFree(now) ? "irregular" : "regular"} change ${cadence.chg[0].toFixed(1)}/${cadence.chg[1].toFixed(1)} resyncs ${cadence.resyncs}, went irregular ${cadence.freeEntries}x, change p25 ${at(0.25)} p50 ${at(0.5)} p75 ${at(0.75)} max ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}, ${rtxFg() ? `RTX + ${sRef.current.mult}x mix${mixOf(sRef.current)}, RTX video showed ${rtxFrames}` : sRef.current.vsr ? "RTX" : `${sRef.current.mult === 0 ? "match screen" : `${sRef.current.mult}x`} ${v2() ? "v2" : `mix${mixOf(sRef.current)}`}`}`);
           madeD = madeTot; outMs = 0;
+          { const pf = sess.current.padFast; if (pf) log(pf.takeLine((now - diagAt) / 1000, padOn.current)); }
           log(`pacing check: frame arrival ${pacer.lateText}, rtp steps ${rtpStepN} (${rtpOddN} not 1500${rtpOddN ? `, last ${rtpOdd}` : ""})${uncappedRun ? `, clock ${clock ? `worker ${Math.round(tickN / 10)} ticks/s, late avg ${(tickSum / Math.max(1, tickN)).toFixed(2)} ms max ${tickMax.toFixed(1)}` : "page loop"}, made-frame gaps ${madeText()}` : ""}`);
           if (uncappedRun) { const q = noticed.splice(0).sort((a, b) => a - b); log(q.length ? `noticing delay saved by direct reading: p50 ${q[q.length >> 1].toFixed(1)} p95 ${q[Math.floor(q.length * 0.95)].toFixed(1)} ms (${q.length} frames)` : `direct frame reading: ${sourceAt ? "on, nothing to compare" : "not in use"}`); }
           rtpStepN = rtpOddN = 0; tickN = tickSum = tickMax = 0;
@@ -846,7 +859,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         const g = gaps.slice(-120); let ftMs = 0, jitterMs = 0;
         if (g.length >= 10) { ftMs = g.reduce((a, b) => a + b, 0) / g.length; jitterMs = Math.sqrt(g.reduce((a, b) => a + (b - ftMs) ** 2, 0) / g.length); }
         const st = { fps: recent(uniq, now), sent: recent(sent, now), out: recent(out, now), low: low1(), hz, draw: recent(raf1, now), eff: direct() ? 1 : effM, src: srcRes, dst: dstRes, fast: false, rtx: rtxFail && sRef.current.vsr ? "failed" : rtxFg() ? "fg" : "", ftMs, jitterMs, eng: v2() ? "v2" : "v1", latMs: v2() ? latMs : 0, busy: busyMs,
-          q: v2() && (sRef.current.autoQ ?? true) ? tuner.level : -1, str: v2() ? (fg2?.lastStats?.strength ?? 1) : 1, cut: now - cutAt < 500 };
+          q: v2() && (sRef.current.autoQ ?? true) ? tuner.level : -1, str: v2() ? (fg2?.lastStats?.strength ?? 1) : 1, cut: now - cutAt < 500, timer: gta6StreamTimer() };
         // Effective multiplier = what is really shown ÷ the game's own frames (5.5x on 165 Hz from 30).
         if (!direct() && st.fps > 0 && st.out > 0) st.eff = Math.round((st.out / st.fps) * 10) / 10;
         setHud(st); statsCb.current?.(st);
@@ -857,9 +870,10 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         const nowG = wantG && !!ghud;
         if (nowG !== ghudOn) { ghudOn = nowG; setGlHud(nowG); log(nowG ? "Uncapped fullscreen: counter drawn into the picture (nothing on top of it)" : "counter back to normal"); }
         if (ghudOn && ghud) {
-          const parts = st.fps === 0 && st.sent > 0 ? [{ text: "Still picture", color: "#ff9a3d" }] : st.eff > 1
-            ? [{ text: `Made with Framegen ${st.out}`, color: "#ff9a3d" }, { text: ` · From Xbox ${st.fps} · 1% LOW ${st.low.toFixed(0)} · ${st.eff}x`, color: "#ffffff" }]
-            : [{ text: `FPS ${st.out}`, color: "#ff9a3d" }, { text: ` · 1% LOW ${st.low.toFixed(0)}`, color: "#ffffff" }];
+          const tm = st.timer ? ` · Timer ${st.timer}` : "";
+          const parts = st.fps === 0 && st.sent > 0 ? [{ text: "Still picture", color: "#ff9a3d" }, { text: tm, color: "#ffffff" }] : st.eff > 1
+            ? [{ text: `Made with Framegen ${st.out}`, color: "#ff9a3d" }, { text: ` · From Xbox ${st.fps} · 1% LOW ${st.low.toFixed(0)} · ${st.eff}x${tm}`, color: "#ffffff" }]
+            : [{ text: `FPS ${st.out}`, color: "#ff9a3d" }, { text: ` · 1% LOW ${st.low.toFixed(0)}${tm}`, color: "#ffffff" }];
           try { ghud.setText(parts, cv.width / cv.clientWidth); } catch (e) { ghudFail = true; ghudOn = false; setGlHud(false); log(`counter in the picture failed: ${String(e)}`); }
         }
         if (ovOn.current) {
@@ -1065,7 +1079,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       if (!(uncappedRun ? m !== 1 : m === UNCAPPED) || !v2() || direct() || paused() || !raf) { uncOn = false; return; }
       // render2 only draws when the step changed; then sleep until the pacer's next step (+0.3 ms so it has
       // really moved), so every step is made exactly once at its own moment: 2x = a steady 60 from a 30 FPS game.
-      render2(performance.now()); rafFromClock();
+      render2(performance.now()); rafFromClock(); sess.current.padFast?.tick();
       // Timers can fire several ms late (5.2.156 log: 8x made 155-185 a second instead of 240, steps 4.2 ms apart),
       // so the last 6 ms before a step are waited out on this loop instead of a timer.
       const wait = boostOn() ? 1 : Math.min(20, pacer.msToNextStep(performance.now()) + 0.3);
@@ -1076,7 +1090,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         const m = sRef.current.mult | 0;
         if (!(uncappedRun ? m !== 1 : m === UNCAPPED) || !v2() || direct() || paused() || !raf) { uncOn = false; return; }
         tickN++; tickSum += e.data; if (e.data > tickMax) tickMax = e.data;
-        render2(performance.now()); rafFromClock();
+        render2(performance.now()); rafFromClock(); sess.current.padFast?.tick();
         // Also wake for the next page draw (rafDue), so draws are not held to frame-gen steps alone.
         const tNow = performance.now(), toDraw = uncappedRun && !rafPending ? Math.max(0, rafDue - tNow) : 99;
         clock?.postMessage({ wait: boostOn() ? 1 : Math.min(20, pacer.msToNextStep(tNow) + 0.3, toDraw + 0.1) });
@@ -1261,6 +1275,8 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
                 <><span className="text-[#ff9a3d]" data-testid="text-gta6-fps">FPS {hud.out}</span> · 1% LOW {hud.low.toFixed(0)}{hud.rtx === "fg" ? " · RTX" : ""}</>
               )
               )}
+              {/* Stream timer (same time as the log lines), so it is visible in fullscreen and in screenshots. */}
+              {hud.timer ? <span data-testid="text-gta6-counter-timer"> · Timer {hud.timer}</span> : null}
             </div>
           )}
           {badge && badge.until > Date.now() && (

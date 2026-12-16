@@ -41,6 +41,8 @@ function push(e: Gta6LogEntry) { entries.push(e); if (entries.length > MAX) entr
 let streamStartAt: number | null = null;
 export function setGta6StreamStart(at: number | null) { streamStartAt = at; }
 export const fmtStreamTime = (ms: number) => { const t = Math.max(0, Math.floor(ms / 1000)); return `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`; };
+/** The stream timer as shown in the log lines ("47:12"), or "" while not streaming. */
+export function gta6StreamTimer(): string { return streamStartAt ? fmtStreamTime(Date.now() - streamStartAt) : ""; }
 export function logGta6Action(action: string) { push({ time: new Date().toISOString(), kind: "action", action: streamStartAt ? `[+${fmtStreamTime(Date.now() - streamStartAt)}] ${action}` : action }); }
 
 function playErrorTone() {

@@ -513,6 +513,29 @@ uniform float u_bright;
 uniform int u_flip;
 in vec2 v_uv;
 out vec4 o;
+// Near-black smoothing, only with Brightness on (5.2.200, leaq: "in black spots i am seeing checkers").
+// The console's video keeps near-black areas in 16x16 blocks that differ by one step out of 255. Nobody can
+// see that until the Brightness curve lifts the darkest tones the most (one step becomes 4 at 25%, 26 at
+// 100%). So before the curve, a near-black pixel is evened out with the 8 places one block (16 video pixels)
+// away; the 1-2-1 weights each way cancel a checkerboard of blocks exactly. A place only counts when it is
+// within about one step of this pixel, so detail, edges and bright things next to a dark area are never
+// mixed in, and no pixel moves by more than about one step. Returns the change to add (0 for other pixels).
+vec3 evenDark(vec3 e, vec2 uv) {
+  float top = (24.0 + 40.0 * u_bright) / 255.0;
+  float dark = 1.0 - smoothstep(0.5 * top, top, max(e.r, max(e.g, e.b)));
+  if (dark <= 0.0) return vec3(0.0);
+  vec2 s = 16.0 / u_videoPx;
+  vec3 acc = e * 4.0;
+  float wsum = 4.0;
+  for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+    if (i == 0 && j == 0) continue;
+    vec3 n = textureLod(u_src, uv + vec2(float(i), float(j)) * s, 0.0).rgb;
+    vec3 df = abs(n - e);
+    float w = float((2 - abs(i)) * (2 - abs(j))) * (1.0 - smoothstep(1.25 / 255.0, 2.25 / 255.0, max(df.r, max(df.g, df.b))));
+    acc += n * w; wsum += w;
+  }
+  return (acc / wsum - e) * dark;
+}
 void main() {
   vec2 uv = u_flip == 1 ? vec2(v_uv.x, 1.0 - v_uv.y) : v_uv;
   vec3 b = texture(u_src, uv + vec2(0.0, -u_texel.y)).rgb;
@@ -531,7 +554,7 @@ void main() {
   vec3 w = amp * guard * (-1.0 / mix(8.0, 5.0, clamp(u_sharp, 0.0, 1.0))) * step(0.001, u_sharp);
   vec3 c = clamp((b * w + d * w + f * w + h * w + e) / (1.0 + 4.0 * w), 0.0, 1.0);
   // Brightness 0..1 (slider 0..100): lifts gamma and a little gain, so dark nights come up the way GTA's own brightness does.
-  if (u_bright > 0.0) c = clamp(pow(c, vec3(1.0 / (1.0 + 1.2 * u_bright))) * (1.0 + 0.25 * u_bright), 0.0, 1.0);
+  if (u_bright > 0.0) c = clamp(pow(clamp(c + evenDark(e, uv), 0.0, 1.0), vec3(1.0 / (1.0 + 1.2 * u_bright))) * (1.0 + 0.25 * u_bright), 0.0, 1.0);
   o = vec4(c, 1.0);
 }`;
 
@@ -1264,7 +1287,10 @@ export class DisplayPacer {
     if (!f.length || this.offset === null) return null;
     const vs = this.fixedVsyncMs || this.vsync;
     this.stepBuffer(now);
-    const latencyMs = vs + this.frameMs + this.bufferMs;
+    // 5.2.200: Uncapped with frame generation off shows each real frame after the buffer alone (its step is one game
+    // frame, which cancels the game-frame wait below), but this estimate still added both: it said about 76 ms where
+    // a replay test measured 15-20 ms. Only the number shown changes; the pacing is the same.
+    const latencyMs = this.multiplierCap === 1 && this.fixedVsyncMs ? Math.max(0, this.frameMs - vs) + this.bufferMs : vs + this.frameMs + this.bufferMs;
     if (f.length === 1) return { a: f[0].slot, b: f[0].slot, t: 0, key: `${f[0].id}`, cut: false, latencyMs };
     const display = now + vs;
     let target = display - this.offset - this.frameMs - this.bufferMs;
