@@ -7,6 +7,7 @@ import { logGta6Action, reportGta6Error, gta6StreamTimer } from "@/lib/gta6-erro
 import { FrameGen, mixOf, MIX_TRACK } from "@/lib/gta6-framegen";
 import { GlHud } from "@/lib/gl-hud";
 import { startFrameSource, type FrameSource } from "@/lib/gta6-frame-source";
+import { GapProbe, readRtc } from "@/lib/gta6-gap-probe";
 import { FramegenV2, DisplayPacer, RtpClock, AutoTuner, DEFAULT_FG2, GTA_HUD_ZONES, type FramegenV2Settings, type HudZone } from "@/lib/framegen-v2";
 
 /** Red error when the Xbox is off, unplugged or asleep and could not be woken. */
@@ -402,6 +403,21 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     const cell = new Float32Array(GX * GY);
     const sorted = new Float32Array(GX * GY);
     let diagAt = 0, diagMax = 0, diagDup = 0, diagNew = 0, diagEarly = 0;
+    // 5.2.201 (log only): the longest gap of these 10 s at each stage and when it began (how long after the previous
+    // 10 s lines). leaq's 15 Dec Xbox logs (5.2.199) have one hole of about 100 ms in every 10 s; these show which
+    // stage stopped. gap (gta6-gap-probe.ts) reads WebRTC's counters while such a gap is still open.
+    const lg = { arr: 0, arrAt: 0, arrRtp: -1, burst: 0, burstEnd: 0, fresh: 0, freshAt: 0, made: 0, madeAt: 0, tick: 0, tickAt: 0, draw: 0, drawAt: 0, upMax: 0 };
+    let tickPrev = 0;
+    const gap = new GapProbe({
+      stats: async () => { const pc = (sess.current.player as any)?._peerConnection as RTCPeerConnection | undefined; return pc && typeof pc.getStats === "function" && pc.connectionState === "connected" ? readRtc(await pc.getStats()) : null; },
+      now: () => performance.now(), later: (f, ms) => { window.setTimeout(f, ms); }, log,
+      alive: () => !!raf && !paused() && performance.now() - connectedAt.current > 5000,
+    });
+    // One frame-clock tick on the page (Uncapped): a long gap between two ticks means the page itself paused.
+    const noteTick = (t: number) => {
+      if (tickPrev) { const g = t - tickPrev; if (g > lg.tick && g < 5000) { lg.tick = g; lg.tickAt = tickPrev - diagAt; } }
+      tickPrev = t; gap.poll(t, lastArrive, diagAt);
+    };
     const diagMotion: number[] = [];
     let effM = 1, srcRes = "", dstRes = "";
     let video: HTMLVideoElement | null = null, lastU = 0, uMs = 33.3, uCount = 0, prev: Uint8ClampedArray | null = null, raf = 0, lastKey = "", rafLast = 0, hz = 60, tick = 0;
@@ -615,7 +631,9 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       // 5.2.171: more while the network is busy (see noteNetFreeze), back to 0 once it has been calm for 45 s.
       if (busyMs && performance.now() - lastNetFreeze > 45000) { log(`busy network over: no freeze for 45 s, WebRTC video buffer back to 0 ms`); busyMs = 0; netFreezes.length = 0; }
       for (const rx of pc.getReceivers()) { const r = rx as any; if (rx.track?.kind === "video" && "jitterBufferTarget" in r && r.jitterBufferTarget !== busyMs) { try { r.jitterBufferTarget = busyMs; log(`video jitterBufferTarget set to ${busyMs}`); } catch (e) { log(`video jitterBufferTarget ${busyMs} refused: ${String(e)}`); } } }
+      const readAt = performance.now();
       void pc.getStats().then(r => {
+        try { gap.setBase(readRtc(r), readAt); } catch { /* log only */ }
         let v: any = null, rtt = -1, pairId = "", pair: any = null;
         const byId = new Map<string, any>();
         r.forEach((x: any) => { byId.set(x.id, x); if (x.type === "inbound-rtp" && x.kind === "video") v = x; if (x.type === "transport" && x.selectedCandidatePairId) pairId = x.selectedCandidatePairId; });
@@ -710,6 +728,10 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         const lostNear = net.length >= 2 ? net[net.length - 1].lost - net[Math.max(0, net.length - 4)].lost : -1;
         if (rtpJump < 0 || rtpJump >= 100) { if (lostNear !== 0) askKeyframe("after a freeze"); else log("no keyframe asked: no packets were lost, the picture is intact"); }
       }
+      // 5.2.201 (log only): the longest gap between arriving frames, the Xbox's picture clock across it, and how many frames came right after it.
+      if (now < lg.burstEnd) lg.burst++;
+      if (lastArrive > 0) { const g = now - lastArrive; if (g > lg.arr && g < 5000) { lg.arr = g; lg.arrAt = lastArrive - diagAt; lg.arrRtp = typeof meta?.rtpTimestamp === "number" && rtpPrev >= 0 ? ((meta.rtpTimestamp - rtpPrev) >>> 0) / 90 : -1; lg.burst = 1; lg.burstEnd = now + 100; } }
+      gap.arrived(now);
       lastArrive = now;
       let dup = false, cut = false;
       const rtp = meta?.rtpTimestamp, pf = meta?.presentedFrames;
@@ -771,7 +793,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         if (d || !smartSkip) prev = d; // smart skipping compares with the last checked picture
       } catch { /* first frames */ }
       if (!dup) {
-        if (lastU) { const du = now - lastU; if (du < 250) uMs = uMs * 0.85 + du * 0.15; }
+        if (lastU) { const du = now - lastU; if (du < 250) uMs = uMs * 0.85 + du * 0.15; if (du > lg.fresh && du < 5000) { lg.fresh = du; lg.freshAt = lastU - diagAt; } }
         lastU = now; uCount++; uniq.push(now);
         if (direct()) shown(now);
         if (!direct()) {
@@ -782,7 +804,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
               gl2.bindTexture(gl2.TEXTURE_2D, ftex[slot]); gl2.pixelStorei(gl2.UNPACK_FLIP_Y_WEBGL, false);
               gl2.texImage2D(gl2.TEXTURE_2D, 0, gl2.RGBA8, gl2.RGBA, gl2.UNSIGNED_BYTE, picture);
               fg2.resize(video.videoWidth, video.videoHeight, curW || video.videoWidth, curH || video.videoHeight);
-              fg2.buildPyramid(slot, ftex[slot]); perf.up += performance.now() - u0; perf.upN++;
+              fg2.buildPyramid(slot, ftex[slot]); { const up = performance.now() - u0; perf.up += up; perf.upN++; if (up > lg.upMax) lg.upMax = up; }
               const sec = typeof rtp === "number" ? rtpClock.toSeconds(rtp) : typeof meta?.mediaTime === "number" ? meta.mediaTime : now / 1000;
               pacer.push(slot, sec, now, cut, performance.now()); realN++;
             }
@@ -813,6 +835,9 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       perf.rafs++; if (!uncappedRun && rafLast && hz && now - rafLast > 1.5 * (1000 / hz) && now - rafLast < 300) perf.miss++;
       if (uncappedRun) { rafN++; if (!rafT0) { rafT0 = now; shownT0 = shownTot; madeT0 = madeTot; } else if (now - rafT0 >= 5000) { const outN = shownTot - shownT0, madeN = madeTot - madeT0; shownT0 = shownTot; madeT0 = madeTot; const per = (n: number) => Math.round(n * 1000 / (now - rafT0)); log(`uncapped check: page draws ${per(rafN)}/s, frames made ${per(madeN)}/s, ${uncSend ? `sent straight to Windows (FPS counter) ${per(outN)}/s, page draws with a new picture ${per(rafNewN)}/s` : `new frames on screen ${per(outN)}/s`}${ghudOn ? ", counter drawn into the picture" : ""} (screen ${savedHz() || "?"} Hz)`); rafN = 0; rafNewN = 0; rafT0 = now; } }
       if (rafLast > 0 && now - rafLast > 300 && document.visibilityState === "visible" && now - connectedAt.current > 5000) log(`freeze: this PC paused the picture for ${Math.round(now - rafLast)} ms (video from the Xbox ${now - lastArrive < 300 ? "kept coming" : "also stopped"})`);
+      // 5.2.201 (log only): the longest gap between page draws, and a WebRTC reading once the video has been quiet for 45 ms.
+      if (rafLast > 0) { const g = now - rafLast; if (g > lg.draw && g < 5000) { lg.draw = g; lg.drawAt = rafLast - diagAt; } }
+      gap.poll(now, lastArrive, diagAt);
       if (uncappedRun) hz = savedHz() || 60;
       else if (rafLast) { dts.push(now - rafLast); if (dts.length > 120) dts.shift(); if (dts.length >= 60) {
         // Monitor refresh = the fastest steady gaps (when the PC is busy some frames are late, so the median would read too low).
@@ -841,17 +866,20 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           log(`pacing check: frame arrival ${pacer.lateText}, rtp steps ${rtpStepN} (${rtpOddN} not 1500${rtpOddN ? `, last ${rtpOdd}` : ""})${uncappedRun ? `, clock ${clock ? `worker ${Math.round(tickN / 10)} ticks/s, late avg ${(tickSum / Math.max(1, tickN)).toFixed(2)} ms max ${tickMax.toFixed(1)}` : "page loop"}, made-frame gaps ${madeText()}` : ""}`);
           if (uncappedRun) { const q = noticed.splice(0).sort((a, b) => a - b); log(q.length ? `noticing delay saved by direct reading: p50 ${q[q.length >> 1].toFixed(1)} p95 ${q[Math.floor(q.length * 0.95)].toFixed(1)} ms (${q.length} frames)` : `direct frame reading: ${sourceAt ? "on, nothing to compare" : "not in use"}`); }
           rtpStepN = rtpOddN = 0; tickN = tickSum = tickMax = 0;
+          { const at = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+            log(`longest gaps last 10 s (time = how long after the previous 10 s lines it began): video frames arriving ${lg.arr.toFixed(1)} ms at ${at(lg.arrAt)} (Xbox picture clock moved ${lg.arrRtp >= 0 ? `${Math.round(lg.arrRtp)} ms` : "?"} across it, ${lg.burst} frames in the next 100 ms), new game frames ${lg.fresh.toFixed(1)} ms at ${at(lg.freshAt)}${uncappedRun ? `, frames made ${lg.made.toFixed(1)} ms at ${at(lg.madeAt)}, frame clock on the page ${lg.tick.toFixed(1)} ms at ${at(lg.tickAt)}` : ""}, page draws ${lg.draw.toFixed(1)} ms at ${at(lg.drawAt)}, slowest frame upload ${lg.upMax.toFixed(1)} ms`); }
           // Freeze cause: WebRTC's own counters (totals; compare with the previous line). lost/nack rising = network,
           // dropped rising with no loss = this PC's decoder.
           const pc = (sess.current.player as any)?._peerConnection as RTCPeerConnection | undefined;
           if (pc && typeof pc.getStats === "function") void pc.getStats().then(r => r.forEach((x: any) => {
-            if (x.type === "inbound-rtp" && x.kind === "video") log(`rtc: received ${x.framesReceived ?? "?"} decoded ${x.framesDecoded ?? "?"} dropped ${x.framesDropped ?? "?"} lost ${x.packetsLost ?? "?"} nack ${x.nackCount ?? "?"} pli ${x.pliCount ?? "?"} freezes ${x.freezeCount ?? "?"} decode ${typeof x.totalDecodeTime === "number" ? x.totalDecodeTime.toFixed(1) : "?"} s, jitter ${typeof x.jitter === "number" ? Math.round(x.jitter * 1000) : "?"} ms, held in WebRTC ${(() => { const n = (x.jitterBufferEmittedCount ?? 0) - jbCount, d = (x.jitterBufferDelay ?? 0) - jbDelay; const t = jbDelay >= 0 && n > 0 ? `${(1000 * d / n).toFixed(1)} ms per frame in the last 10 s` : "? in the last 10 s"; jbDelay = x.jitterBufferDelay ?? 0; jbCount = x.jitterBufferEmittedCount ?? 0; return t; })()} (avg ${x.jitterBufferEmittedCount ? Math.round(1000 * x.jitterBufferDelay / x.jitterBufferEmittedCount) : "?"} ms since start, asked to hold ${busyMs} ms)`);
+            if (x.type === "inbound-rtp" && x.kind === "video") log(`rtc: received ${x.framesReceived ?? "?"} decoded ${x.framesDecoded ?? "?"} dropped ${x.framesDropped ?? "?"} lost ${x.packetsLost ?? "?"} nack ${x.nackCount ?? "?"} pli ${x.pliCount ?? "?"} key ${x.keyFramesDecoded ?? "?"} freezes ${x.freezeCount ?? "?"} decode ${typeof x.totalDecodeTime === "number" ? x.totalDecodeTime.toFixed(1) : "?"} s, jitter ${typeof x.jitter === "number" ? Math.round(x.jitter * 1000) : "?"} ms, held in WebRTC ${(() => { const n = (x.jitterBufferEmittedCount ?? 0) - jbCount, d = (x.jitterBufferDelay ?? 0) - jbDelay; const t = jbDelay >= 0 && n > 0 ? `${(1000 * d / n).toFixed(1)} ms per frame in the last 10 s` : "? in the last 10 s"; jbDelay = x.jitterBufferDelay ?? 0; jbCount = x.jitterBufferEmittedCount ?? 0; return t; })()} (avg ${x.jitterBufferEmittedCount ? Math.round(1000 * x.jitterBufferDelay / x.jitterBufferEmittedCount) : "?"} ms since start, asked to hold ${busyMs} ms)`);
             if (x.type === "inbound-rtp" && x.kind === "video") { const rtt = net.length ? net[net.length - 1].rtt : -1; log(`delay parts: Opti Gods about ${Math.round(latMs)} ms (estimate); measured: round trip ${rtt >= 0 ? Math.round(rtt) : "?"} ms, decode ${x.framesDecoded ? (1000 * x.totalDecodeTime / x.framesDecoded).toFixed(1) : "?"} ms per frame since start`); }
           })).catch(() => {});
         }
         if (diagAt) { const av = (a: number, n: number) => (n ? (a / n).toFixed(1) : "-");
           log(`timing last 10 s: page draws ${Math.round(perf.rafs / 10)}/s (${perf.miss} late for the screen), frame work avg ${av(perf.cpu, perf.cpuN)} ms max ${perf.cpuMax.toFixed(1)}, Xbox frame check avg ${av(perf.chk, perf.chkN)} ms max ${perf.chkMax.toFixed(1)} (${perf.chkN}x on the page's thread${chkSkipEarly ? `, ${chkSkipEarly} skipped right after a new frame` : ""})${perf.bgN || chkBusy ? `, off the page's thread ${perf.bgN}x avg ${av(perf.bg, perf.bgN)} ms max ${perf.bgMax.toFixed(1)}${chkBusy ? ` (${chkBusy} skipped: still busy)` : ""}` : ""}, upload avg ${av(perf.up, perf.upN)} ms, graphics card per made frame ${gpuTimer ? `${av(perf.gpu, perf.gpuN)} ms` : "not measurable"}, output ${curW}x${curH}`); }
         Object.assign(perf, { chk: 0, chkMax: 0, chkN: 0, bg: 0, bgMax: 0, bgN: 0, up: 0, upN: 0, cpu: 0, cpuMax: 0, cpuN: 0, rafs: 0, miss: 0, gpu: 0, gpuN: 0 });
+        Object.assign(lg, { arr: 0, arrAt: 0, arrRtp: -1, burst: 0, burstEnd: 0, fresh: 0, freshAt: 0, made: 0, madeAt: 0, tick: 0, tickAt: 0, draw: 0, drawAt: 0, upMax: 0 });
         diagAt = now; chkSkipEarly = 0; chkBusy = 0; cuts = 0; paced = 0; lateN = 0; diagSent = 0; diagMax = 0; diagDup = 0; diagNew = 0; diagEarly = 0; diagMotion.length = 0;
       }
       if (now - tick > 300) { tick = now; recent(uniq, now);
@@ -1065,7 +1093,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         effM = mult === 1 ? 1 : rtxWas ? 2 : uncappedRun ? runMult(mult) : mult === UNCAPPED ? 8 : mult === 0 ? Math.round((hz / srcN) * 10) / 10 : Math.min(mult, Math.round((hz / srcN) * 10) / 10);
         if (pic !== lastKey) {
           lastKey = pic; madeTot++; picDirty = true;
-          if (uncappedRun) { if (madeAt && now - madeAt < 500 && madeGapN < madeGaps.length) madeGaps[madeGapN++] = now - madeAt; madeAt = now; }
+          if (uncappedRun) { if (madeAt && now - madeAt < 500 && madeGapN < madeGaps.length) madeGaps[madeGapN++] = now - madeAt; if (madeAt && now - madeAt > lg.made && now - madeAt < 5000) { lg.made = now - madeAt; lg.madeAt = madeAt - diagAt; } madeAt = now; }
           if (uncSend) shown(now);
           if (rtxWas) { try { feed(now); } catch (e) { rtxFail = true; log(`RTX + frame gen feed: ${String(e)}`); } }
         }
@@ -1076,10 +1104,10 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     uncCh.port1.onmessage = () => {
       const S = sRef.current;
       const m = S.mult | 0;
-      if (!(uncappedRun ? m !== 1 : m === UNCAPPED) || !v2() || direct() || paused() || !raf) { uncOn = false; return; }
+      if (!(uncappedRun ? m !== 1 : m === UNCAPPED) || !v2() || direct() || paused() || !raf) { uncOn = false; tickPrev = 0; return; }
       // render2 only draws when the step changed; then sleep until the pacer's next step (+0.3 ms so it has
       // really moved), so every step is made exactly once at its own moment: 2x = a steady 60 from a 30 FPS game.
-      render2(performance.now()); rafFromClock(); sess.current.padFast?.tick();
+      { const t0 = performance.now(); noteTick(t0); render2(t0); } rafFromClock(); sess.current.padFast?.tick();
       // Timers can fire several ms late (5.2.156 log: 8x made 155-185 a second instead of 240, steps 4.2 ms apart),
       // so the last 6 ms before a step are waited out on this loop instead of a timer.
       const wait = boostOn() ? 1 : Math.min(20, pacer.msToNextStep(performance.now()) + 0.3);
@@ -1088,9 +1116,9 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     if (clock) {
       clock.onmessage = (e: MessageEvent<number>) => {
         const m = sRef.current.mult | 0;
-        if (!(uncappedRun ? m !== 1 : m === UNCAPPED) || !v2() || direct() || paused() || !raf) { uncOn = false; return; }
+        if (!(uncappedRun ? m !== 1 : m === UNCAPPED) || !v2() || direct() || paused() || !raf) { uncOn = false; tickPrev = 0; return; }
         tickN++; tickSum += e.data; if (e.data > tickMax) tickMax = e.data;
-        render2(performance.now()); rafFromClock(); sess.current.padFast?.tick();
+        { const t0 = performance.now(); noteTick(t0); render2(t0); } rafFromClock(); sess.current.padFast?.tick();
         // Also wake for the next page draw (rafDue), so draws are not held to frame-gen steps alone.
         const tNow = performance.now(), toDraw = uncappedRun && !rafPending ? Math.max(0, rafDue - tNow) : 99;
         clock?.postMessage({ wait: boostOn() ? 1 : Math.min(20, pacer.msToNextStep(tNow) + 0.3, toDraw + 0.1) });
