@@ -1110,9 +1110,40 @@ export class DisplayPacer {
   /** Buffer in use, moved toward its goal by at most 10 ms per second, so a change never shows as a jump or a pause. */
   private bufNow = -1;
   private bufAt = 0;
-  /** Times the newest real frame was used up before the next one arrived (the picture waited for the Xbox). */
+  /** Times a made frame was due but the next real frame had not arrived yet (the picture really waited for the Xbox).
+   *  5.2.199: before, this also counted every time the newest real frame was merely reached, even when the next one
+   *  arrived before the next made frame was due; leaq's 15 Dec logs read 120-215 per 10 s where about 20 were real.
+   *  Uncapped measures it exactly when the late frame becomes usable (push); Capped when a screen refresh asks (sample). */
   starved = 0;
   private starving = false;
+  private waitNow = 0;
+  private heldMs = 0;
+  private heldMax = 0;
+  private waitsTaken = 0;
+  /** Real waits since the last call: how many, their total length and the longest one (ms). For the log. */
+  takeWaits() { const w = { n: this.starved - this.waitsTaken, ms: this.heldMs, max: this.heldMax }; this.waitsTaken = this.starved; this.heldMs = 0; this.heldMax = 0; return w; }
+  private held(ms: number) { this.heldMs += ms; if (ms > this.heldMax) this.heldMax = ms; }
+  /** 5.2.199, Uncapped: the game's frame time, from the last 32 game frames instead of the 3-5 in the queue. With uneven game frames
+   *  (33 and 50 ms mixed: action, driving, under 30 FPS) the old value jumped between 33 and 50 ms several times a
+   *  second, and every jump moved the whole picture clock by 17 ms: a hold or a skip each time (replay test at a
+   *  25 FPS game, 8x: 170 of 240 frames made, about 10 holds over 12 ms a second). It now changes only when the game's
+   *  rate really changes; single late or early game frames are covered by the buffer (coverGaps) instead. */
+  steadyFrameTime = false; // set in Uncapped only: Capped (leaq's approved 4x setup) keeps the old frame time, unchanged
+  private gapHist: number[] = [];
+  private frameNow = 0;
+  private frameVotes = 0;
+  private noteGap(gap: number) {
+    const h = this.gapHist; h.push(gap); if (h.length > 32) h.shift();
+    const s = [...h].sort((a, b) => a - b), med = Math.min(100, Math.max(8, s[s.length >> 1]));
+    // Start of a stream: follow the frames seen so far.
+    if (this.frameNow <= 0 || h.length < 6) { this.frameNow = med; this.frameVotes = 0; return; }
+    // Six game frames in a row at one other rate: the game changed its frame rate (30 <-> 60, or a steady 20). Switch at once.
+    const l = h.slice(-6), lo = Math.min(...l), hi = Math.max(...l);
+    if (hi - lo <= 4 && Math.abs((lo + hi) / 2 - this.frameNow) > 4) { this.frameNow = Math.min(100, Math.max(8, (lo + hi) / 2)); this.frameVotes = 0; return; }
+    // Mixed frame times: switch only when most of the last 32 frames, for 8 frames in a row, say so.
+    if (Math.abs(med - this.frameNow) <= 4) { this.frameVotes = 0; return; }
+    if (++this.frameVotes >= 8) { this.frameNow = med; this.frameVotes = 0; }
+  }
   /** Buffer actually used: the chosen one, raised to cover how late frames really arrive (at most 12 ms more).
    *  5.2.156 log: with a 4 ms buffer, 5x capped made ~120 a second instead of 150 and 3x ~84 instead of 90,
    *  because frames arriving a few ms late used up the newest frame and the next steps were skipped. */
@@ -1146,7 +1177,8 @@ export class DisplayPacer {
     return this.frames[0].slot;
   }
 
-  push(slot: number, mediaSec: number, arrivalMs: number, cut = false) {
+  /** readyMs: when the frame is usable (uploaded), if later than its arrival. Only used to measure real waits. */
+  push(slot: number, mediaSec: number, arrivalMs: number, cut = false, readyMs = arrivalMs) {
     const ms = mediaSec * 1000;
     const off = arrivalMs - ms;
     // Track the fastest arrival; relax slowly upward so a lasting network delay change is absorbed.
@@ -1162,9 +1194,16 @@ export class DisplayPacer {
     if (late <= 150) { this.lateness.push(late); if (this.lateness.length > 90) this.lateness.shift(); }
     if (this.lateness.length >= 30) { const s = [...this.lateness].sort((a, b) => a - b); this.autoMs = s[Math.min(s.length - 1, Math.floor(s.length * this.autoPct))] + 1; }
     const last = this.frames[this.frames.length - 1];
+    if (last && ms - last.ms > 0 && ms - last.ms <= 250) this.noteGap(ms - last.ms);
     if (last && late <= 150 && ms - last.ms > 0 && ms - last.ms <= 250) {
       this.needs.push(Math.max(0, late) + Math.max(0, ms - last.ms - this.frameMs)); if (this.needs.length > 90) this.needs.shift();
       if (this.needs.length >= 30) { const s = [...this.needs].sort((a, b) => a - b); this.needMs = s[Math.min(s.length - 1, Math.floor(s.length * this.autoPct))] + 1; }
+    }
+    // Uncapped: was the first made frame past the newest real frame already due when this frame became usable?
+    if (last && this.fixedVsyncMs && ms - last.ms > 0 && ms - last.ms <= 250) {
+      const cap = this.multiplierCap, gap = ms - last.ms;
+      const over = readyMs + this.fixedVsyncMs - this.offset - this.frameMs - this.bufferMs - last.ms - (cap >= 2 ? gap / cap : cap === 1 ? gap : this.fixedVsyncMs);
+      if (over > 0) { this.starved++; this.held(over); }
     }
     if (last && ms - last.ms > 250) { this.frames = []; this.lastTarget = -Infinity; } // stall/scene jump: restart cleanly
     this.frames.push({ slot, ms, id: this.nextId++, cut });
@@ -1188,6 +1227,7 @@ export class DisplayPacer {
   get refreshHz() { return 1000 / (this.fixedVsyncMs || this.vsync); }
 
   private get frameMs() {
+    if (this.steadyFrameTime) return this.frameNow > 0 ? this.frameNow : 1000 / 30;
     const f = this.frames;
     if (f.length < 2) return 1000 / 30;
     const d: number[] = [];
@@ -1231,9 +1271,12 @@ export class DisplayPacer {
     // Never step back in time by a small amount (a clock correction would replay a step).
     if (target < this.lastTarget && this.lastTarget - target < 50) target = this.lastTarget;
     this.lastTarget = target;
-    const over = target > f[f.length - 1].ms;
-    if (over && !this.starving) this.starved++;
-    this.starving = over;
+    // Capped: a real wait = this refresh's frame (one step past the newest real frame) is due and that frame is not here yet.
+    if (!this.fixedVsyncMs) {
+      const cap = this.multiplierCap, overMs = target - f[f.length - 1].ms - (cap >= 2 ? this.frameMs / cap : cap === 1 ? this.frameMs : 0);
+      if (overMs > 0) { if (!this.starving) { this.starved++; this.starving = true; } this.waitNow = overMs; }
+      else if (this.starving) { this.starving = false; this.held(this.waitNow); this.waitNow = 0; }
+    }
     for (let i = f.length - 2; i >= 0; i--) {
       if (target >= f[i].ms || i === 0) {
         const A = f[i], B = f[i + 1];

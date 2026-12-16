@@ -339,7 +339,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     let tuner = new AutoTuner();
     let lastRaf2 = 0, cutAt = 0, cuts = 0, tunerLevelWas = 0, statCutKey = "";
     // Uncapped: extra frames between screen refreshes on a fast timer (the screen still shows up to its refresh rate).
-    let uncTimer = 0, uncOn = false, hzSavedAt = 0, hzWarned = false, lastR = 0, rafHold = 0, starvedD = 0;
+    let uncTimer = 0, uncOn = false, hzSavedAt = 0, hzWarned = false, lastR = 0, rafHold = 0;
     // 5.2.165: Uncapped page draws are started from the precise frame clock (worker) once due, not only from a page
     // timer. leaq's RTX 5060 log: the page timer fired only every ~16-18 ms (Windows' default timer step), so the page
     // drew 49-57 times a second at 165 Hz while frame gen made 160-217 frames a second; only page draws reach the screen.
@@ -400,8 +400,17 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     let shownAt = 0, period = 33.3, realN = 0, stagedAt = 0, srcN = 30, paced = 0, lateN = 0;
     // 1% low: the slowest 1% of frame-to-frame gaps on screen over the last few seconds.
     // Timing for the error log (every 10 s): where each frame's time goes, to find what holds the FPS down.
-    const perf = { chk: 0, chkMax: 0, chkN: 0, up: 0, upN: 0, cpu: 0, cpuMax: 0, cpuN: 0, rafs: 0, miss: 0, gpu: 0, gpuN: 0 };
+    const perf = { chk: 0, chkMax: 0, chkN: 0, bg: 0, bgMax: 0, bgN: 0, up: 0, upN: 0, cpu: 0, cpuMax: 0, cpuN: 0, rafs: 0, miss: 0, gpu: 0, gpuN: 0 };
     let shownTot = 0, madeTot = 0, madeT0 = 0, madeD = 0, picDirty = false;
+    // 5.2.199: time between made frames in Uncapped, for the log: the direct measure of how even the pacing is.
+    const madeGaps = new Float32Array(4096); let madeGapN = 0, madeAt = 0;
+    const madeText = () => {
+      const n = madeGapN; madeGapN = 0;
+      if (n < 20) return "-";
+      const q = madeGaps.slice(0, n).sort(), lim = 2500 / (Math.max(1, srcN) * runMult(sRef.current.mult | 0));
+      let long = 0; for (let i = n - 1; i >= 0 && q[i] > lim; i--) long++;
+      return `p50 ${q[n >> 1].toFixed(1)} p95 ${q[Math.floor(n * 0.95)].toFixed(1)} max ${q[n - 1].toFixed(1)} ms, ${long} longer than ${lim.toFixed(1)} ms (2.5 steps)`;
+    };
     const shown = (now: number) => { shownTot++; if (lastOut && now - lastOut < 500) { gaps.push(now - lastOut); if (gaps.length > 600) gaps.shift(); } lastOut = now; out.push(now); };
     const low1 = () => { if (gaps.length < 20) return 0; const q = gaps.slice().sort((x, y) => y - x); return 1000 / q[Math.floor(q.length / 100)]; };
     const RATES = [60, 75, 90, 100, 120, 144, 165, 170, 175, 180, 200, 240, 280, 300, 360];
@@ -472,6 +481,79 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     // per 10 s = 5-6 s of every 10 s spent waiting), so frames made fell from ~200 to 100-130/s. Above 4 ms a check,
     // (2.5 ms since 5.2.173) the irregular mode checks 3 frames in a row out of every 6 (9 above 8 ms); the frames between follow the slot pattern.
     let chkCost = 0, chkLimited = false, chkSkipEarly = 0, smartWas = false;
+    // Black Xbox picture (loading, "restart checkpoint" fades): see boostOn. d = the 96x54 picture.
+    const noteBlack = (d: Uint8ClampedArray, now: number) => {
+      let lum = 0, top = 0;
+      for (let i = 0; i < d.length; i += 4) { const v = d[i] + d[i + 1] + d[i + 2]; lum += v; if (v > top) top = v; }
+      const black = lum / (SW * SH * 3) < 3 && top < 72;
+      if (black === blackNow) return;
+      blackNow = black;
+      if (black) { blackAt = now; blackN = 0; if (uncappedRun && !rtxWas) log("black screen: extra black frames on"); }
+      else if (blackN) log(`black screen over after ${((now - blackAt) / 1000).toFixed(1)} s: ${blackN} extra black frames (${Math.round(blackN * 1000 / Math.max(1, now - blackAt))}/s)`);
+    };
+    // How much picture d differs from picture p (both 96x54): mx = the area that changed most, md = the median area
+    // (the even, whole-picture encoder noise), motion = mx - md, m = the whole picture's average change.
+    const picDiff = (d: Uint8ClampedArray, p: Uint8ClampedArray) => {
+      cell.fill(0); let s = 0;
+      for (let y = 0; y < SH; y++) for (let x = 0; x < SW; x++) {
+        const i = (y * SW + x) * 4;
+        const v = Math.abs(d[i] - p[i]) + Math.abs(d[i + 1] - p[i + 1]) + Math.abs(d[i + 2] - p[i + 2]);
+        s += v; cell[((y * GY) / SH | 0) * GX + ((x * GX) / SW | 0)] += v;
+      }
+      const per = (SW / GX) * (SH / GY) * 3;
+      let mx = 0; for (let k = 0; k < cell.length; k++) { sorted[k] = cell[k] / per; mx = Math.max(mx, sorted[k]); }
+      sorted.sort(); const md = sorted[sorted.length >> 1];
+      return { mx, md, motion: mx - md, m: s / (SW * SH * 3) };
+    };
+    // 5.2.199: in Uncapped, while the game's frame rate is regular, the picture check runs on its own worker
+    // (picture-check.worker.ts) instead of stopping the page's thread 15 times a second for 1.5-6 ms each (up to 37 ms
+    // in leaq's 15 Dec Xbox logs; replay test at 8x: about 4 fewer late frames and 1 fewer visible hold every second).
+    // Frames are counted by their slot at once, as 9 of every 12 already were; the result only updates the lock a few
+    // ms later. Irregular frame rate, Capped mode, or a worker that can't run: the check stays on the page's thread.
+    let chkW: Worker | null = null, chkSeq = 0, chkBusy = 0, chkLost = 0, chkFrame = 0;
+    const chkSent = new Map<number, { slot: number; at: number; n: number }>();
+    let chkPrev: { slot: number; d: Uint8ClampedArray } | null = null;
+    const chkOff = (why: string) => { if (!chkW) return; chkW.terminate(); chkW = null; chkSent.clear(); chkPrev = null; log(`picture checks stay on the page's thread: ${why}`); };
+    if (uncappedRun && typeof (window as any).VideoFrame === "function" && typeof (window as any).OffscreenCanvas === "function") {
+      try {
+        chkW = new Worker(new URL("../lib/picture-check.worker.ts", import.meta.url), { type: "module" });
+        chkW.onmessage = (e: MessageEvent<{ id: number; d?: Uint8ClampedArray; ms?: number; error?: string }>) => {
+          const r = e.data, q = chkSent.get(r.id);
+          if (!q) return;
+          chkSent.delete(r.id);
+          if (r.error || !r.d) { chkPrev = null; if (++chkLost >= 3) chkOff(r.error || "no picture came back"); return; }
+          if (!perf.bgN && !chkLost && chkSeq <= 3) log("picture checks now run off the page's thread while the game's frame rate is regular");
+          chkLost = 0;
+          const c = r.ms ?? 0; perf.bg += c; perf.bgN++; if (c > perf.bgMax) perf.bgMax = c;
+          noteBlack(r.d, q.at);
+          if (chkPrev && chkPrev.slot === q.slot - 1) {
+            const st = picDiff(r.d, chkPrev.d);
+            cadence.note(q.at, q.slot, Math.max(st.motion, st.md), st.m > 40, st.md);
+            diagMax = Math.max(diagMax, st.mx);
+            if (diagMotion.length < 1200) diagMotion.push(Math.round(st.motion * 10) / 10);
+          }
+          chkPrev = { slot: q.slot, d: r.d };
+        };
+        chkW.onerror = (e) => chkOff(e.message || "the worker was blocked");
+      } catch (e) { chkW = null; log(`picture checks stay on the page's thread: ${String(e)}`); }
+    }
+    // Sends a copy of this frame to the worker. false = not sent, check it here on the page's thread.
+    const sendCheck = (frame: VideoFrame | undefined, slot: number, at: number): boolean => {
+      if (!chkW || !video) return false;
+      // No answer after 1.5 s and 60 more frames: drop what is waiting. Three times in a row: the worker is not working.
+      const first = chkSent.values().next().value;
+      if (first && at - first.at > 1500 && chkFrame - first.n > 60) { chkSent.clear(); chkPrev = null; if (++chkLost >= 3) { chkOff("the worker stopped answering"); return false; } }
+      // The worker is still on earlier frames (one check can take 15-37 ms): skip this check, don't queue frames up.
+      if (chkSent.size >= 3) { chkBusy++; return true; }
+      let f: VideoFrame | null = null;
+      try {
+        f = frame ? frame.clone() : new VideoFrame(video);
+        const id = ++chkSeq;
+        chkW.postMessage({ id, frame: f }, [f]);
+        chkSent.set(id, { slot, at, n: chkFrame });
+        return true;
+      } catch (e) { try { f?.close(); } catch { /* already closed */ } chkOff(String(e)); return false; }
+    };
     // RTP step check (log only): if the Xbox's frame steps are not exactly 1500 (e.g. 1501/1502 at 59.94 FPS),
     // rounding rtp / 1500 slips a slot now and then, which would explain the climbing "resyncs".
     let rtpPrev = -1, rtpOddN = 0, rtpOdd = 0, rtpStepN = 0, rtpSlot = 0;
@@ -595,7 +677,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       // check and frame upload; drawing restarts with fresh pacing on return.
       if (paused()) { lastArrive = now; prev = null; if (!direct_) video.requestVideoFrameCallback(onFrame); return; }
       const picture: HTMLVideoElement | VideoFrame = direct_ ?? video;
-      sent.push(now); diagSent++;
+      sent.push(now); diagSent++; chkFrame++;
       // Freeze recorder: a gap in the video from the Xbox (network or console) is logged with its length,
       // so a short freeze can be told apart from the PC pausing the picture (logged in draw()).
       if (burstAt && now - burstAt < 300) burstN++;
@@ -608,6 +690,10 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         // 5.2.171: and only when packets were really lost. Leaq's download logs asked 14 times with 1 packet lost in
         // total: the Xbox had skipped those frames itself, so the picture was intact and each keyframe only added data.
         burstAt = now; burstN = 0;
+        // 5.2.199: after a pause of half a second or more the frame before the pause is stale. Motion tracking and
+        // blending between it and the first new frame smear (leaq: smearing after drops), and frames still queued in the
+        // pacer replay old motion. Start fresh from the first frame that arrives, as Unfreeze does.
+        if (gap >= 500) { try { fg.reset(); pacer.reset(); fg2?.reset(); } catch { /* optional */ } pairKey2 = ""; statCutKey = ""; v2Ready = false; prev = null; chkPrev = null; lastKey = ""; }
         // Not a network freeze when this PC paused the page (tabbed out, minimized) or the stream was reconnecting.
         if (document.visibilityState === "visible" && maxRafGap < 200 && gap < 5000) noteNetFreeze(now, gap);
         const lostNear = net.length >= 2 ? net[net.length - 1].lost - net[Math.max(0, net.length - 4)].lost : -1;
@@ -640,37 +726,22 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       // 5.2.178 (review): a new picture compares with the last checked one only while smart skipping; on a switch, start fresh.
       if (smartSkip !== smartWas) { smartWas = smartSkip; prev = null; }
       const since = cadence.sinceNew(slot);
-      const doCheck = smartSkip ? (since >= 2 || since < 1)
+      let doCheck = smartSkip ? (since >= 2 || since < 1)
         : !locked ? (!limitK || slot < 0 || !cadence.locked || (chkPhase++ % limitK) < 3)
         : (chkPhase++ % (rtxWas ? 60 : 12)) < 3; // 5.2.169: RTX log, 15-25 ms per check
       if (smartSkip && !doCheck) chkSkipEarly++;
+      // 5.2.199: regular frame rate in Uncapped: this check runs off the page's thread and the frame goes by its slot.
+      if (doCheck && locked && sendCheck(direct_, slot, now)) doCheck = false;
       try {
         let d: Uint8ClampedArray | null = null;
         if (doCheck) {
           const c0 = performance.now(); sctx.drawImage(picture, 0, 0, SW, SH); d = sctx.getImageData(0, 0, SW, SH).data;
           const c = performance.now() - c0; perf.chk += c; perf.chkN++; if (c > perf.chkMax) perf.chkMax = c;
           chkCost = chkCost ? chkCost * 0.9 + Math.min(c, 60) * 0.1 : c;
-          let lum = 0, top = 0;
-          for (let i = 0; i < d.length; i += 4) { const v = d[i] + d[i + 1] + d[i + 2]; lum += v; if (v > top) top = v; }
-          const black = lum / (SW * SH * 3) < 3 && top < 72;
-          if (black !== blackNow) {
-            blackNow = black;
-            if (black) { blackAt = now; blackN = 0; if (uncappedRun && !rtxWas) log("black screen: extra black frames on"); }
-            else if (blackN) log(`black screen over after ${((now - blackAt) / 1000).toFixed(1)} s: ${blackN} extra black frames (${Math.round(blackN * 1000 / Math.max(1, now - blackAt))}/s)`);
-          }
+          noteBlack(d, now);
         }
         if (d && prev) {
-          cell.fill(0); let s = 0;
-          for (let y = 0; y < SH; y++) for (let x = 0; x < SW; x++) {
-            const i = (y * SW + x) * 4;
-            const v = Math.abs(d[i] - prev[i]) + Math.abs(d[i + 1] - prev[i + 1]) + Math.abs(d[i + 2] - prev[i + 2]);
-            s += v; cell[((y * GY) / SH | 0) * GX + ((x * GX) / SW | 0)] += v;
-          }
-          const per = (SW / GX) * (SH / GY) * 3;
-          let mx = 0; for (let k = 0; k < cell.length; k++) { sorted[k] = cell[k] / per; mx = Math.max(mx, sorted[k]); }
-          sorted.sort(); const md = sorted[sorted.length >> 1];
-          const motion = mx - md; // change in one area above the even, whole-picture encoder noise
-          const m = s / (SW * SH * 3);
+          const { mx, md, motion, m } = picDiff(d, prev); // motion = change in one area above the even, whole-picture encoder noise
           // The Xbox streams 60 frames a second; at 30 FPS every other frame repeats the last one with
           // a little extra detail from the encoder. A frame 1 stream frame after a new one must
           // change clearly to count, so that encoder detail is not taken for game movement.
@@ -702,7 +773,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
               fg2.resize(video.videoWidth, video.videoHeight, curW || video.videoWidth, curH || video.videoHeight);
               fg2.buildPyramid(slot, ftex[slot]); perf.up += performance.now() - u0; perf.upN++;
               const sec = typeof rtp === "number" ? rtpClock.toSeconds(rtp) : typeof meta?.mediaTime === "number" ? meta.mediaTime : now / 1000;
-              pacer.push(slot, sec, now, cut); realN++;
+              pacer.push(slot, sec, now, cut, performance.now()); realN++;
             }
             // Frame pacing: hold the new real frame and show it on an even clock (see paint()).
             else if (sRef.current.pace) { if (fg.stage(video, cut, (mixOf(sRef.current) & MIX_TRACK) !== 0)) { realN++; lateN++; shownAt = now; period = 1000 / srcN; } stagedAt = now; }
@@ -751,10 +822,10 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           const q = diagMotion.slice().sort((x, y) => x - y), at = (f: number) => q.length ? q[Math.min(q.length - 1, Math.floor(q.length * f))] : 0;
           if (v2() && glErrs < 5) { const er = gl2.getError(); if (er) { glErrs++; log(`frame gen v2 WebGL error ${er}`); } }
           log(`fades last 10 s: ${fadePairs} frame pairs blended`); fadePairs = 0;
-          const ls = fg2?.lastStats;
-          log(`frames last 10 s: engine ${v2() ? `v2 (delay about ${Math.round(latMs)} ms, jitter buffer ${sRef.current.jitterMs ?? 6} ms (using ${pacer.bufferMs.toFixed(1)}), waited for the Xbox ${pacer.starved - starvedD}x, quality ${(sRef.current.autoQ ?? true) ? `L${tuner.level}` : "manual"}, scene cuts ${cuts}${ls ? `, motion ${Math.round(ls.motionPx)} px, strength ${Math.round(ls.strength * 100)}%, bad match ${Math.round(ls.badFraction * 100)}%, fast-turn blur cut ${Math.round((fg2?.fastPan ?? 0) * 75)}%` : ""})` : "v1"}${glLost ? ", WebGL context LOST (picture shown directly)" : ""}, Xbox sent ${diagSent}, shown ${recent(out, now)} FPS (made ${Math.round((madeTot - madeD) / 10)}/s)${(() => { const o = outMs + (outAt ? now - Math.max(outAt, diagAt) : 0); return o > 200 ? `, tabbed out ${(o / 1000).toFixed(1)} s of these 10 s` : ""; })()}${sRef.current.pace ? `, pacing moved ${paced} frames, ${lateN} late` : ""}, ${diagNew} new (${diagEarly} right after another), ${diagDup} repeated, cadence ${slotSrc} slot ${cadence.par} ${cadence.isFree(now) ? "irregular" : "regular"} change ${cadence.chg[0].toFixed(1)}/${cadence.chg[1].toFixed(1)} resyncs ${cadence.resyncs}, went irregular ${cadence.freeEntries}x, change p25 ${at(0.25)} p50 ${at(0.5)} p75 ${at(0.75)} max ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}, ${rtxFg() ? `RTX + ${sRef.current.mult}x mix${mixOf(sRef.current)}, RTX video showed ${rtxFrames}` : sRef.current.vsr ? "RTX" : `${sRef.current.mult === 0 ? "match screen" : `${sRef.current.mult}x`} ${v2() ? "v2" : `mix${mixOf(sRef.current)}`}`}`);
-          madeD = madeTot; outMs = 0; starvedD = pacer.starved;
-          log(`pacing check: frame arrival ${pacer.lateText}, rtp steps ${rtpStepN} (${rtpOddN} not 1500${rtpOddN ? `, last ${rtpOdd}` : ""})${uncappedRun ? `, clock ${clock ? `worker ${Math.round(tickN / 10)} ticks/s, late avg ${(tickSum / Math.max(1, tickN)).toFixed(2)} ms max ${tickMax.toFixed(1)}` : "page loop"}` : ""}`);
+          const ls = fg2?.lastStats, w = pacer.takeWaits();
+          log(`frames last 10 s: engine ${v2() ? `v2 (delay about ${Math.round(latMs)} ms, jitter buffer ${sRef.current.jitterMs ?? 6} ms (using ${pacer.bufferMs.toFixed(1)}), waited for the Xbox ${w.n}x (${Math.round(w.ms)} ms in total, longest ${w.max.toFixed(1)} ms), quality ${(sRef.current.autoQ ?? true) ? `L${tuner.level}` : "manual"}, scene cuts ${cuts}${ls ? `, motion ${Math.round(ls.motionPx)} px, strength ${Math.round(ls.strength * 100)}%, bad match ${Math.round(ls.badFraction * 100)}%, fast-turn blur cut ${Math.round((fg2?.fastPan ?? 0) * 75)}%` : ""})` : "v1"}${glLost ? ", WebGL context LOST (picture shown directly)" : ""}, Xbox sent ${diagSent}, shown ${recent(out, now)} FPS (made ${Math.round((madeTot - madeD) / 10)}/s)${(() => { const o = outMs + (outAt ? now - Math.max(outAt, diagAt) : 0); return o > 200 ? `, tabbed out ${(o / 1000).toFixed(1)} s of these 10 s` : ""; })()}${sRef.current.pace ? `, pacing moved ${paced} frames, ${lateN} late` : ""}, ${diagNew} new (${diagEarly} right after another), ${diagDup} repeated, cadence ${slotSrc} slot ${cadence.par} ${cadence.isFree(now) ? "irregular" : "regular"} change ${cadence.chg[0].toFixed(1)}/${cadence.chg[1].toFixed(1)} resyncs ${cadence.resyncs}, went irregular ${cadence.freeEntries}x, change p25 ${at(0.25)} p50 ${at(0.5)} p75 ${at(0.75)} max ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}, ${rtxFg() ? `RTX + ${sRef.current.mult}x mix${mixOf(sRef.current)}, RTX video showed ${rtxFrames}` : sRef.current.vsr ? "RTX" : `${sRef.current.mult === 0 ? "match screen" : `${sRef.current.mult}x`} ${v2() ? "v2" : `mix${mixOf(sRef.current)}`}`}`);
+          madeD = madeTot; outMs = 0;
+          log(`pacing check: frame arrival ${pacer.lateText}, rtp steps ${rtpStepN} (${rtpOddN} not 1500${rtpOddN ? `, last ${rtpOdd}` : ""})${uncappedRun ? `, clock ${clock ? `worker ${Math.round(tickN / 10)} ticks/s, late avg ${(tickSum / Math.max(1, tickN)).toFixed(2)} ms max ${tickMax.toFixed(1)}` : "page loop"}, made-frame gaps ${madeText()}` : ""}`);
           if (uncappedRun) { const q = noticed.splice(0).sort((a, b) => a - b); log(q.length ? `noticing delay saved by direct reading: p50 ${q[q.length >> 1].toFixed(1)} p95 ${q[Math.floor(q.length * 0.95)].toFixed(1)} ms (${q.length} frames)` : `direct frame reading: ${sourceAt ? "on, nothing to compare" : "not in use"}`); }
           rtpStepN = rtpOddN = 0; tickN = tickSum = tickMax = 0;
           // Freeze cause: WebRTC's own counters (totals; compare with the previous line). lost/nack rising = network,
@@ -766,9 +837,9 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           })).catch(() => {});
         }
         if (diagAt) { const av = (a: number, n: number) => (n ? (a / n).toFixed(1) : "-");
-          log(`timing last 10 s: page draws ${Math.round(perf.rafs / 10)}/s (${perf.miss} late for the screen), frame work avg ${av(perf.cpu, perf.cpuN)} ms max ${perf.cpuMax.toFixed(1)}, Xbox frame check avg ${av(perf.chk, perf.chkN)} ms max ${perf.chkMax.toFixed(1)} (${perf.chkN}x${chkSkipEarly ? `, ${chkSkipEarly} skipped right after a new frame` : ""}), upload avg ${av(perf.up, perf.upN)} ms, graphics card per made frame ${gpuTimer ? `${av(perf.gpu, perf.gpuN)} ms` : "not measurable"}, output ${curW}x${curH}`); }
-        Object.assign(perf, { chk: 0, chkMax: 0, chkN: 0, up: 0, upN: 0, cpu: 0, cpuMax: 0, cpuN: 0, rafs: 0, miss: 0, gpu: 0, gpuN: 0 });
-        diagAt = now; chkSkipEarly = 0; cuts = 0; paced = 0; lateN = 0; diagSent = 0; diagMax = 0; diagDup = 0; diagNew = 0; diagEarly = 0; diagMotion.length = 0;
+          log(`timing last 10 s: page draws ${Math.round(perf.rafs / 10)}/s (${perf.miss} late for the screen), frame work avg ${av(perf.cpu, perf.cpuN)} ms max ${perf.cpuMax.toFixed(1)}, Xbox frame check avg ${av(perf.chk, perf.chkN)} ms max ${perf.chkMax.toFixed(1)} (${perf.chkN}x on the page's thread${chkSkipEarly ? `, ${chkSkipEarly} skipped right after a new frame` : ""})${perf.bgN || chkBusy ? `, off the page's thread ${perf.bgN}x avg ${av(perf.bg, perf.bgN)} ms max ${perf.bgMax.toFixed(1)}${chkBusy ? ` (${chkBusy} skipped: still busy)` : ""}` : ""}, upload avg ${av(perf.up, perf.upN)} ms, graphics card per made frame ${gpuTimer ? `${av(perf.gpu, perf.gpuN)} ms` : "not measurable"}, output ${curW}x${curH}`); }
+        Object.assign(perf, { chk: 0, chkMax: 0, chkN: 0, bg: 0, bgMax: 0, bgN: 0, up: 0, upN: 0, cpu: 0, cpuMax: 0, cpuN: 0, rafs: 0, miss: 0, gpu: 0, gpuN: 0 });
+        diagAt = now; chkSkipEarly = 0; chkBusy = 0; cuts = 0; paced = 0; lateN = 0; diagSent = 0; diagMax = 0; diagDup = 0; diagNew = 0; diagEarly = 0; diagMotion.length = 0;
       }
       if (now - tick > 300) { tick = now; recent(uniq, now);
         // Frame pacing: average time between frames on screen and how much it wobbles (lower = smoother).
@@ -907,6 +978,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       // 5.2.175: with Smoothest on, the buffer also covers uneven game frames (see DisplayPacer.coverGaps), within the
       // same limits as above (Uncapped Smoothest + Lowest delay: chosen buffer + 32 ms at most).
       pacer.coverGaps = smoothest;
+      pacer.steadyFrameTime = uncappedRun; // 5.2.199: see DisplayPacer.noteGap
       pacer.onRaf(now);
       const dRaf = lastRaf2 ? now - lastRaf2 : 0; lastRaf2 = now;
       // Low-end GPU preset: auto quality never goes above level 2 (L2 = search range 7).
@@ -957,7 +1029,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           gl2.bindFramebuffer(gl2.FRAMEBUFFER, null); gl2.viewport(0, 0, curW, curH);
           gl2.clearColor(0, 0, 0, 1); gl2.clear(gl2.COLOR_BUFFER_BIT); gl2.clearColor(0, 0, 0, 0);
           if (ghudOn && ghud) { try { ghud.draw(curW, curH, Math.round(6 * curH / Math.max(1, cv.clientHeight))); } catch { /* drawn normally next frame */ } }
-          madeTot++; picDirty = true; blackN++;
+          madeTot++; picDirty = true; blackN++; madeAt = 0;
           if (uncSend) shown(now);
           return;
         }
@@ -979,6 +1051,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         effM = mult === 1 ? 1 : rtxWas ? 2 : uncappedRun ? runMult(mult) : mult === UNCAPPED ? 8 : mult === 0 ? Math.round((hz / srcN) * 10) / 10 : Math.min(mult, Math.round((hz / srcN) * 10) / 10);
         if (pic !== lastKey) {
           lastKey = pic; madeTot++; picDirty = true;
+          if (uncappedRun) { if (madeAt && now - madeAt < 500 && madeGapN < madeGaps.length) madeGaps[madeGapN++] = now - madeAt; madeAt = now; }
           if (uncSend) shown(now);
           if (rtxWas) { try { feed(now); } catch (e) { rtxFail = true; log(`RTX + frame gen feed: ${String(e)}`); } }
         }
@@ -1052,7 +1125,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       try {
         fg = new FrameGen(cv);
         try { fg2 = new FramegenV2(gl2, SLOTS); } catch (e) { fg2 = null; log(`frame gen v2 could not restart, using v1: ${String(e)}`); noticeCb.current?.("legacy"); }
-        ftex = mkTex(); pacer = new DisplayPacer(SLOTS); starvedD = 0; tuner = new AutoTuner(); tunerLevelWas = 0;
+        ftex = mkTex(); pacer = new DisplayPacer(SLOTS); tuner = new AutoTuner(); tunerLevelWas = 0;
         pairKey2 = ""; v2Ready = false; lastKey = ""; prev = null; glLost = false;
         log("WebGL context restored: frame generation is back");
       } catch (e) { glDead = true; reportGta6Error("restore frame generation after a graphics reset (the Xbox picture stays shown directly)", e); }
@@ -1066,7 +1139,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     const pauseDraw = (why: string) => { if (!raf) return; cancelAnimationFrame(raf); window.clearTimeout(rafHold); window.clearTimeout(uncTimer); raf = 0; rafPending = false; uncOn = false; log(why); };
     const resumeDraw = (why: string) => {
       if (raf || paused()) return;
-      pacer = new DisplayPacer(SLOTS); starvedD = 0; fg2?.reset(); fg.reset(); pairKey2 = ""; v2Ready = false; rafLast = 0; lastRaf2 = 0; dts.length = 0; prev = null; lastKey = "";
+      pacer = new DisplayPacer(SLOTS); fg2?.reset(); fg.reset(); pairKey2 = ""; v2Ready = false; rafLast = 0; lastRaf2 = 0; dts.length = 0; prev = null; lastKey = "";
       log(why);
       raf = requestAnimationFrame(draw);
     };
@@ -1086,7 +1159,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     raf = requestAnimationFrame(draw);
     return () => {
       source?.stop(); source = null;
-      layerReset.current = null; awaySet.current = null; window.clearInterval(netTimer); window.clearTimeout(uncTimer); window.clearTimeout(rafHold); uncCh.port1.onmessage = null; uncCh.port1.close(); clock?.terminate(); clock = null;
+      layerReset.current = null; awaySet.current = null; window.clearInterval(netTimer); window.clearTimeout(uncTimer); window.clearTimeout(rafHold); uncCh.port1.onmessage = null; uncCh.port1.close(); clock?.terminate(); clock = null; chkW?.terminate(); chkW = null;
       cv.removeEventListener("webglcontextlost", onLost); cv.removeEventListener("webglcontextrestored", onRestored); document.removeEventListener("visibilitychange", onVis);
       setGlHud(false);
       window.removeEventListener("blur", onBlur); window.removeEventListener("focus", onFocus);

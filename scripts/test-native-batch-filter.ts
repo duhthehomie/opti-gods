@@ -36,6 +36,8 @@ const predicate = runner.statements.find(node => ts.isFunctionDeclaration(node) 
 assert.ok(predicate, "Missing production NVIDIA action predicate");
 const bindings: Record<string, unknown> = {
   NATIVE_TWEAK_ID_SET: new Set(["DisableNDU"]),
+  // 5.2.197 moved the page's filters to the free instant-apply list (native IDs + the free extras).
+  FREE_INSTANT_TWEAK_ID_SET: new Set(["DisableNDU"]),
 };
 const compiledPredicate = transformSync(
   `const NVIDIA_PRESET_ACTION_ID = ${initializer(runner, "NVIDIA_PRESET_ACTION_ID")};

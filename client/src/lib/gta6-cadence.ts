@@ -21,6 +21,32 @@ export class Cadence {
   sinceNew(slot: number) { return this.lastNewSlot >= 0 ? slot - this.lastNewSlot : 99; }
   get locked() { return this.par >= 0; }
 
+  /** 5.2.199: a picture check that came back later (it ran off the page's thread). Updates what the lock knows
+   *  (how much each slot changes, whether the game's frames left the every-other-slot rhythm, a slipped lock) without
+   *  deciding anything: the frame was already counted by its slot when it arrived. Same rules as isDuplicate below. */
+  note(now: number, slot: number, change: number, cut: boolean, whole?: number) {
+    const p = slot & 1;
+    if (cut || (whole ?? change) >= 2.5) this.movedAt = now;
+    this.chg[p] = this.cnt[p] < 1 ? change : this.chg[p] * 0.85 + change * 0.15;
+    this.cnt[p]++;
+    if (this.par < 0) return;
+    const usual = Math.max(this.newChange, this.chg[this.par]);
+    if (p !== this.par && !cut && change > Math.max(3, 0.4 * usual)) {
+      this.hits = this.hits.filter((t) => now - t < 2000);
+      this.hits.push(now);
+      if (this.hits.length >= 3) {
+        if (!this.isFree(now)) this.freeEntries++;
+        this.freeUntil = now + 3000;
+      }
+    }
+    if (this.isFree(now)) return;
+    const o = 1 - this.par;
+    if (this.chg[o] > 1.5 && this.chg[o] > this.chg[this.par] * 1.6 + 0.3) {
+      if (++this.flips > 5) { this.par = o; this.flips = 0; this.resyncs++; }
+    } else this.flips = 0;
+    if (p === this.par && change > 1.2) this.newChange = this.newChange ? this.newChange * 0.9 + change * 0.1 : change;
+  }
+
   /** change = how much the picture changed since the frame just before it, or null when it wasn't checked.
    *  whole = the change of the whole picture (median of its areas), when known. */
   isDuplicate(now: number, slot: number, change: number | null, cut: boolean, whole?: number): boolean {

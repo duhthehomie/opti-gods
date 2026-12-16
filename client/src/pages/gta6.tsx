@@ -221,7 +221,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
     setNotice({ text: `AMD card found: Opti Gods turned on its best settings for you (Smoothest${weak ? " + Low-end GPU" : ""}). AMD Fluid Motion Frames is turned off automatically while you stream here and back on after.` });
   }, [gpu]); // eslint-disable-line react-hooks/exhaustive-deps
   const smFail = (e: unknown) => { logGta6Action(`Smooth Motion: ${String(e)}`); setNotice({ text: `NVIDIA Smooth Motion: ${String(e).replace(/^Error: /, "")} You can check it in the NVIDIA app (Graphics, Global settings).` }); };
-  const smSet = async (on: boolean) => { setSmBusy(true); try { setSm(await nvidiaSmoothMotion(on)); return true; } catch (e) { smFail(e); return false; } finally { setSmBusy(false); } };
+  const smSet = async (on: boolean) => { setSmBusy(true); try { const r = await nvidiaSmoothMotion(on); setSm(r); if (r !== null && r !== on) setNotice({ text: `NVIDIA Smooth Motion: the driver did not keep the ${on ? "ON" : "OFF"} setting. Check it in the NVIDIA app (Graphics, Global settings).` }); return true; } catch (e) { smFail(e); return false; } finally { setSmBusy(false); } };
   const onNotice = useCallback((n: Gta6Notice) => {
     if (n === "legacy") setNotice({ text: "Using legacy frame gen (v1)." });
     else setNotice({ text: "RTX upscaling is dropping generated frames on this PC. Frame gen is smoother with RTX off.", actions: [
@@ -414,7 +414,8 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   };
   // NVIDIA Smooth Motion switch: only while streaming, and never together with Opti Gods frame gen.
   const toggleSm = async () => {
-    if (sm === null || sm === undefined) { setFgOpen(true); return; }
+    if (sm === null) { setFgOpen(true); return; }
+    if (sm === undefined) { try { const r = await nvidiaSmoothMotion(); setSm(r); if (r === null) setFgOpen(true); } catch (e) { smFail(e); } return; }
     if (!sm) {
       if (!playing) { setNotice({ text: "Start streaming first: Opti Gods only turns NVIDIA Smooth Motion on while you stream, and turns it back off when you stop." }); return; }
       if (fgActive(s)) { setSmAsk({ kind: "sm" }); return; }
@@ -542,7 +543,6 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
                 {ownMode && <button type="button" data-testid="button-gta6-preset-fast" aria-pressed={fastOn} title="Lowest delay: one new frame per screen refresh with only a 2 ms pacing buffer and no motion blur. Works together with the other presets. RTX stays as it is." onClick={guard("preset lowest delay", () => togglePreset(4))} className={presetCls(fastOn)} style={presetStyle(fastOn)}>Lowest delay</button>}
                 {ownMode && v2 && <button type="button" data-testid="button-gta6-preset-lowend" aria-pressed={lowOn} title="Low-end GPU: keeps auto quality at level 2 or lighter (a smaller motion search) and lighter sharpening, for GTX 1650-class cards. Works together with the other presets." onClick={guard("preset low-end gpu", () => togglePreset(8))} className={presetCls(lowOn)} style={presetStyle(lowOn)}>Low-end GPU</button>}
                 {ownMode && <button type="button" data-testid="button-gta6-motion-blur" aria-pressed={blurOn} title="Motion blur (RSMB style): smooth, wavy blur along the motion for driving and clips. Made from the frame generation motion, so frame generation turns on with it. The HUD stays sharp. Each click goes up 25%, 50%, 75%, 100%, then off. Works together with the presets." onClick={guard("motion blur button", toggleBlur)} className={presetCls(blurOn)} style={presetStyle(blurOn)}>Motion blur {blurOn ? `${Math.round((s.blur ?? 0) * 100)}%` : "OFF"}</button>}
-                <button type="button" data-testid="button-gta6-framegen" title="Frame generation help" onClick={guard("frame generation help", () => setFgOpen(true))} className="rounded-full p-1.5 text-white hover:bg-white/10"><Zap className="w-4 h-4" /></button>
     </>
   );
   const quick = <span className="flex flex-wrap items-center justify-center gap-1 max-w-full rounded-3xl border border-white/25 p-1 [&_button]:whitespace-nowrap [&_button]:shrink-0" data-testid="gta6-quick">{quickItems}</span>;
@@ -556,6 +556,11 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
     setGmAsk(false); setGmBusy(true);
     try { await disableGamingMode(); setGm(false); } finally { setGmBusy(false); }
   };
+  // Brightness button (hotbar + fullscreen bar): each click goes up 25%, then back to 0; red at 100% like Sharp.
+  const BRIGHT_STEPS = [0, 0.25, 0.5, 0.75, 1];
+  const brightBtn = (testId: string) => (
+    <button type="button" data-testid={testId} title="Brightness (click for the next step: 25%, 50%, 75%, 100%, then 0%)" onClick={guard("brightness button", () => set({ bright: BRIGHT_STEPS.find(v => v > (s.bright ?? 0) + 0.001) ?? 0 }))} className={presetCls((s.bright ?? 0) >= 0.999)} style={presetStyle((s.bright ?? 0) >= 0.999)}>Brightness {Math.round((s.bright ?? 0) * 100)}%</button>
+  );
   // The hotbar in the header: Game mode, FPS counter (with its move button) and the quick buttons.
   const hotbar = (
     <span className="flex flex-wrap items-center justify-center gap-1 max-w-full rounded-3xl border border-white/25 p-1 [&_button]:whitespace-nowrap [&_button]:shrink-0" data-testid="gta6-hotbar">
@@ -566,7 +571,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
         <button type="button" data-testid="button-gta6-fps-move" title={moveHud ? "Locked in place when you click again" : "Click to move the FPS counter, click again to lock it"} disabled={!s.hud} aria-pressed={moveHud} onClick={guard("move fps counter", async () => { const n = !moveHud; await gta6StreamHudMove(n); setMoveHud(n); })} className={cn("rounded-full p-1 disabled:opacity-40", moveHud ? "bg-white text-black" : "bg-black/30 hover:bg-black/50")}>{moveHud ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}</button>
       </span>
       {quickItems}
-      {nvGpu && <button type="button" data-testid="button-gta6-hotbar-smooth-motion" aria-pressed={!!sm} disabled={smBusy} title={SM_TIP} onClick={guard("NVIDIA Smooth Motion", toggleSm)} className={cn("flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold text-white disabled:opacity-60", sm ? "" : "bg-white/10 hover:bg-white/20")} style={sm ? { background: "#76b900" } : undefined}><Zap className="w-3.5 h-3.5" />Smooth Motion {sm ? "ON" : "OFF"}</button>}
+      {brightBtn("button-gta6-hotbar-bright")}
     </span>
   );
   const SHARP = [0, 0.25, 0.5, 0.75, 1];
@@ -578,8 +583,8 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
         <button type="button" data-testid="button-gta6-fs-layer" aria-pressed={s.enabled} title="Opti Gods layer (frame gen + sharpen). OFF shows the Xbox picture untouched." onClick={guard("fullscreen layer switch", () => set({ enabled: !s.enabled }))} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white", s.enabled ? "" : "bg-white/10 hover:bg-white/20")} style={s.enabled ? { backgroundImage: GRAD } : undefined}>Layer {s.enabled ? "ON" : "OFF"}</button>
         <button type="button" data-testid="button-gta6-fs-controller" aria-pressed={pad} title="Controller on this PC: OFF stops this PC's controller from reaching the Xbox. A controller plugged into the Xbox itself always works." onClick={guard("fullscreen controller switch", () => { const n = !pad; own.current?.controller(n); setPad(n); })} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white", pad ? "" : "bg-white/10 hover:bg-white/20")} style={pad ? { backgroundImage: GRAD } : undefined}>Controller {pad ? "ON" : "OFF"}</button>
         <button type="button" data-testid="button-gta6-fs-fps" aria-pressed={s.hud} onClick={guard("fullscreen fps counter", () => set({ hud: !s.hud }))} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white", s.hud ? "" : "bg-white/10 hover:bg-white/20")} style={s.hud ? { backgroundImage: GRAD } : undefined}>FPS {s.hud ? "ON" : "OFF"}</button>
-        <button type="button" data-testid="button-gta6-fs-sharp" title="Sharpness (click for the next step)" onClick={guard("fullscreen sharpness", () => set({ sharpen: SHARP.find(v => v > s.sharpen + 0.001) ?? 0 }))} className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20">Sharp {Math.round(s.sharpen * 100)}%</button>
-        {nvGpu && <button type="button" data-testid="button-gta6-fs-smooth-motion" aria-pressed={!!sm} disabled={smBusy} title={SM_TIP} onClick={guard("fullscreen NVIDIA Smooth Motion", toggleSm)} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white disabled:opacity-50", sm ? "" : "bg-white/10 hover:bg-white/20")} style={sm ? { background: "#76b900" } : undefined}>Smooth Motion {sm ? "ON" : "OFF"}</button>}
+        <button type="button" data-testid="button-gta6-fs-sharp" title="Sharpness (click for the next step)" onClick={guard("fullscreen sharpness", () => set({ sharpen: SHARP.find(v => v > s.sharpen + 0.001) ?? 0 }))} className={presetCls(s.sharpen >= 0.999)} style={presetStyle(s.sharpen >= 0.999)}>Sharp {Math.round(s.sharpen * 100)}%</button>
+        {brightBtn("button-gta6-fs-bright")}
       </span>
     </>
   );
@@ -798,7 +803,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
               </div>
               </>}
               <div className="sm:col-span-2 flex items-center justify-between gap-3">
-                <div className="flex gap-2 flex-wrap"><button type="button" data-testid="button-gta6-smooth-motion" aria-pressed={!!sm} disabled={smBusy} title={sm === null ? "This NVIDIA driver has no Smooth Motion setting (needs driver 571.86 or newer). Click for help." : SM_TIP} onClick={guard("NVIDIA Smooth Motion", toggleSm)} className="shrink-0 flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold text-white disabled:opacity-50" style={sm ? { background: "#76b900" } : { backgroundImage: GRAD }}><Zap className="w-3.5 h-3.5" />NVIDIA Smooth Motion{sm === true ? " ON" : sm === false ? " OFF" : ""}</button><button type="button" data-testid="button-gta6-fluid-motion" onClick={guard("frame generation help", () => setFgOpen(true))} className="shrink-0 flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold text-white" style={{ backgroundImage: GRAD }}><Zap className="w-3.5 h-3.5" />AMD Fluid Motion Frames</button></div>
+                <div className="flex gap-2 flex-wrap"><button type="button" data-testid="button-gta6-smooth-motion" aria-pressed={sm === true} disabled={smBusy} title={sm === null ? "This NVIDIA driver has no Smooth Motion setting (needs driver 571.86 or newer). Click for help." : SM_TIP} onClick={guard("NVIDIA Smooth Motion", toggleSm)} className="shrink-0 flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold text-white disabled:opacity-50" style={sm === true ? { background: "#76b900" } : { background: "rgba(255,255,255,.12)" }}><Zap className="w-3.5 h-3.5" />NVIDIA Smooth Motion {sm === true ? "ON" : "OFF"}</button><button type="button" data-testid="button-gta6-smooth-motion-help" onClick={guard("Smooth Motion setup help", () => setFgOpen(true))} className="shrink-0 rounded-full border border-white/25 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-white/10">Smooth Motion setup</button><button type="button" data-testid="button-gta6-fluid-motion" onClick={guard("frame generation help", () => setFgOpen(true))} className="shrink-0 flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold text-white" style={{ backgroundImage: GRAD }}><Zap className="w-3.5 h-3.5" />AMD Fluid Motion Frames</button></div>
                 <p className="text-[11px] text-white/50">{ownMode && <> <button type="button" data-testid="button-gta6-mode" onClick={guard("switch player", async () => { await own.current?.stop(); setPlaying(false); setUsePage(true); })} className="underline text-white/70 hover:text-white">Use the Microsoft page instead</button></>}</p>
                 <button type="button" data-testid="button-gta6-download-log" onClick={guard("download error log", () => downloadGta6Log({ settings: s, fullscreen: fs }))}
                   className="shrink-0 flex items-center gap-1.5 rounded-full border border-white/25 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-white/10">

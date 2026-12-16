@@ -10,8 +10,8 @@ commands.allow = ["apply_tweak"]
 
 [[permission]]
 identifier = "allow-undo-tweak"
-description = "Undo a previously applied tweak."
-commands.allow = ["undo_tweak"]
+description = "Undo a previously applied tweak (built-in undo, or the reviewed undo the server sends for a free tweak)."
+commands.allow = ["undo_tweak", "undo_server_tweak"]
 
 [[permission]]
 identifier = "allow-list-tweaks"
