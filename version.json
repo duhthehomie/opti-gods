@@ -1,4 +1,4 @@
 {
-  "version": "5.2.201",
-  "notes": "V5.2.201 \u2014 GTA 6 tab: the log now records more about short pauses in the picture. For every 10 seconds it shows the longest gap between video frames, when it happened, and whether the video data, the decoding or the app itself stopped. Nothing changes in how the picture looks or plays."
+  "version": "5.2.202",
+  "notes": "V5.2.202 \u2014 GTA 6 tab (Xbox): when the picture freezes while the video data is still arriving, the app now asks the Xbox for a fresh picture after about a quarter of a second instead of waiting 3 seconds for the browser to do it, and the log records whether that brought the picture back. Fullscreen sharpness: the Sharp slider now also sharpens slightly wider detail when the picture is shown at the stream's size or larger, so fullscreen gets the boost a small window already had. Sharp 0 and small windows look the same as before. The log also records the picture size and the monitor size."
 }

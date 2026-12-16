@@ -553,6 +553,40 @@ void main() {
   float guard = smoothstep(0.02, 0.09, contrast) * (1.0 - 0.9 * smoothstep(4.0, 22.0, motionPx));
   vec3 w = amp * guard * (-1.0 / mix(8.0, 5.0, clamp(u_sharp, 0.0, 1.0))) * step(0.001, u_sharp);
   vec3 c = clamp((b * w + d * w + f * w + h * w + e) / (1.0 + 4.0 * w), 0.0, 1.0);
+  // 5.2.202 fullscreen sharpness (leaq, Sharp 100%: a small window "captures the full sharpness", fullscreen "doesnt
+  // look as sharp"). The pass above compares each pixel with the pixels right next to it on screen. In a half-size
+  // window those are 2 stream pixels away, which is where the stream's detail is, so it shows. Shown at the stream's
+  // own size they are 1 stream pixel away, where a compressed stream has almost nothing left to bring out. This adds
+  // the same comparison 2 stream pixels away, with the same strength curve as above, so the big picture gets the
+  // boost the window gets. It fades out as the picture gets smaller than the stream (none at 0.6x and below: a small
+  // window looks exactly as before) and is off at Sharp 0. Kept in check: next to nothing near black or white (the
+  // same rule as above), nothing in flat or noisy areas (the grain guard, measured over the wider area), no pixel
+  // moves by more than 7% of full range at Sharp 100% (bounds the bright and dark rims on hard edges), and it only
+  // changes brightness, not colour. Checked on two 1080p pictures: Sharp 0 and window sizes give the same pixels as
+  // 5.2.201; at stream size and Sharp 100% edges 2 stream pixels apart gain x1.57-1.63 (5.2.201: x1.28-1.29; the
+  // half-size window: x1.51-1.60).
+  // In fast motion it keeps a tenth, like the pass above, up to Sharp 50%; above that it keeps up to half at 100%
+  // (leaq: "cars look blurry while passing"), because it does not touch the single-pixel grain that guard is for.
+  float sh = clamp(u_sharp, 0.0, 1.0);
+  float wide = step(0.001, u_sharp) * smoothstep(0.6, 0.9, 1.0 / (u_texel.y * u_videoPx.y));
+  if (wide > 0.0) {
+    vec2 s = 2.0 / u_videoPx;
+    vec3 b2 = textureLod(u_src, uv + vec2(0.0, -s.y), 0.0).rgb;
+    vec3 d2 = textureLod(u_src, uv + vec2(-s.x, 0.0), 0.0).rgb;
+    vec3 f2 = textureLod(u_src, uv + vec2(s.x, 0.0), 0.0).rgb;
+    vec3 h2 = textureLod(u_src, uv + vec2(0.0, s.y), 0.0).rgb;
+    vec3 mn2 = min(mn, min(min(b2, d2), min(f2, h2)));
+    vec3 mx2 = max(mx, max(max(b2, d2), max(f2, h2)));
+    const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+    float lo = dot(mn2, LUMA), hi = dot(mx2, LUMA);
+    float amp2 = sqrt(clamp(min(lo, 1.0 - hi) / max(hi, 1e-4), 0.0, 1.0));
+    float con2 = max(max(mx2.r - mn2.r, mx2.g - mn2.g), mx2.b - mn2.b);
+    float still = 1.0 - mix(0.9, 0.5, smoothstep(0.5, 1.0, sh)) * smoothstep(4.0, 22.0, motionPx);
+    float w2 = amp2 * smoothstep(0.02, 0.09, con2) * still / mix(8.0, 5.0, sh);
+    float lim = 0.07 * sh;
+    float add = clamp(dot(e - 0.25 * (b2 + d2 + f2 + h2), LUMA) * 4.0 * w2 / (1.0 - 4.0 * w2), -lim, lim);
+    c = clamp(c + wide * add, 0.0, 1.0);
+  }
   // Brightness 0..1 (slider 0..100): lifts gamma and a little gain, so dark nights come up the way GTA's own brightness does.
   if (u_bright > 0.0) c = clamp(pow(clamp(c + evenDark(e, uv), 0.0, 1.0), vec3(1.0 / (1.0 + 1.2 * u_bright))) * (1.0 + 0.25 * u_bright), 0.0, 1.0);
   o = vec4(c, 1.0);

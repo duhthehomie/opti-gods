@@ -8,6 +8,7 @@ import { FrameGen, mixOf, MIX_TRACK } from "@/lib/gta6-framegen";
 import { GlHud } from "@/lib/gl-hud";
 import { startFrameSource, type FrameSource } from "@/lib/gta6-frame-source";
 import { GapProbe, readRtc } from "@/lib/gta6-gap-probe";
+import { StallGuard } from "@/lib/gta6-stall-guard";
 import { FramegenV2, DisplayPacer, RtpClock, AutoTuner, DEFAULT_FG2, GTA_HUD_ZONES, type FramegenV2Settings, type HudZone } from "@/lib/framegen-v2";
 
 /** Red error when the Xbox is off, unplugged or asleep and could not be woken. */
@@ -413,10 +414,25 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       now: () => performance.now(), later: (f, ms) => { window.setTimeout(f, ms); }, log,
       alive: () => !!raf && !paused() && performance.now() - connectedAt.current > 5000,
     });
+    // 5.2.202: a "stuck stream" freeze (video data keeps arriving, no frame gets completed; 3.07 s each in leaq's
+    // 16 Dec Xbox logs) is answered with a request for a fresh picture after about a quarter of a second. See
+    // gta6-stall-guard.ts. The spacing between two answered freezes is the one askKeyframe uses.
+    const stall = new StallGuard({
+      stats: async () => { const pc = (sess.current.player as any)?._peerConnection as RTCPeerConnection | undefined; return pc && typeof pc.getStats === "function" && pc.connectionState === "connected" ? readRtc(await pc.getStats()) : null; },
+      now: () => performance.now(), later: (f, ms) => { window.setTimeout(f, ms); }, log,
+      alive: () => !!raf && !paused() && document.visibilityState === "visible" && performance.now() - connectedAt.current > 5000,
+      ask: (ifr) => {
+        const c = (sess.current.player as any)?._channels?.control;
+        if (!c || typeof c.requestKeyframeRequest !== "function") return false;
+        c.requestKeyframeRequest(ifr); lastKfReq = performance.now();
+        return true;
+      },
+    });
+    const pollGaps = (t: number) => { gap.poll(t, lastArrive, diagAt); stall.poll(t, lastArrive, busyMs ? 15000 : 5000); };
     // One frame-clock tick on the page (Uncapped): a long gap between two ticks means the page itself paused.
     const noteTick = (t: number) => {
       if (tickPrev) { const g = t - tickPrev; if (g > lg.tick && g < 5000) { lg.tick = g; lg.tickAt = tickPrev - diagAt; } }
-      tickPrev = t; gap.poll(t, lastArrive, diagAt);
+      tickPrev = t; pollGaps(t);
     };
     const diagMotion: number[] = [];
     let effM = 1, srcRes = "", dstRes = "";
@@ -711,10 +727,13 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       // so a short freeze can be told apart from the PC pausing the picture (logged in draw()).
       if (burstAt && now - burstAt < 300) burstN++;
       else if (burstAt) { log(`after the freeze: ${burstN} frames arrived in the first 300 ms (${burstN >= 8 ? "a burst: frames were held up on the way and then delivered" : "normal pace: no backlog followed"})`); burstAt = 0; }
-      if (lastArrive > 0 && now - lastArrive > 350 && now - connectedAt.current > 5000) {
+      // 5.2.202: a stuck stream that the stall guard ended early (under 350 ms) is handled here too.
+      if (lastArrive > 0 && (now - lastArrive > 350 || stall.wasStuck(lastArrive)) && now - connectedAt.current > 5000) {
         const gap = now - lastArrive, rtpNow = meta?.rtpTimestamp;
         const rtpJump = typeof rtpNow === "number" && rtpPrev >= 0 ? Math.round(((rtpNow - rtpPrev) >>> 0) / 90) : -1;
-        log(`freeze: no video for ${Math.round(gap)} ms; Xbox picture clock moved ${rtpJump >= 0 ? `${rtpJump} ms` : "?"} (${rtpJump < 0 ? "unknown" : rtpJump < 100 ? "this frame was made right after the last one, so it was held up or resent on the way here" : "the Xbox kept making frames, but the ones in between never arrived"}); page loop longest pause ${Math.round(maxRafGap)} ms; ${netText()}`);
+        // 5.2.202: the stall guard read WebRTC's counters during this gap: video data kept arriving, no frame was completed.
+        const stuck = stall.wasStuck(lastArrive);
+        log(`freeze: no video for ${Math.round(gap)} ms; Xbox picture clock moved ${rtpJump >= 0 ? `${rtpJump} ms` : "?"} (${stuck ? "a stuck stream: the video data kept reaching this PC the whole time, but the browser completed no frame from it" : rtpJump < 0 ? "unknown" : rtpJump < 100 ? "this frame was made right after the last one, so it was held up or resent on the way here" : "the Xbox kept making frames, but the ones in between never arrived"}); page loop longest pause ${Math.round(maxRafGap)} ms; ${netText()}`);
         // Only when frames were lost on the way: if the Xbox's own picture paused, nothing is missing.
         // 5.2.171: and only when packets were really lost. Leaq's download logs asked 14 times with 1 packet lost in
         // total: the Xbox had skipped those frames itself, so the picture was intact and each keyframe only added data.
@@ -722,16 +741,21 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         // 5.2.199: after a pause of half a second or more the frame before the pause is stale. Motion tracking and
         // blending between it and the first new frame smear (leaq: smearing after drops), and frames still queued in the
         // pacer replay old motion. Start fresh from the first frame that arrives, as Unfreeze does.
-        if (gap >= 500) { try { fg.reset(); pacer.reset(); fg2?.reset(); } catch { /* optional */ } pairKey2 = ""; statCutKey = ""; v2Ready = false; prev = null; chkPrev = null; lastKey = ""; }
+        // 5.2.202: also after a stuck stream of any length (the picture restarts from a fresh key frame).
+        if (gap >= 500 || stuck) { try { fg.reset(); pacer.reset(); fg2?.reset(); } catch { /* optional */ } pairKey2 = ""; statCutKey = ""; v2Ready = false; prev = null; chkPrev = null; lastKey = ""; }
         // Not a network freeze when this PC paused the page (tabbed out, minimized) or the stream was reconnecting.
-        if (document.visibilityState === "visible" && maxRafGap < 200 && gap < 5000) noteNetFreeze(now, gap);
-        const lostNear = net.length >= 2 ? net[net.length - 1].lost - net[Math.max(0, net.length - 4)].lost : -1;
-        if (rtpJump < 0 || rtpJump >= 100) { if (lostNear !== 0) askKeyframe("after a freeze"); else log("no keyframe asked: no packets were lost, the picture is intact"); }
+        // 5.2.202: nor when the stream was stuck: the data kept arriving, so it is no dropout and no reason to buffer
+        // more, and the fresh picture that ended it was already asked for (by the stall guard or by the browser).
+        if (!stuck) {
+          if (document.visibilityState === "visible" && maxRafGap < 200 && gap < 5000) noteNetFreeze(now, gap);
+          const lostNear = net.length >= 2 ? net[net.length - 1].lost - net[Math.max(0, net.length - 4)].lost : -1;
+          if (rtpJump < 0 || rtpJump >= 100) { if (lostNear !== 0) askKeyframe("after a freeze"); else log("no keyframe asked: no packets were lost, the picture is intact"); }
+        }
       }
       // 5.2.201 (log only): the longest gap between arriving frames, the Xbox's picture clock across it, and how many frames came right after it.
       if (now < lg.burstEnd) lg.burst++;
       if (lastArrive > 0) { const g = now - lastArrive; if (g > lg.arr && g < 5000) { lg.arr = g; lg.arrAt = lastArrive - diagAt; lg.arrRtp = typeof meta?.rtpTimestamp === "number" && rtpPrev >= 0 ? ((meta.rtpTimestamp - rtpPrev) >>> 0) / 90 : -1; lg.burst = 1; lg.burstEnd = now + 100; } }
-      gap.arrived(now);
+      gap.arrived(now); stall.arrived(now);
       lastArrive = now;
       let dup = false, cut = false;
       const rtp = meta?.rtpTimestamp, pf = meta?.presentedFrames;
@@ -837,7 +861,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       if (rafLast > 0 && now - rafLast > 300 && document.visibilityState === "visible" && now - connectedAt.current > 5000) log(`freeze: this PC paused the picture for ${Math.round(now - rafLast)} ms (video from the Xbox ${now - lastArrive < 300 ? "kept coming" : "also stopped"})`);
       // 5.2.201 (log only): the longest gap between page draws, and a WebRTC reading once the video has been quiet for 45 ms.
       if (rafLast > 0) { const g = now - rafLast; if (g > lg.draw && g < 5000) { lg.draw = g; lg.drawAt = rafLast - diagAt; } }
-      gap.poll(now, lastArrive, diagAt);
+      pollGaps(now);
       if (uncappedRun) hz = savedHz() || 60;
       else if (rafLast) { dts.push(now - rafLast); if (dts.length > 120) dts.shift(); if (dts.length >= 60) {
         // Monitor refresh = the fastest steady gaps (when the PC is busy some frames are late, so the median would read too low).
@@ -985,6 +1009,18 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         dstRes = `${w}x${h}`;
       }
       curW = w; curH = h;
+      // 5.2.202 (log only): the size the picture is made at, the size it is shown at and the monitor's own size.
+      // leaq: sharp in a window, softer in fullscreen; no log so far says what his monitor's resolution is.
+      // Logged when a size changes (at most once a second) and every 2 minutes, so it stays in the last 600 lines.
+      if (now - sizeAt > 1000) { // looked at once a second, so nothing is built per frame
+        sizeAt = now;
+        const dpr = window.devicePixelRatio || 1, sw = Math.round(dw * dpr), sh = Math.round(dh * dpr);
+        const key = `${w}x${h} ${sw}x${sh} ${Math.round(screen.width * dpr)}x${Math.round(screen.height * dpr)}`;
+        if (key !== sizeWas || now - sizeSaid > 120000) {
+          sizeWas = key; sizeSaid = now;
+          log(`picture size: made at ${w}x${h}, shown at ${sw}x${sh} screen pixels${Math.abs(sh - h) > 1 ? ` (the browser scales it ${(sh / h).toFixed(2)}x)` : ""}; stream ${video.videoWidth}x${video.videoHeight}; monitor ${Math.round(screen.width * dpr)}x${Math.round(screen.height * dpr)}, Windows scale ${Math.round(dpr * 100)}%${!both && (S.presets ?? 0) & 8 ? "; Low-end GPU is on (the picture is never made bigger than the stream)" : ""}`);
+        }
+      }
       const w0 = performance.now();
       if (v2()) paint2(now); else paint(now);
       { const c = performance.now() - w0; perf.cpu += c; perf.cpuN++; if (c > perf.cpuMax) perf.cpuMax = c; }
@@ -994,7 +1030,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       cv.style.opacity = both && rtxFrames > 0 ? "0.001" : "1";
       if (rv) rv.style.display = both ? "block" : "none";
     };
-    let curW = 0, curH = 0;
+    let curW = 0, curH = 0, sizeWas = "", sizeAt = -1e9, sizeSaid = -1e9;
     const snapSrc = (now: number) => { const src = recent(uniq, now) || 30; srcN = Math.abs(src - 30) <= 3 ? 30 : Math.abs(src - 60) <= 4 ? 60 : src; };
     // v2: one frame per screen refresh, for that refresh's exact moment in game time (165 Hz from a 30 FPS
     // game = 5.5 per game frame, evenly). The multiplier is a cap (0 = Match screen). Frames beyond the

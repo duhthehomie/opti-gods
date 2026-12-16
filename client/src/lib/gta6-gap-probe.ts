@@ -11,6 +11,8 @@ export type RtcRead = {
   vPk: number; vKb: number; vAge: number;
   aPk: number; aAge: number;
   got: number; out: number; dec: number; drop: number; key: number; nack: number; rtx: number; asm: number;
+  /** Key frame requests the browser sent by itself (5.2.202, used by gta6-stall-guard.ts). */
+  pli: number;
 };
 /** into: ms after the gap began (negative: before it). over: video was back when the reading was asked for. */
 export type GapRead = { into: number; over: boolean; r: RtcRead };
@@ -30,6 +32,7 @@ export function readRtc(report: { forEach(f: (x: any) => void): void }): RtcRead
     aPk: num(a?.packetsReceived), aAge: age(a),
     got: num(v.framesReceived), out: num(v.jitterBufferEmittedCount), dec: num(v.framesDecoded), drop: num(v.framesDropped),
     key: num(v.keyFramesDecoded), nack: num(v.nackCount), rtx: num(v.retransmittedPacketsReceived), asm: num(v.totalAssemblyTime) * 1000,
+    pli: num(v.pliCount),
   };
 }
 
