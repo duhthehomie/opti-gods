@@ -1,4 +1,4 @@
 {
-  "version": "5.2.202",
-  "notes": "V5.2.202 \u2014 GTA 6 tab (Xbox): when the picture freezes while the video data is still arriving, the app now asks the Xbox for a fresh picture after about a quarter of a second instead of waiting 3 seconds for the browser to do it, and the log records whether that brought the picture back. Fullscreen sharpness: the Sharp slider now also sharpens slightly wider detail when the picture is shown at the stream's size or larger, so fullscreen gets the boost a small window already had. Sharp 0 and small windows look the same as before. The log also records the picture size and the monitor size."
+  "version": "5.2.203",
+  "notes": "What's included:\n- GTA 6: Keep frame generation moving while uneven game frames are checked away from the page thread.\n- GTA 6: Add frame-timing and motion-evenness details to the diagnostic log.\n- NVIDIA: Wait for Control Panel controls, retry bringing its window forward, and record clearer failure details."
 }

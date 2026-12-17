@@ -39,7 +39,12 @@ export class Cadence {
         this.freeUntil = now + 3000;
       }
     }
-    if (this.isFree(now)) return;
+    if (this.isFree(now)) {
+      // 5.2.203: uneven frame rate, and this picture came back after its frame was decided by its slot: it clearly is
+      // a new picture, so new pictures are on this slot now. Frames that are decided by their slot follow it.
+      if (!cut && change > Math.min(3, Math.max(1.5, 0.2 * usual))) this.par = p;
+      return;
+    }
     const o = 1 - this.par;
     if (this.chg[o] > 1.5 && this.chg[o] > this.chg[this.par] * 1.6 + 0.3) {
       if (++this.flips > 5) { this.par = o; this.flips = 0; this.resyncs++; }

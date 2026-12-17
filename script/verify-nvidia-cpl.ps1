@@ -263,7 +263,7 @@ Write-Output '[nvidia-cpl] Windows PowerShell syntax, WindowsBase Point/Rect geo
   Write-Output '[nvidia-cpl] Sidebar hyperlink/legacy/Static matching, heading/offscreen/disabled/overlay rejection, live-bounds hit testing, and owned-window cleanup mocks passed.'
 }
 & {
-  foreach ($name in @('Normalize-Name', 'Test-ExpectedPhysxGpu', 'Get-PreviewState', 'Set-PreviewPerformance', 'Assert-AdvancedPreview')) {
+  foreach ($name in @('Normalize-Name', 'Get-CplWindowTitle', 'Get-CplContext', 'Test-ExpectedPhysxGpu', 'Get-PreviewState', 'Set-PreviewPerformance', 'Assert-AdvancedPreview')) {
     $definitions = @($ast.FindAll({
       param($node)
       $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -381,4 +381,123 @@ Write-Output '[nvidia-cpl] Windows PowerShell syntax, WindowsBase Point/Rect geo
   Expect-PreviewFailure { Assert-PersistedCplSettings } 'PhysX GPU selection did not survive'
   Write-Output '[nvidia-cpl] Disabled/patternless read-only preflight, enabled trackbar/RangeValue writes, unsupported/read-only/failed-readback rejection, and advanced-mode UIA/MSAA verification mocks passed.'
   Write-Output '[nvidia-cpl] Persisted preview/PhysX readback changes no settings and rejects Quality/Auto-select.'
+}
+& {
+  # Bounded waits for the preview page controls, the failure report, the
+  # foreground retry and the run-time guard. All mocked: no UI is touched.
+  foreach ($name in @('Normalize-Name', 'Get-CplWaitLimit', 'Get-CplWindowTitle', 'Get-CplContext', 'Get-CplName', 'Describe-CplControl', 'Get-CplReport', 'Wait-CplControl', 'Apply-Changes', 'Get-PreviewSlider', 'Focus-ControlPanel')) {
+    $definitions = @($ast.FindAll({
+      param($node)
+      $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
+    }, $true))
+    if ($definitions.Count -ne 1) { throw "Missing production function: $name" }
+    . ([ScriptBlock]::Create($definitions[0].Extent.Text))
+  }
+  function Expect-WaitFailure($action, $parts) {
+    $text = $null
+    try { & $action } catch { $text = $_.Exception.Message }
+    if ($null -eq $text) { throw "Expected the wait to fail with: $($parts -join ' / ')" }
+    foreach ($part in $parts) {
+      if ($text -notlike "*$part*") { throw "Wait failure did not say '$part'. It said: $text" }
+    }
+  }
+  function New-WaitControl($type, $name, $enabled) {
+    [pscustomobject]@{ Current = [pscustomobject]@{
+      ControlType = $type; Name = $name; ClassName = 'Fixture'; IsEnabled = $enabled
+      IsOffscreen = $false; NativeWindowHandle = 42
+      BoundingRectangle = [System.Windows.Rect]::new(1, 2, 3, 4)
+    } }
+  }
+  $radioType = [System.Windows.Automation.ControlType]::RadioButton
+  $sliderType = [System.Windows.Automation.ControlType]::Slider
+  $buttonType = [System.Windows.Automation.ControlType]::Button
+  $pattern = 'Use my preference emphasizing*'
+  $script:runStart = [DateTime]::UtcNow
+  $script:cplStep = 'fixture step'
+  $script:waitCalls = 0
+  $script:waitFeed = { param($type) @() }
+  $script:applied = @()
+  $scope = $null
+  $all = $null
+  $script:root = [pscustomobject]@{ Current = [pscustomobject]@{ Name = 'NVIDIA Control Panel fixture' } }
+  $script:root | Add-Member -MemberType ScriptMethod -Name FindAll -Value {
+    param($scope, $condition)
+    @(New-WaitControl $radioType 'Let the 3D application decide' $true)
+  }
+  function Update-CplRoot {}
+  function Get-Legacy($element) { $null }
+  function Elements($type) { $script:waitCalls++; & $script:waitFeed $type }
+  function Select-Element($element) { $script:applied += $element.Current.Name }
+
+  # The control appears on a later poll: the wait returns it, and skips other radios.
+  $preference = New-WaitControl $radioType ('&Use my preference' + [char]0x00A0 + 'emphasizing:') $true
+  $other = New-WaitControl $radioType 'Let the 3D application decide' $true
+  $script:waitCalls = 0
+  $script:waitFeed = { param($type) if ($script:waitCalls -lt 3) { @($other) } else { @($other, $preference) } }
+  $found = Wait-CplControl $radioType 'preview preference control' $pattern 5 20
+  if (-not [object]::ReferenceEquals($found, $preference) -or $script:waitCalls -ne 3) {
+    throw "Late-appearing control was not returned on the third poll (polls: $($script:waitCalls))."
+  }
+  # A transient duplicate is retried, then accepted when it settles to one.
+  $script:waitCalls = 0
+  $script:waitFeed = { param($type) if ($script:waitCalls -lt 2) { @($preference, $preference) } else { @($preference) } }
+  $found = Wait-CplControl $radioType 'preview preference control' $pattern 5 20
+  if (-not [object]::ReferenceEquals($found, $preference) -or $script:waitCalls -ne 2) { throw 'A transient duplicate was not retried.' }
+  # A lookup error while the page rebuilds is retried too.
+  $script:waitCalls = 0
+  $script:waitFeed = { param($type) if ($script:waitCalls -lt 2) { throw 'element is not available (fixture)' } else { @($preference) } }
+  $found = Wait-CplControl $radioType 'preview preference control' $pattern 5 20
+  if (-not [object]::ReferenceEquals($found, $preference)) { throw 'A transient lookup error was not retried.' }
+
+  # Never appears: fails after the wait and reports 0 matches, the step and the window.
+  $script:waitFeed = { param($type) @($other) }
+  Expect-WaitFailure { Wait-CplControl $radioType 'preview preference control' $pattern 0.3 20 } @(
+    'The preview preference control is unavailable or ambiguous', 'found 0 matching control(s)', 'Matches: none',
+    'Step: fixture step', 'NVIDIA Control Panel fixture', 'Let the 3D application decide')
+  # Appears twice: fails and reports 2 matches with each name, type, enabled and offscreen state.
+  $second = New-WaitControl $radioType 'Use my preference emphasizing (copy)' $false
+  $script:waitFeed = { param($type) @($preference, $second) }
+  Expect-WaitFailure { Wait-CplControl $radioType 'preview preference control' $pattern 0.3 20 } @(
+    'found 2 matching control(s)', 'Use my preference emphasizing (copy)', 'enabled=False', 'enabled=True',
+    'offscreen=False', 'type=ControlType.RadioButton', 'Step: fixture step')
+  # A lookup that keeps failing says so.
+  $script:waitFeed = { param($type) throw 'element is not available (fixture)' }
+  Expect-WaitFailure { Wait-CplControl $radioType 'preview preference control' $pattern 0.3 20 } @(
+    'found 0 matching control(s)', 'Last lookup error: element is not available (fixture)')
+
+  # The slider and Apply lookups use the same wait.
+  $slider = New-WaitControl $sliderType '' $false
+  $script:waitFeed = { param($type) if ($type -eq $sliderType) { @($slider) } else { @() } }
+  if (-not [object]::ReferenceEquals((Get-PreviewSlider), $slider)) { throw 'Get-PreviewSlider did not return the single slider.' }
+  $applyOff = New-WaitControl $buttonType 'Apply' $false
+  $script:waitFeed = { param($type) @((New-WaitControl $buttonType 'Pause' $true), $applyOff) }
+  $script:applied = @()
+  Apply-Changes
+  if ($script:applied.Count -ne 0) { throw 'A disabled Apply button was clicked.' }
+  $applyOn = New-WaitControl $buttonType '&Apply' $true
+  $script:waitFeed = { param($type) @($applyOn) }
+  Apply-Changes
+  if ($script:applied.Count -ne 1 -or $script:applied[0] -ne '&Apply') { throw 'The enabled Apply button was not clicked exactly once.' }
+
+  # Foreground: a refusal is retried and then succeeds; a persistent refusal is reported.
+  $script:root = [pscustomobject]@{ Current = [pscustomobject]@{ Name = 'NVIDIA Control Panel fixture'; NativeWindowHandle = 0 } }
+  $script:focusCalls = 0
+  function Invoke-CplFocus($handle) {
+    $script:focusCalls++
+    if ($script:focusCalls -lt 3) { throw 'Windows did not allow NVIDIA Control Panel to become foreground. (fixture)' }
+  }
+  Focus-ControlPanel 5 10
+  if ($script:focusCalls -ne 3) { throw 'The foreground request was not retried until it worked.' }
+  function Get-CplFrontWindow { 'In front instead: fixture.' }
+  function Invoke-CplFocus($handle) { throw 'Windows did not allow NVIDIA Control Panel to become foreground. (fixture)' }
+  Expect-WaitFailure { Focus-ControlPanel 3 10 } @('did not allow', 'asked 3 times', 'In front instead: fixture.', 'Step: fixture step')
+
+  # Run-time guard: no wait may reach past 31 s after the script started.
+  $script:runStart = [DateTime]::UtcNow
+  $normal = (Get-CplWaitLimit 8) - [DateTime]::UtcNow
+  if ($normal.TotalSeconds -lt 7 -or $normal.TotalSeconds -gt 8.2) { throw 'A normal 8-second wait was not kept at 8 seconds.' }
+  $script:runStart = [DateTime]::UtcNow.AddSeconds(-30)
+  $late = (Get-CplWaitLimit 8) - [DateTime]::UtcNow
+  if ($late.TotalSeconds -gt 1.2) { throw 'A wait started 30 seconds into the run was not cut off at the 31-second guard.' }
+  Write-Output '[nvidia-cpl] Preview-page waits (late appearance, transient duplicate/error retry, 0 and 2 matches reported with detail), foreground retry and 31-second run guard mocks passed.'
 }

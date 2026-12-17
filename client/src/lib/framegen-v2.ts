@@ -251,6 +251,8 @@ uniform float u_strength;
 uniform int u_lite;
 uniform float u_pan; // 0 = still scene, 1 = the whole picture is moving
 uniform sampler2D u_fade; // 4x3 areas: 1 = this area only changed brightness (a fade)
+uniform vec2 u_gflow; // 5.2.204: the whole picture's own motion (a camera turn), UV per game frame
+uniform float u_gtrust; // 0 = no common motion, 1 = most of the picture moves together
 in vec2 v_uv;
 out vec4 o;
 
@@ -364,10 +366,10 @@ void main() {
   }
 
   float t = u_t;
-  float errs[10];
-  vec2 fa[10];
-  vec2 fb[10];
-  float mot[10];
+  float errs[11];
+  vec2 fa[11];
+  vec2 fb[11];
+  float mot[11];
   float bestE = 1e9;
   vec2 vSum = vec2(0.0), vSq = vec2(0.0);
   float vN = 0.0;
@@ -387,6 +389,14 @@ void main() {
     errs[k] = e; fa[k] = a; fb[k] = b;
     mot[k] = length(f01 * u_videoPx);
     bestE = min(bestE, e);
+  }
+  // 5.2.204: one more candidate while the camera turns: the motion the whole picture shares. A repeating pattern (wall
+  // art, blinds, a fence) matches several shifts equally well, and the local search can pick the wrong copy of it; the
+  // true motion of such a spot is the camera's. See where it is chosen below.
+  errs[10] = 1e9; fa[10] = vec2(0.0); fb[10] = vec2(0.0); mot[10] = 1e9;
+  if (u_gtrust > 0.0) {
+    vec2 ga = -t * u_gflow, gb = (1.0 - t) * u_gflow;
+    errs[10] = matchErr(uv, ga, gb); fa[10] = ga; fb[10] = gb; mot[10] = length(u_gflow * u_videoPx);
   }
   // Among near-best close candidates (centre, 2-texel ring, no motion), least motion wins (keeps the centred
   // character pinned).
@@ -409,10 +419,19 @@ void main() {
     if (errs[k] < farE) { pick = k; farE = errs[k]; }
   }
 
+  // 5.2.204: where the camera's own motion matches as well as the local search's motion, the camera's motion is used:
+  // the spot then moves with the rest of the picture. Where it matches worse (a car or a person moving on their own)
+  // or where "no motion" matches just as well (a HUD that stays put) the local choice stays. No occlusion test for it:
+  // a spot that matches this well is visible in both pictures.
+  if (u_gtrust > 0.0 && errs[10] <= errs[pick] + 0.006 * u_gtrust && errs[9] > errs[10] + 0.02) pick = 10;
+
   // Menus, the phone and pause-menu fades: when the spot only faded or stayed put, use no motion at all
   // (a clean cross-fade) instead of a guessed motion that makes the picture ripple like water.
   float ez = fadeErr(uv);
-  if (pick != 9 && ez < 0.02 * (1.0 - u_pan) && ez <= errs[pick] + 0.01) { pick = 9; errs[9] = ez; }
+  // 5.2.204: not while the picture pans. A repeating high-contrast pattern (wall art, blinds) has many spots where the
+  // two pictures look the same by chance; those were taken for "only faded" and cross-faded in place, so a slow pan
+  // showed the pattern torn and double-edged. The margin shrinks to nothing as the pan speed goes up.
+  if (pick != 9 && ez < 0.02 * (1.0 - u_pan) && ez <= errs[pick] + 0.01 - 0.012 * u_pan) { pick = 9; errs[9] = ez; }
   // Ripple guard: neighbouring motion that disagrees a lot (sliding phone, scrolling menu, flat panels)
   // is not trusted; the spot leans to the nearer real frame instead of being warped.
   vec2 vMean = vSum / vN;
@@ -745,6 +764,11 @@ export class FramegenV2 {
   lastStats: FramegenStats | null = null;
   /** 0 = calm, 1 = the whole picture is turning fast (eased); turns motion blur down. */
   fastPan = 0;
+  /** 5.2.204: the picture's common motion (median of the coarse A to B flow, UV per game frame) and how much of it
+   *  agrees (0 = nothing, 1 = most blocks). Used as one more motion candidate while the camera turns. */
+  gflow: [number, number] = [0, 0];
+  gtrust = 0;
+  private gcommon = { gx: 0, gy: 0, agree: 0 };
 
   constructor(gl: WebGL2RenderingContext, private slotCount = 4) {
     this.gl = gl;
@@ -790,6 +814,18 @@ export class FramegenV2 {
       mot.push(Math.hypot(fx, fy));
       if (flat < 0.5) { textured++; if (sad > 0.08) bad++; }
     }
+    // 5.2.204: median motion vector of the textured blocks and the share of them that agree with it.
+    const fxs: number[] = [], fys: number[] = [];
+    for (let i = 0; i < n; i++) if (data[i * 4 + 3] < 0.5) { fxs.push(data[i * 4]); fys.push(data[i * 4 + 1]); }
+    let gx = 0, gy = 0, agree = 0;
+    if (fxs.length >= 12) {
+      const med = (a: number[]) => { const c = a.slice().sort((x, y) => x - y); return c[c.length >> 1]; };
+      gx = med(fxs); gy = med(fys);
+      const tol = Math.max(3, 0.25 * Math.hypot(gx * this.vw, gy * this.vh));
+      for (let i = 0; i < fxs.length; i++) if (Math.hypot((fxs[i] - gx) * this.vw, (fys[i] - gy) * this.vh) <= tol) agree++;
+      agree /= fxs.length;
+    }
+    this.gcommon = { gx, gy, agree };
     mot.sort((a, b) => a - b);
     const meanError = sum / n;
     const badFraction = textured ? bad / textured : 0;
@@ -801,6 +837,10 @@ export class FramegenV2 {
     const strength = target < this.strength ? target : this.strength + (target - this.strength) * 0.35;
     this.strength = strength;
     this.lastStats = { meanError, badFraction, motionPx: mot[mot.length >> 1] ?? 0, strength, sceneCut };
+    { const g = this.gcommon;
+      // Only a real camera turn (6+ px per game frame, most of the picture moving together), never on a scene cut.
+      this.gtrust = sceneCut ? 0 : smooth(0.45, 0.7, g.agree) * smooth(6, 14, Math.hypot(g.gx * this.vw, g.gy * this.vh));
+      this.gflow = [g.gx, g.gy]; }
     // 5.2.175 fast turns: leaq (5.2.174) saw heavy smear turning in a car or boat with motion blur on, and the least
     // smear with it off. While the whole picture moves fast (median 20-60+ px per game frame), the blur is turned down
     // to a quarter. Eased over ~0.1 s (stats come 30 times a second) so it never pulses; a scene cut keeps the last value.
@@ -834,7 +874,7 @@ export class FramegenV2 {
   }
 
   /** A new stream (or engine switch): the next pair starts without last pair's motion. */
-  reset() { this.hasPrevFlow = false; this.strength = 1; this.fastPan = 0; if (this.fence) { this.gl.deleteSync(this.fence); this.fence = null; } }
+  reset() { this.hasPrevFlow = false; this.strength = 1; this.fastPan = 0; this.gtrust = 0; if (this.fence) { this.gl.deleteSync(this.fence); this.fence = null; } }
 
   /** Call once per NEW real game frame, right after uploading it into frameTex[slot]. */
   buildPyramid(slot: number, frameTex: WebGLTexture) {
@@ -959,6 +999,8 @@ export class FramegenV2 {
     gl.uniform1f(this.u(p, 'u_blur'), s.debugView ? 0 : Math.max(0, Math.min(1, s.blur)) * (1 - 0.75 * this.fastPan));
     gl.uniform1i(this.u(p, 'u_lite'), s.lite ? 1 : 0);
     gl.uniform1f(this.u(p, 'u_pan'), smooth(4, 16, this.lastStats?.motionPx ?? 0));
+    gl.uniform2f(this.u(p, 'u_gflow'), this.gflow[0], this.gflow[1]);
+    gl.uniform1f(this.u(p, 'u_gtrust'), s.debugView ? 0 : this.gtrust);
     gl.uniform1f(this.u(p, 'u_strength'), s.adaptiveStrength === false ? 1 : this.strength);
     this.draw(this.mid!);
 
@@ -1316,7 +1358,7 @@ export class DisplayPacer {
 
   /** Which pair to show at the next vblank, and t. Same a/b ⇒ just show a. key changes with every new pair
    *  (slots are reused, ids are not); cut = B starts a new scene (show the real frames only). */
-  sample(now: number): { a: number; b: number; t: number; key: string; cut: boolean; latencyMs: number } | null {
+  sample(now: number): { a: number; b: number; t: number; key: string; cut: boolean; latencyMs: number; aMs: number; bMs: number } | null {
     const f = this.frames;
     if (!f.length || this.offset === null) return null;
     const vs = this.fixedVsyncMs || this.vsync;
@@ -1325,7 +1367,7 @@ export class DisplayPacer {
     // frame, which cancels the game-frame wait below), but this estimate still added both: it said about 76 ms where
     // a replay test measured 15-20 ms. Only the number shown changes; the pacing is the same.
     const latencyMs = this.multiplierCap === 1 && this.fixedVsyncMs ? Math.max(0, this.frameMs - vs) + this.bufferMs : vs + this.frameMs + this.bufferMs;
-    if (f.length === 1) return { a: f[0].slot, b: f[0].slot, t: 0, key: `${f[0].id}`, cut: false, latencyMs };
+    if (f.length === 1) return { a: f[0].slot, b: f[0].slot, t: 0, key: `${f[0].id}`, cut: false, latencyMs, aMs: f[0].ms, bMs: f[0].ms };
     const display = now + vs;
     let target = display - this.offset - this.frameMs - this.bufferMs;
     // Never step back in time by a small amount (a clock correction would replay a step).
@@ -1343,7 +1385,7 @@ export class DisplayPacer {
         let t = Math.min(1, Math.max(0, (target - A.ms) / Math.max(1, B.ms - A.ms)));
         if (this.multiplierCap >= 2) t = Math.floor(t * this.multiplierCap) / this.multiplierCap;
         else if (this.multiplierCap === 1 || B.cut) t = t >= 0.9999 ? 1 : 0;
-        return { a: A.slot, b: B.slot, t, key: `${A.id}:${B.id}`, cut: B.cut, latencyMs };
+        return { a: A.slot, b: B.slot, t, key: `${A.id}:${B.id}`, cut: B.cut, latencyMs, aMs: A.ms, bMs: B.ms };
       }
     }
     return null;

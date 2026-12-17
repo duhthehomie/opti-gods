@@ -1,4 +1,8 @@
 $ErrorActionPreference = 'Stop'
+# The app kills this script at 40 s without any message. Every wait below stops
+# 31 s after this line, so a slow run fails with its own diagnostic instead.
+$script:runStart = [DateTime]::UtcNow
+$script:cplStep = 'starting'
 # Point and Rect live in WindowsBase. PowerShell does not reliably load that
 # dependency merely because UIAutomationClient/UIAutomationTypes are loaded.
 Add-Type -AssemblyName WindowsBase
@@ -229,6 +233,85 @@ function Elements($type) {
     $null -ne $role -and $legacy.Current.Role -eq $role
   })
 }
+function Get-CplWaitLimit($seconds) {
+  $limit = [DateTime]::UtcNow.AddSeconds($seconds)
+  if ($script:runStart) {
+    $hardStop = $script:runStart.AddSeconds(31)
+    if ($hardStop -lt $limit) { $limit = $hardStop }
+  }
+  $limit
+}
+function Update-CplRoot {
+  # Same reacquire as Named: the first window handle can be a splash window.
+  $found = Get-Process -Name nvcplui -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+  if ($found) { $script:root = [System.Windows.Automation.AutomationElement]::FromHandle($found.MainWindowHandle) }
+}
+function Get-CplWindowTitle {
+  try { return [string]$script:root.Current.Name } catch { return '(window unavailable)' }
+}
+function Get-CplContext {
+  "Step: $($script:cplStep). Window: '$(Get-CplWindowTitle)'."
+}
+function Get-CplName($element) {
+  # Same name rules as Named: cleaned UIA name, MSAA name when UIA has none.
+  $raw = ''
+  try {
+    $raw = $element.Current.Name
+    if ([string]::IsNullOrWhiteSpace($raw)) {
+      $legacy = Get-Legacy $element
+      if ($legacy) { $raw = $legacy.Current.Name }
+    }
+  } catch { $raw = '' }
+  if ($null -eq $raw) { $raw = '' }
+  Normalize-Name $raw
+}
+function Describe-CplControl($element, $type) {
+  try {
+    $c = $element.Current
+    $via = 'UIA type'
+    if ($c.ControlType -ne $type) { $via = 'MSAA role' }
+    "'$($c.Name)' [matched by=$via; type=$($c.ControlType.ProgrammaticName); class=$($c.ClassName); enabled=$($c.IsEnabled); offscreen=$($c.IsOffscreen); hwnd=$($c.NativeWindowHandle); bounds=$($c.BoundingRectangle)]"
+  } catch { "[control no longer readable: $($_.Exception.Message)]" }
+}
+function Get-CplReport($type) {
+  # Everything of this control type (off-screen ones too) and the first names on
+  # the page, so a lookup that found nothing can be explained from the log.
+  try {
+    $every = @($script:root.FindAll($scope, $all))
+    $same = @($every | Where-Object { $_.Current.ControlType -eq $type } | Select-Object -First 8 | ForEach-Object { Describe-CplControl $_ $type })
+    $names = @($every | ForEach-Object { $_.Current.Name } | Where-Object { $_ } | Select-Object -Unique -First 25) -join ' | '
+    "All $($type.ProgrammaticName) controls on the page (up to 8): $($same -join ' ; '). First names on the page: $names."
+  } catch { "Page report unavailable: $($_.Exception.Message)" }
+}
+function Wait-CplControl($type, $what, $namePattern, $seconds = 8, $pollMs = 150) {
+  # Waits for exactly one visible control of this type whose cleaned name matches
+  # the -like pattern. Zero or several matches are retried (pages rebuild while
+  # loading) and reported with full detail when the wait runs out.
+  $limit = Get-CplWaitLimit $seconds
+  $started = [DateTime]::UtcNow
+  $polls = 0
+  $hits = @()
+  $lastError = ''
+  do {
+    $polls++
+    try {
+      Update-CplRoot
+      $hits = @(Elements $type | Where-Object { (Get-CplName $_) -like $namePattern })
+    } catch {
+      $hits = @()
+      $lastError = $_.Exception.Message
+    }
+    if ($hits.Count -eq 1) { return $hits[0] }
+    Start-Sleep -Milliseconds $pollMs
+  } while ([DateTime]::UtcNow -lt $limit)
+  $seen = @($hits | ForEach-Object { Describe-CplControl $_ $type })
+  $found = 'none'
+  if ($seen.Count -gt 0) { $found = $seen -join ' ; ' }
+  $waited = [Math]::Round(([DateTime]::UtcNow - $started).TotalSeconds, 1)
+  $problem = ''
+  if ($lastError) { $problem = " Last lookup error: $lastError." }
+  throw ("The $what is unavailable or ambiguous: the lookup found $($hits.Count) matching control(s) after $waited s and $polls poll(s); exactly 1 is required. " + (Get-CplContext) + " Matches: $found." + $problem + ' ' + (Get-CplReport $type))
+}
 function Get-ControlParent($element) {
   [System.Windows.Automation.TreeWalker]::RawViewWalker.GetParent($element)
 }
@@ -264,8 +347,29 @@ function Test-NavigationControl($element, $legacy) {
   if ($actionable) { return (Test-NavigationScope $element) }
   Test-StaticNavigation $element
 }
-function Focus-ControlPanel {
-  [OptiGods.CplInput]::Focus([IntPtr]$script:root.Current.NativeWindowHandle)
+function Invoke-CplFocus($handle) {
+  [OptiGods.CplInput]::Focus($handle)
+}
+function Get-CplFrontWindow {
+  # Says who held the foreground when Windows refused to give it to NVIDIA.
+  try {
+    $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+    $owner = Get-Process -Id $focused.Current.ProcessId -ErrorAction Stop
+    $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    "In front instead: $($owner.ProcessName) (pid $($owner.Id)), window '$($owner.MainWindowTitle)'. This script is elevated: $admin."
+  } catch { "In front instead: unknown ($($_.Exception.Message))." }
+}
+function Focus-ControlPanel($attempts = 8, $pauseMs = 400) {
+  # Windows may refuse the first foreground request (foreground lock, or the
+  # window is still activating). Ask again for about 3 seconds. Nothing is
+  # clicked or typed here; Click still verifies that this window is in front.
+  $handle = [IntPtr]$script:root.Current.NativeWindowHandle
+  $failure = ''
+  for ($attempt = 1; $attempt -le $attempts; $attempt++) {
+    try { Invoke-CplFocus $handle; return } catch { $failure = $_.Exception.Message }
+    if ($attempt -lt $attempts) { Start-Sleep -Milliseconds $pauseMs }
+  }
+  throw ("$failure (asked $attempts times over about $([Math]::Round($attempts * $pauseMs / 1000, 1)) s). " + (Get-CplFrontWindow) + ' ' + (Get-CplContext))
 }
 function Get-ControlAtPoint($x, $y) {
   [System.Windows.Automation.AutomationElement]::FromPoint([System.Windows.Point]::new($x, $y))
@@ -289,7 +393,7 @@ function Select-StaticNavigation($element) {
   Send-ExactNavigationClick $element $x $y
 }
 function Named($type, $names) {
-  $until = [DateTime]::UtcNow.AddSeconds(8)
+  $until = Get-CplWaitLimit 8
   do {
     # The initial MainWindowHandle can be the splash/loading window. Reacquire
     # the actual window while its navigation provider finishes initializing.
@@ -318,11 +422,11 @@ function Named($type, $names) {
     }
     $items = @($found.Values)
     if ($items.Count -eq 1) { return $items[0] }
-    if ($items.Count -gt 1) { throw "NVIDIA control is ambiguous: $($names -join ' / ')." }
+    if ($items.Count -gt 1) { throw "NVIDIA control is ambiguous: $($names -join ' / '). Found $($items.Count) usable matches. $(Get-CplContext) Matches: $($matchingControls -join ' | ')" }
     Start-Sleep -Milliseconds 150
   } while ([DateTime]::UtcNow -lt $until)
   $available = @($script:root.FindAll($scope, $all) | ForEach-Object { $_.Current.Name } | Where-Object { $_ } | Select-Object -Unique -First 25) -join ' | '
-  throw "NVIDIA control did not become accessible: $($names -join ' / '). Window: $($script:root.Current.Name). Named matches: $($matchingControls -join ' | '). Available controls: $available"
+  throw "NVIDIA control did not become accessible: $($names -join ' / '). Step: $($script:cplStep). Window: $($script:root.Current.Name). Named matches: $($matchingControls -join ' | '). Available controls: $available"
 }
 function Select-Element($element) {
   $scroll = $null
@@ -343,10 +447,9 @@ function Select-Element($element) {
   Start-Sleep -Milliseconds 250
 }
 function Apply-Changes {
-  $buttons = @(Elements ([System.Windows.Automation.ControlType]::Button) | Where-Object { $_.Current.Name -eq 'Apply' })
-  if ($buttons.Count -ne 1) { throw 'NVIDIA Apply button is unavailable or ambiguous.' }
-  if ($buttons.Count -eq 1 -and $buttons[0].Current.IsEnabled) {
-    Select-Element $buttons[0]
+  $apply = Wait-CplControl ([System.Windows.Automation.ControlType]::Button) 'NVIDIA Apply button' 'Apply'
+  if ($apply.Current.IsEnabled) {
+    Select-Element $apply
     Start-Sleep -Milliseconds 500
   }
 }
@@ -370,9 +473,7 @@ function Test-ExpectedPhysxGpu($name) {
   -not [string]::IsNullOrWhiteSpace($actual) -and $actual -eq $expected
 }
 function Get-PreviewSlider {
-  $sliders = @(Elements ([System.Windows.Automation.ControlType]::Slider))
-  if ($sliders.Count -ne 1) { throw 'The preview Performance slider is unavailable or ambiguous.' }
-  $sliders[0]
+  Wait-CplControl ([System.Windows.Automation.ControlType]::Slider) 'preview Performance slider' '*'
 }
 function Read-NativePreviewSlider($slider) {
   [OptiGods.CplTrackbar]::Read([IntPtr]$script:root.Current.NativeWindowHandle, [IntPtr]$slider.Current.NativeWindowHandle)
@@ -384,7 +485,7 @@ function Get-PreviewState($slider) {
   $range = $null
   if ($slider.TryGetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern, [ref]$range)) {
     $state = $range.Current
-    if ($state.Minimum -ge $state.Maximum -or $state.Value -lt $state.Minimum -or $state.Value -gt $state.Maximum) { throw 'Preview slider range/readback is invalid.' }
+    if ($state.Minimum -ge $state.Maximum -or $state.Value -lt $state.Minimum -or $state.Value -gt $state.Maximum) { throw "Preview slider range/readback is invalid (minimum $($state.Minimum), maximum $($state.Maximum), value $($state.Value)). $(Get-CplContext)" }
     return $state
   }
   # Native NVIDIA trackbars can lack RangeValue entirely, including while
@@ -392,33 +493,39 @@ function Get-PreviewState($slider) {
   Read-NativePreviewSlider $slider
 }
 function Set-PreviewPerformance($slider) {
-  if (-not $slider.Current.IsEnabled) { throw 'The preview slider is still disabled after selecting Use my preference emphasizing.' }
+  if (-not $slider.Current.IsEnabled) { throw "The preview slider is still disabled after selecting Use my preference emphasizing. $(Get-CplContext)" }
   $range = $null
   if ($slider.TryGetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern, [ref]$range)) {
-    if ($range.Current.IsReadOnly) { throw 'The enabled preview slider is read-only.' }
+    if ($range.Current.IsReadOnly) { throw "The enabled preview slider is read-only. $(Get-CplContext)" }
     $range.SetValue($range.Current.Minimum)
   } else {
     Set-NativePreviewPerformance $slider
   }
   $state = Get-PreviewState $slider
-  if ($state.Value -ne $state.Minimum) { throw 'Preview Performance slider did not read back at its minimum.' }
+  if ($state.Value -ne $state.Minimum) { throw "Preview Performance slider did not read back at its minimum (minimum $($state.Minimum), value $($state.Value)). $(Get-CplContext)" }
 }
 function Assert-AdvancedPreview {
   $advanced = Named ([System.Windows.Automation.ControlType]::RadioButton) @('Use the advanced 3D image settings')
   $selection = $null
+  $seen = 'neither a selection pattern nor an MSAA state could be read'
   if ($advanced.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selection)) {
     if ($selection.Current.IsSelected) { return }
+    $seen = 'the selection pattern reports IsSelected=False'
   } else {
     $legacy = Get-Legacy $advanced
     if ($legacy -and ($legacy.Current.State -band 0x10) -ne 0) { return }
+    if ($legacy) {
+      $hex = '{0:X}' -f [int]$legacy.Current.State
+      $seen = "the MSAA state 0x$hex has no selected bit"
+    }
   }
-  throw 'Use the advanced 3D image settings did not remain selected; no complete preset success was recorded.'
+  throw "Use the advanced 3D image settings did not remain selected; no complete preset success was recorded. Saw: $seen. $(Get-CplContext)"
 }
 function Assert-PersistedCplSettings {
   Select-Element (Named ([System.Windows.Automation.ControlType]::TreeItem) @('Adjust image settings with preview'))
   Assert-AdvancedPreview
   $state = Get-PreviewState (Get-PreviewSlider)
-  if ($state.Value -ne $state.Minimum) { throw 'The remembered Performance slider did not survive page reload.' }
+  if ($state.Value -ne $state.Minimum) { throw "The remembered Performance slider did not survive page reload (minimum $($state.Minimum), value $($state.Value)). $(Get-CplContext)" }
   Select-Element (Named ([System.Windows.Automation.ControlType]::TreeItem) @('Configure Surround, PhysX', 'Set PhysX configuration', 'Set Multi-GPU and PhysX configuration', 'Set SLI and PhysX configuration'))
   $combos = @(Elements ([System.Windows.Automation.ControlType]::ComboBox))
   if ($combos.Count -ne 1 -or -not (Test-ExpectedPhysxGpu (Selected-Name $combos[0]))) { throw 'PhysX GPU selection did not survive page reload.' }
@@ -520,12 +627,15 @@ if ($step -eq 'open') {
   return
 }
 $previewPage = $null
+$script:cplStep = 'find the Adjust image settings with preview entry in the sidebar'
 if ($step -ne 'physx') { $previewPage = Named ([System.Windows.Automation.ControlType]::TreeItem) @('Adjust image settings with preview') }
 $physxNames = @('Configure Surround, PhysX', 'Set PhysX configuration', 'Set Multi-GPU and PhysX configuration', 'Set SLI and PhysX configuration')
 $physxPage = $null
 if ($step -ne 'preview') { $physxPage = Named ([System.Windows.Automation.ControlType]::TreeItem) $physxNames }
 if ($env:OPTI_CPL_PREFLIGHT -eq '1') {
+  $script:cplStep = 'preflight (read-only): open the preview page'
   Select-Element $previewPage
+  $script:cplStep = 'preflight (read-only): find the advanced 3D radio and the slider'
   $null = Named ([System.Windows.Automation.ControlType]::RadioButton) @('Use the advanced 3D image settings')
   $null = Get-PreviewState (Get-PreviewSlider)
   Select-Element $physxPage
@@ -538,10 +648,13 @@ if ($env:OPTI_CPL_PREFLIGHT -eq '1') {
 }
 if ($env:OPTI_CPL_VERIFY_ONLY -eq '1') {
   if ($step -eq 'preview') {
+    $script:cplStep = 'verify-only run: open the preview page'
     Select-Element $previewPage
+    $script:cplStep = 'verify-only run: check that advanced 3D is selected'
     Assert-AdvancedPreview
+    $script:cplStep = 'verify-only run: read the preview slider'
     $state = Get-PreviewState (Get-PreviewSlider)
-    if ($state.Value -ne $state.Minimum) { throw 'The remembered preview Performance slider is not at Performance.' }
+    if ($state.Value -ne $state.Minimum) { throw "The remembered preview Performance slider is not at Performance (minimum $($state.Minimum), value $($state.Value)). $(Get-CplContext)" }
     Write-Output 'Preview Performance and advanced 3D mode verified.'
     Close-OwnedControlPanel
     return
@@ -560,26 +673,37 @@ if ($env:OPTI_CPL_VERIFY_ONLY -eq '1') {
   return
 }
 if ($step -ne 'physx') {
+$script:cplStep = 'change run: open the preview page'
 Select-Element (Named ([System.Windows.Automation.ControlType]::TreeItem) @('Adjust image settings with preview'))
-$preferences = @(Elements ([System.Windows.Automation.ControlType]::RadioButton) | Where-Object { $_.Current.Name -like 'Use my preference emphasizing*' })
-if ($preferences.Count -ne 1) { throw 'The preview preference control is unavailable or ambiguous.' }
-$preference = $preferences[0]
+$script:cplStep = 'change run: wait for the "Use my preference emphasizing" radio'
+$preference = Wait-CplControl ([System.Windows.Automation.ControlType]::RadioButton) 'preview preference control' 'Use my preference emphasizing*'
+$script:cplStep = 'change run: select "Use my preference emphasizing"'
 Select-Element $preference
+$script:cplStep = 'change run: find the slider and set it to Performance'
 Set-PreviewPerformance (Get-PreviewSlider)
+$script:cplStep = 'change run: Apply after preference and slider'
 Apply-Changes
 # Retain the explicit Manage 3D preset, rather than letting the simple preview
 # preference override it. The remembered slider stays at Performance.
+$script:cplStep = 'change run: select "Use the advanced 3D image settings"'
 Select-Element (Named ([System.Windows.Automation.ControlType]::RadioButton) @('Use the advanced 3D image settings'))
+$script:cplStep = 'change run: Apply after advanced 3D'
 Apply-Changes
+$script:cplStep = 'change run: check advanced 3D is still selected'
 Assert-AdvancedPreview
+$script:cplStep = 'change run: read the slider back'
 $state = Get-PreviewState (Get-PreviewSlider)
-if ($state.Value -ne $state.Minimum) { throw 'Preview Performance slider did not persist. No full-preset success was recorded.' }
+if ($state.Value -ne $state.Minimum) { throw "Preview Performance slider did not persist. No full-preset success was recorded. (minimum $($state.Minimum), value $($state.Value)). $(Get-CplContext)" }
 if ($step -eq 'preview') {
+  $script:cplStep = 'change run: leave to Manage 3D settings'
   Select-Element (Named ([System.Windows.Automation.ControlType]::TreeItem) @('Manage 3D settings'))
+  $script:cplStep = 'change run: reopen the preview page'
   Select-Element (Named ([System.Windows.Automation.ControlType]::TreeItem) @('Adjust image settings with preview'))
+  $script:cplStep = 'change run: check advanced 3D after reopening'
   Assert-AdvancedPreview
+  $script:cplStep = 'change run: read the slider after reopening'
   $state = Get-PreviewState (Get-PreviewSlider)
-  if ($state.Value -ne $state.Minimum) { throw 'The remembered preview Performance slider did not survive page reload.' }
+  if ($state.Value -ne $state.Minimum) { throw "The remembered preview Performance slider did not survive page reload (minimum $($state.Minimum), value $($state.Value)). $(Get-CplContext)" }
   Write-Output 'Preview Performance and advanced 3D mode verified.'
   Close-OwnedControlPanel
   return
