@@ -1,5 +1,7 @@
 import { gta6SaveLog, isNative, playNativeErrorSound } from "@/lib/tauri-bridge";
 import { playOptimizationActionSound } from "@/lib/action-sound";
+import { APP_VERSION } from "@/generated/version";
+import { summarizeGta6Log } from "@/lib/gta6-log-summary";
 
 // GTA 6 tab error recorder: every button goes through guard(), so a failure
 // becomes a red Opti Gods popup and an entry in a downloadable log.
@@ -78,14 +80,21 @@ export function guard<A extends unknown[]>(action: string, fn: (...a: A) => unkn
   };
 }
 
-export function buildGta6Log(extra: Record<string, unknown>): string {
-  const head = ["Opti Gods GTA 6 tab error log", `Created: ${new Date().toISOString()}`, `UserAgent: ${navigator.userAgent}`, `Extra: ${JSON.stringify(extra)}`, ""];
+/** about = lines for the top of the log that describe the setup in words (mode, settings, preset code). 5.2.204:
+ *  the log starts with the app version, that description and a session summary, all worked out here at download
+ *  time (nothing extra runs while streaming). */
+export function buildGta6Log(extra: Record<string, unknown>, about: string[] = []): string {
+  // The summary must never stop the log from being saved: if it fails, the log says so and still holds every line.
+  let summary: string[];
+  try { summary = summarizeGta6Log(entries.map(e => e.action), entries.filter(e => e.kind === "error").length); }
+  catch (e) { summary = [`Session summary: could not be worked out (${String((e as Error)?.message ?? e)})`]; }
+  const head = ["Opti Gods GTA 6 tab error log", `App version: ${APP_VERSION}`, `Created: ${new Date().toISOString()}`, `UserAgent: ${navigator.userAgent}`, ...about, `Extra: ${JSON.stringify(extra)}`, "", ...summary, ""];
   const body = entries.map(e => `[${e.time}] ${e.kind.toUpperCase()} ${e.action}${e.message ? ` — ${e.message}` : ""}${e.stack ? `\n${e.stack}` : ""}`);
   return head.concat(body).join("\n");
 }
 
-export function downloadGta6Log(extra: Record<string, unknown>) {
-  const text = buildGta6Log(extra), filename = `optigods-gta6-log-${Date.now()}.txt`;
+export function downloadGta6Log(extra: Record<string, unknown>, about: string[] = []) {
+  const text = buildGta6Log(extra, about), filename = `optigods-gta6-log-${Date.now()}.txt`;
   if (isNative()) {
     // The Windows app saves into Downloads and opens that folder with the file selected.
     gta6SaveLog(filename, text).then(() => { logGta6Action("error log saved to Downloads"); playOptimizationActionSound(); })

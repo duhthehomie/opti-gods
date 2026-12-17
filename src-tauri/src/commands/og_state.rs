@@ -5,11 +5,18 @@ use tauri::{AppHandle, Manager};
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 
 fn state_path(app: &AppHandle, name: &str) -> Result<std::path::PathBuf, String> {
-    // gta6-settings (5.2.175): the GTA 6 tab's frame gen settings, so a restart or close never resets them.
-    if !matches!(name, "not-applicable" | "not-applicable-seen" | "run-state" | "gta6-settings") {
+    // GTA 6 settings and locally saved presets must survive closing the app and clearing WebView data.
+    if !matches!(
+        name,
+        "not-applicable" | "not-applicable-seen" | "run-state" | "gta6-settings" | "gta6-presets"
+    ) {
         return Err("Unknown state name".into());
     }
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("state");
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("state");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join(format!("{name}.json")))
 }

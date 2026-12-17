@@ -1096,7 +1096,13 @@ export interface Gta6LayerSettings { enabled: boolean; mult: number; method: num
   /** v2 settings: pacing buffer (ms), occlusion strictness, ghost suppression, character lock, search range, temporal predictor, flow smoothing, HUD protection, HUD zones (0..1, top-left), debug view. */
   jitterMs?: number; occl?: number; ghost?: number; charLock?: number; searchRange?: number; temporal?: boolean; flowSmooth?: boolean; hudAuto?: boolean; hudZones?: [number, number, number, number][]; debugView?: number;
   /** Auto quality (steps the motion search down when the screen misses refreshes), adaptive anti-smear (scene cuts, hard scenes), settings version. */
-  autoQ?: boolean; antiSmear?: boolean; fgv?: number }
+  autoQ?: boolean; antiSmear?: boolean; fgv?: number;
+  /** 5.2.204, what the hotbar presets remember so turning them off puts the user's own values back:
+   *  ownJitterMs = the pacing buffer from before Smoothest / Lowest delay set theirs (kept while one of them is on);
+   *  ownBlur = the motion blur from before Smoothest set its 15% (kept while Smoothest is on);
+   *  leOld = Low-end GPU was on when 5.2.204 was installed (the old button wrote 25% sharpening and search range 7
+   *  into the settings; turning it off puts those two back as it did before). */
+  ownJitterMs?: number; ownBlur?: number; leOld?: boolean }
 /** NVIDIA Smooth Motion on the global NVIDIA profile. on = undefined reads it; null = this driver has no Smooth Motion. */
 export const nvidiaSmoothMotion = (on?: boolean) => invoke<boolean | null>("nvidia_smooth_motion", { on: on ?? null });
 /** Puts back the global Smooth Motion value Opti Gods changed. null = nothing to restore. */
@@ -1131,6 +1137,8 @@ export const gta6UncappedRestart = (on: boolean) => invoke<void>("gta6_uncapped_
 /** GTA 6 tab settings copy in the Opti Gods AppData folder (5.2.175), so a restart or close never resets them. */
 export const gta6SettingsSave = (json: string) => invoke<void>("og_state_save", { name: "gta6-settings", json });
 export const gta6SettingsLoad = () => invoke<string | null>("og_state_load", { name: "gta6-settings" });
+export const gta6PresetsSave = (json: string) => invoke<void>("og_state_save", { name: "gta6-presets", json });
+export const gta6PresetsLoad = () => invoke<string | null>("og_state_load", { name: "gta6-presets" });
 export type XboxCode = { user_code: string; verification_uri: string; expires_in: number };
 export type XboxAuthState = { signed_in: boolean; gamertag: string; picture: string; error: string };
 export const gta6XboxCodeStart = () => invoke<XboxCode>("gta6_xbox_code_start");

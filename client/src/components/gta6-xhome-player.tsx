@@ -11,6 +11,8 @@ import { startFrameSource, type FrameSource } from "@/lib/gta6-frame-source";
 import { GapProbe, readRtc } from "@/lib/gta6-gap-probe";
 import { StallGuard } from "@/lib/gta6-stall-guard";
 import { MotionEvenness } from "@/lib/gta6-evenness";
+import { pacingRule, pacingRuleText, PRESET_LOW_END, type PacingRule } from "@/lib/gta6-pacing-rule";
+import { fgOn, UNCAPPED, LOW_END_SEARCH_RANGE } from "@/lib/gta6-preset-buttons";
 import { FramegenV2, DisplayPacer, RtpClock, AutoTuner, DEFAULT_FG2, GTA_HUD_ZONES, type FramegenV2Settings, type HudZone } from "@/lib/framegen-v2";
 
 /** Red error when the Xbox is off, unplugged or asleep and could not be woken. */
@@ -23,10 +25,8 @@ const XBOX_OFF = (name: string) => `Your Xbox is not on or could not be reached 
  * the MIT-licensed xbox-xcloud-player; every server call goes through the native app.
  */
 export type XhomePlayerHandle = { start: () => Promise<void>; stop: () => Promise<void>; unfreeze: () => void; fullscreen: (on: boolean) => void; controller: (on: boolean) => void; snapshot: () => string | null };
-/** Frame generation is on: a multiplier of 2x or more, or 0 = "Match screen" (one new frame per screen refresh). */
-export const fgOn = (mult: number) => (mult | 0) === 0 || (mult | 0) > 1;
-/** Multiplier value for Uncapped: 8 new frames per game frame (240 from a 30 FPS game), not limited to the screen's refresh rate. */
-export const UNCAPPED = 9;
+// fgOn (frame generation is on) and UNCAPPED (the multiplier value for Uncapped) are defined with the preset rules.
+export { fgOn, UNCAPPED };
 /** This run started in Uncapped mode (screen sync and the frame-rate limit off; chosen at app start). */
 let uncappedRun = false;
 /** Resolves once this run's mode is known (the player canvas needs it before its WebGL context is made). */
@@ -111,6 +111,9 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
   const rtxV = useRef<HTMLVideoElement>(null);
   const sRef = useRef(settings); sRef.current = settings;
   const sess = useRef<{ api?: any; stream?: any; player?: any; pad?: any; padFast?: PadFast; timers: number[]; stopped: boolean }>({ timers: [], stopped: true });
+  const xboxRetryTimer = useRef(0);
+  const xboxRetryAttempt = useRef(0);
+  const startRef = useRef<((automaticRetry?: boolean) => Promise<void>) | null>(null);
   const [hud, setHud] = useState<Gta6Stats>({ fps: 0, sent: 0, out: 0, low: 0, hz: 60, draw: 60, eff: 1, src: "", dst: "", fast: false, rtx: "", ftMs: 0, jitterMs: 0, eng: "", latMs: 0, busy: 0, q: -1, str: 1, cut: false, timer: "" });
   // Shown for a few seconds after the stream connects: monitor SDR/HDR, resolution and refresh rate.
   const [badge, setBadge] = useState<{ until: number; text: string } | null>(null);
@@ -132,6 +135,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
 
   const cleanup = useCallback(async (endSession: boolean) => {
     const s = sess.current;
+    if (xboxRetryTimer.current) { window.clearTimeout(xboxRetryTimer.current); xboxRetryTimer.current = 0; }
     s.stopped = true;
     s.timers.forEach(t => window.clearInterval(t)); s.timers = [];
     try { s.pad?.detach(); } catch { /* already gone */ }
@@ -259,7 +263,9 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     catch (e) { log(`capture needs a click: ${String(e)}`); onStatus(""); setTap(true); }
   }, [cleanup, onStatus, showCapture]);
 
-  const start = useCallback(async () => {
+  const start = useCallback(async (automaticRetry = false) => {
+    if (xboxRetryTimer.current) { window.clearTimeout(xboxRetryTimer.current); xboxRetryTimer.current = 0; }
+    if (!automaticRetry) xboxRetryAttempt.current = 0;
     if (captureRef.current) { await startCapture(captureRef.current.host, captureRef.current.name); return; }
     await cleanup(true);
     const s = sess.current;
@@ -307,8 +313,30 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           window.clearInterval(poll);
           const why = st.errorDetails ? `${st.errorDetails.code ?? ""} ${st.errorDetails.message ?? ""}`.trim() : "no details";
           log(`session failed: ${why}`);
+          const waitingForWns = !asleep && /WNS|WaitingForServerToRegister/i.test(why);
+          if (waitingForWns && xboxRetryAttempt.current < 1) {
+            xboxRetryAttempt.current += 1;
+            log("Xbox was reported On, but Remote Play has not registered yet; retrying the session once in 5 seconds");
+            onStatus("Xbox Remote Play is still registering. Retrying once in 5 seconds…");
+            await cleanup(false);
+            const retrySession = sess.current;
+            retrySession.stopped = false;
+            xboxRetryTimer.current = window.setTimeout(() => {
+              xboxRetryTimer.current = 0;
+              if (retrySession.stopped) return;
+              void startRef.current?.(true).catch(async error => {
+                reportGta6Error("start streaming", error);
+                onStatus("");
+                await cleanup(true);
+              });
+            }, 5000);
+            return;
+          }
           const unreachable = asleep || /WNS|WaitingForServerToRegister|Offline|NotReachable|Unreachable/i.test(why);
-          reportGta6Error("start streaming", unreachable ? XBOX_OFF(pick.deviceName) : `Xbox could not start the session: ${why}`); onStatus(""); await cleanup(false);
+          const message = waitingForWns
+            ? `Xbox Remote Play did not register after an automatic retry (${pick.deviceName}). If the Xbox still shows On, restart it and try again.`
+            : unreachable ? XBOX_OFF(pick.deviceName) : `Xbox could not start the session: ${why}`;
+          reportGta6Error("start streaming", message); onStatus(""); await cleanup(false);
         } else if (Date.now() - started > 90000) {
           window.clearInterval(poll); log(`no answer within 90 s (last state: ${state || "unknown"})`);
           reportGta6Error("start streaming", asleep ? XBOX_OFF(pick.deviceName) : `Your Xbox did not answer within 90 seconds (last state: ${state || "unknown"}).`); onStatus(""); await cleanup(true);
@@ -317,6 +345,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     }, 1000);
     s.timers.push(poll);
   }, [cleanup, connectPlayer, onStatus, startCapture]);
+  startRef.current = start;
 
   // The Opti Gods layer: frame generation (Motion tracking / Motion-aware / Blend), sharpen and output size.
   // NVIDIA RTX upscaling or layer off: the console video is shown directly instead.
@@ -393,11 +422,16 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
     const v2 = () => !!fg2 && (sRef.current.engine ?? "v2") === "v2";
     let fadePairs = 0, fadeNow = false;
     let engWas = "", pairKey2 = "", v2Ready = false, latMs = 0, glErrs = 0;
+    // Pacing buffer limits in use (recomputed only when the presets or the saved buffer change).
+    let rule: PacingRule = pacingRule(0, 6, false), ruleFor: [number, number, boolean] = [-1, -1, false];
     const fg2Settings = (): FramegenV2Settings => {
       const S = sRef.current;
+      // 5.2.204: Low-end GPU limits the motion search to 7 here, when it is used. The button used to write 7 (and
+      // 25% sharpening) into the saved settings, which overwrote what the user had tuned by hand.
+      const lowEnd = ((S.presets ?? 0) & PRESET_LOW_END) !== 0, range = S.searchRange ?? 10;
       return { ...DEFAULT_FG2, occlusionStrictness: S.occl ?? 0.5, ghostSuppression: S.ghost ?? 5, characterLock: S.charLock ?? 0.015, sharpen: S.sharpen, bright: S.bright ?? 0,
-        hudAuto: S.hudAuto ?? true, hudZones: (S.hudZones ?? GTA_HUD_ZONES) as HudZone[], searchRange: S.searchRange ?? 10, temporalPredictor: S.temporal ?? true,
-        flowSmoothing: S.flowSmooth ?? true, debugView: (S.debugView ?? 0) as FramegenV2Settings["debugView"], blur: S.blur ?? 0, adaptiveStrength: S.antiSmear ?? true, lite: !!((S.presets ?? 0) & 8) };
+        hudAuto: S.hudAuto ?? true, hudZones: (S.hudZones ?? GTA_HUD_ZONES) as HudZone[], searchRange: lowEnd ? Math.min(range, LOW_END_SEARCH_RANGE) : range, temporalPredictor: S.temporal ?? true,
+        flowSmoothing: S.flowSmooth ?? true, debugView: (S.debugView ?? 0) as FramegenV2Settings["debugView"], blur: S.blur ?? 0, adaptiveStrength: S.antiSmear ?? true, lite: lowEnd };
     };
     log(`frame gen v2 ${fg2 ? "ready" : "not available"}`);
     // 96x54 sample split into 12x6 areas: a frame counts as new when any one area changed, so small
@@ -952,7 +986,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
           if (v2() && glErrs < 5) { const er = gl2.getError(); if (er) { glErrs++; log(`frame gen v2 WebGL error ${er}`); } }
           log(`fades last 10 s: ${fadePairs} frame pairs blended`); fadePairs = 0;
           const ls = fg2?.lastStats, w = pacer.takeWaits();
-          log(`frames last 10 s: engine ${v2() ? `v2 (delay about ${Math.round(latMs)} ms, jitter buffer ${sRef.current.jitterMs ?? 6} ms (using ${pacer.bufferMs.toFixed(1)}), waited for the Xbox ${w.n}x (${Math.round(w.ms)} ms in total, longest ${w.max.toFixed(1)} ms), quality ${(sRef.current.autoQ ?? true) ? `L${tuner.level}` : "manual"}, scene cuts ${cuts}${ls ? `, motion ${Math.round(ls.motionPx)} px, strength ${Math.round(ls.strength * 100)}%, bad match ${Math.round(ls.badFraction * 100)}%, fast-turn blur cut ${Math.round((fg2?.fastPan ?? 0) * 75)}%` : ""})` : "v1"}${glLost ? ", WebGL context LOST (picture shown directly)" : ""}, Xbox sent ${diagSent}, shown ${recent(out, now)} FPS (made ${Math.round((madeTot - madeD) / 10)}/s)${(() => { const o = outMs + (outAt ? now - Math.max(outAt, diagAt) : 0); return o > 200 ? `, tabbed out ${(o / 1000).toFixed(1)} s of these 10 s` : ""; })()}${sRef.current.pace ? `, pacing moved ${paced} frames, ${lateN} late` : ""}, ${diagNew} new (${diagEarly} right after another), ${diagDup} repeated, cadence ${slotSrc} slot ${cadence.par} ${cadence.isFree(now) ? "irregular" : "regular"} change ${cadence.chg[0].toFixed(1)}/${cadence.chg[1].toFixed(1)} resyncs ${cadence.resyncs}, went irregular ${cadence.freeEntries}x, change p25 ${at(0.25)} p50 ${at(0.5)} p75 ${at(0.75)} max ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}, ${rtxFg() ? `RTX + ${sRef.current.mult}x mix${mixOf(sRef.current)}, RTX video showed ${rtxFrames}` : sRef.current.vsr ? "RTX" : `${sRef.current.mult === 0 ? "match screen" : `${sRef.current.mult}x`} ${v2() ? "v2" : `mix${mixOf(sRef.current)}`}`}`);
+          log(`frames last 10 s: engine ${v2() ? `v2 (delay about ${Math.round(latMs)} ms, jitter buffer ${pacer.jitterBufferMs} ms (using ${pacer.bufferMs.toFixed(1)}), waited for the Xbox ${w.n}x (${Math.round(w.ms)} ms in total, longest ${w.max.toFixed(1)} ms), quality ${(sRef.current.autoQ ?? true) ? `L${tuner.level}` : "manual"}, scene cuts ${cuts}${ls ? `, motion ${Math.round(ls.motionPx)} px, strength ${Math.round(ls.strength * 100)}%, bad match ${Math.round(ls.badFraction * 100)}%, fast-turn blur cut ${Math.round((fg2?.fastPan ?? 0) * 75)}%` : ""})` : "v1"}${glLost ? ", WebGL context LOST (picture shown directly)" : ""}, Xbox sent ${diagSent}, shown ${recent(out, now)} FPS (made ${Math.round((madeTot - madeD) / 10)}/s)${(() => { const o = outMs + (outAt ? now - Math.max(outAt, diagAt) : 0); return o > 200 ? `, tabbed out ${(o / 1000).toFixed(1)} s of these 10 s` : ""; })()}${sRef.current.pace ? `, pacing moved ${paced} frames, ${lateN} late` : ""}, ${diagNew} new (${diagEarly} right after another), ${diagDup} repeated, cadence ${slotSrc} slot ${cadence.par} ${cadence.isFree(now) ? "irregular" : "regular"} change ${cadence.chg[0].toFixed(1)}/${cadence.chg[1].toFixed(1)} resyncs ${cadence.resyncs}, went irregular ${cadence.freeEntries}x, change p25 ${at(0.25)} p50 ${at(0.5)} p75 ${at(0.75)} max ${diagMax.toFixed(1)}, ${video.videoWidth}x${video.videoHeight}, ${rtxFg() ? `RTX + ${sRef.current.mult}x mix${mixOf(sRef.current)}, RTX video showed ${rtxFrames}` : sRef.current.vsr ? "RTX" : `${sRef.current.mult === 0 ? "match screen" : sRef.current.mult === UNCAPPED ? "Uncapped (8 per game frame)" : `${sRef.current.mult}x`} ${v2() ? "v2" : `mix${mixOf(sRef.current)}`}`}`);
           madeD = madeTot; outMs = 0;
           { const pf = sess.current.padFast; if (pf) log(pf.takeLine((now - diagAt) / 1000, padOn.current)); }
           log(`pacing check: frame arrival ${pacer.lateText}, rtp steps ${rtpStepN} (${rtpOddN} not 1500${rtpOddN ? `, last ${rtpOdd}` : ""})${uncappedRun ? `, clock ${clock ? `worker ${Math.round(tickN / 10)} ticks/s, late avg ${(tickSum / Math.max(1, tickN)).toFixed(2)} ms max ${tickMax.toFixed(1)}` : "page loop"}, made-frame gaps ${madeText()}` : ""}`);
@@ -1115,18 +1149,19 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       // made when the step changes, at the chosen rate rather than as fast as the loop spins.
       pacer.multiplierCap = uncappedRun ? (mult === 1 ? 1 : runMult(mult)) : rtxWas && mult !== 1 ? 2 : mult === 0 ? 0 : mult === 1 ? 1 : mult === UNCAPPED ? 8 : mult;
       pacer.fixedVsyncMs = uncappedRun ? 1000 / (Math.max(1, srcN) * runMult(mult)) : 0;
-      pacer.jitterBufferMs = S.jitterMs ?? 6;
-      const smoothest = ((S.presets ?? 0) & 1) !== 0;
-      const lowest = ((S.presets ?? 0) & 4) !== 0; // 5.2.169: with both lit, Lowest delay limits the buffer
-      pacer.autoExtraMs = smoothest ? (lowest ? 20 : 36) : 12; pacer.autoPct = smoothest ? 0.9 : 0.95;
+      // Pacing buffer limits from the presets (gta6-pacing-rule.ts, with the history of the numbers):
+      // 5.2.169: with Smoothest and Lowest delay both lit, Lowest delay limits the buffer.
       // 5.2.173: Uncapped with Smoothest on: Lowest delay capped the buffer at 4+20 = 24 ms, but leaq's Xbox frames
       // arrived up to p95 28-36 ms late, so the newest frame ran out ~100 times every 10 s and every step after it was
       // skipped (8x made 80-160/s, not 240). Uncapped now lets the buffer cover that lateness (about +10 ms delay, only
       // while frames really arrive that late). Capped is unchanged.
-      if (uncappedRun && smoothest && lowest) pacer.autoExtraMs = 32;
       // 5.2.175: with Smoothest on, the buffer also covers uneven game frames (see DisplayPacer.coverGaps), within the
       // same limits as above (Uncapped Smoothest + Lowest delay: chosen buffer + 32 ms at most).
-      pacer.coverGaps = smoothest;
+      // 5.2.204: Uncapped with Smoothest on starts the buffer at 16 ms and covers 95% of late frames (was 4 or 10 ms
+      // and 90%), with the same highest buffer as before. Capped and every setup without Smoothest are unchanged.
+      { const pr = S.presets ?? 0, jm = S.jitterMs ?? 6;
+        if (pr !== ruleFor[0] || jm !== ruleFor[1] || uncappedRun !== ruleFor[2]) { ruleFor = [pr, jm, uncappedRun]; rule = pacingRule(pr, jm, uncappedRun); log(`pacing buffer rule: ${pacingRuleText(rule)}${rule.floorMs !== jm ? ` (saved buffer ${jm} ms; Smoothest in Uncapped starts at ${rule.floorMs})` : ""}`); } }
+      pacer.jitterBufferMs = rule.floorMs; pacer.autoExtraMs = rule.extraMs; pacer.autoPct = rule.pct; pacer.coverGaps = rule.coverGaps;
       pacer.steadyFrameTime = uncappedRun; // 5.2.199: see DisplayPacer.noteGap
       pacer.onRaf(now);
       const dRaf = lastRaf2 ? now - lastRaf2 : 0; lastRaf2 = now;

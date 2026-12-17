@@ -5,7 +5,7 @@ import { AppLayout } from "@/components/layout/app-layout";
 import { useAuth } from "@/hooks/use-auth";
 import { useGta6Access } from "@/hooks/use-gta6-access";
 import {
-  isNative, gta6StreamBounds, gta6StreamClose, gta6StreamFullscreen, gta6StreamOpen, gta6StreamSettings, gta6StreamStart, gta6StreamFocus, gta6StreamReload, gta6StreamController, gta6StreamSignIn, gta6StreamSignOut, gta6GamingFocus, gta6StreamUnfreeze, gta6StreamHudMove, gta6XboxStatus, gta6XboxSignout, gta6UncappedStatus, gta6UncappedRestart, gta6SettingsSave, gta6SettingsLoad, type Gta6UncappedStatus, readFpsCapture, startFpsCapture, stopFpsCapture, readWebviewPresents, nvidiaSmoothMotion, nvidiaSmoothMotionRestore, amdAfmfOffForStream, amdAfmfRestore, type XboxAuthState, gamingModeStatus, enableGamingMode, disableGamingMode,
+  isNative, gta6StreamBounds, gta6StreamClose, gta6StreamFullscreen, gta6StreamOpen, gta6StreamSettings, gta6StreamStart, gta6StreamFocus, gta6StreamReload, gta6StreamController, gta6StreamSignIn, gta6StreamSignOut, gta6GamingFocus, gta6StreamUnfreeze, gta6StreamHudMove, gta6XboxStatus, gta6XboxSignout, gta6UncappedStatus, gta6UncappedRestart, gta6SettingsSave, gta6SettingsLoad, gta6PresetsSave, gta6PresetsLoad, type Gta6UncappedStatus, readFpsCapture, startFpsCapture, stopFpsCapture, readWebviewPresents, nvidiaSmoothMotion, nvidiaSmoothMotionRestore, amdAfmfOffForStream, amdAfmfRestore, type XboxAuthState, gamingModeStatus, enableGamingMode, disableGamingMode,
   listenGta6Fullscreen, listenGta6LayerError, listenGta6LayerLog, listenGta6LayerUser, type Gta6LayerSettings,
 } from "@/lib/tauri-bridge";
 import {
@@ -18,7 +18,14 @@ import { XhomePlayer, fgOn, UNCAPPED, uncappedTip, savedHz, type XhomePlayerHand
 import { Gta6HudZones } from "@/components/gta6-hud-zones";
 import { GTA_HUD_ZONES } from "@/lib/framegen-v2";
 import { Gta6StatsPanel } from "@/components/gta6-stats-panel";
+import Gta6PresetManager from "@/components/gta6-presets/gta6-preset-manager";
 import { PlayStationSetup, loadPsSaved } from "@/components/gta6-playstation";
+import {
+  createGta6PresetId, emptyGta6PresetCollection, exportGta6Preset, freeGta6PresetName, GTA6_PRESETS_AT_KEY, GTA6_PRESETS_LIMIT,
+  GTA6_PRESETS_STORAGE_KEY, importGta6Preset, parseGta6PresetCollection, presetSettingsMatch, presetSnapshot, presetToApply, type Gta6PresetCollection,
+} from "@/lib/gta6-presets";
+import { pacingRule, pacingRuleText } from "@/lib/gta6-pacing-rule";
+import { applySettingsChange, blurButtonChange, lowEndChange, maxFpsChange, pickModeChange, togglePacingPreset, LOW_END_SEARCH_RANGE } from "@/lib/gta6-preset-buttons";
 import { reportGta6Stream } from "@/lib/gta6-presence";
 import { setGta6Live } from "@/lib/gta6-keepalive";
 import { playOptimizationActionSound } from "@/lib/action-sound";
@@ -57,21 +64,34 @@ function InFullscreen({ children }: { children: ReactNode }) {
 const FG_DEFAULTS: Partial<Gta6LayerSettings> = { enabled: true, mult: 0, method: 2, mix: MIX_ALL, engine: "v2", sharpen: 0.35, autoLimit: true, pace: false, lowDelay: false, blur: 0, presets: 0,
   jitterMs: 6, occl: 0.5, ghost: 5, charLock: 0.015, searchRange: 10, temporal: true, flowSmooth: true, hudAuto: true, hudZones: undefined, debugView: 0, autoQ: true, antiSmear: true };
 // Mode (simple view) is a view of the hotbar presets: Smoothest = preset bit 1, Lowest delay = bit 4, Balanced = neither
-// (6 ms pacing buffer). Both bits = Custom. Picking a Mode sets/clears bits 1 and 4 and leaves Max FPS and Low-end GPU alone.
-const MODES = [{ l: "Smoothest", bits: 1, tip: "10 ms pacing buffer, 15% motion blur" }, { l: "Balanced", bits: 0, tip: "6 ms pacing buffer, no motion blur" }, { l: "Lowest delay", bits: 4, tip: "2 ms pacing buffer, no motion blur" }] as const;
+// (your own pacing buffer, 6 ms unless changed). Both bits = Custom. Picking a Mode sets/clears bits 1 and 4 and leaves
+// Max FPS, Low-end GPU and the multiplier alone.
+const MODES = [{ l: "Smoothest", bits: 1, tip: "10 ms pacing buffer (starts at 16 ms in Uncapped) and light 15% motion blur" }, { l: "Balanced", bits: 0, tip: "your own pacing buffer and motion blur (6 ms and no blur unless you changed them)" }, { l: "Lowest delay", bits: 4, tip: "2 ms pacing buffer" }] as const;
 
 // 5.2.175: leaq's settings reset after stopping or closing the app (the logs always had them right while playing), so
 // they are also saved to a file in the Opti Gods AppData folder with the time of the change; at start the newer copy wins.
 const SETTINGS_AT_KEY = "optigods.gta6.layer.at";
 const localSettingsAt = (() => { try { return Number(localStorage.getItem(SETTINGS_AT_KEY)) || 0; } catch { return 0; } })();
-const settingsText = (x: Gta6LayerSettings) => `Uncapped/multiplier ${x.mult}, presets ${x.presets ?? 0}, jitter buffer ${x.jitterMs ?? 6} ms, blur ${x.blur ?? 0}, sharpen ${x.sharpen}`;
+const settingsText = (x: Gta6LayerSettings) => `multiplier ${multName(x.mult)} (${x.mult}), presets ${x.presets ?? 0}, jitter buffer ${x.jitterMs ?? 6} ms, blur ${x.blur ?? 0}, sharpen ${x.sharpen}`;
+// Every tuning setting in words, for the top of the downloaded log (5.2.204).
+const PRESET_NAMES: [number, string][] = [[1, "Smoothest"], [2, "Max FPS"], [4, "Lowest delay"], [8, "Low-end GPU"]];
+const onOff = (v: boolean) => (v ? "on" : "off");
+const settingsWords = (x: Gta6LayerSettings) => {
+  const lit = PRESET_NAMES.filter(([b]) => (x.presets ?? 0) & b).map(([, n]) => n);
+  return [`multiplier ${multName(x.mult)}`, `preset buttons on: ${lit.length ? lit.join(" + ") : "none"}`, `pacing buffer ${x.jitterMs ?? 6} ms`, `sharpness ${Math.round(x.sharpen * 100)}%`,
+    `brightness ${Math.round((x.bright ?? 0) * 100)}%`, `motion blur ${Math.round((x.blur ?? 0) * 100)}%`, `ghost suppression ${x.ghost ?? 5}`, `character lock ${Math.round((x.charLock ?? 0.015) * 2000)}%`,
+    `occlusion strictness ${Math.round((x.occl ?? 0.5) * 100)}%`, `search range ${x.searchRange ?? 10}`, `auto quality ${onOff(x.autoQ ?? true)}`, `temporal predictor ${onOff(x.temporal ?? true)}`,
+    `flow smoothing ${onOff(x.flowSmooth ?? true)}`, `auto HUD protection ${onOff(x.hudAuto ?? true)}`, `adaptive anti-smear ${onOff(x.antiSmear ?? true)}`,
+    `HUD boxes ${x.hudZones ? `${x.hudZones.length} of your own` : "standard"}`, `output ${x.out ? `${x.out}p` : `fit, render scale ${x.scale}x`}`, `RTX upscaling ${onOff(!!x.vsr)}`, `Opti Gods layer ${onOff(x.enabled)}`].join(", ");
+};
 
 function loadSettings(raw?: string | null): Gta6LayerSettings {
   const d: Gta6LayerSettings = { enabled: true, mult: 0, method: 2, sharpen: 0.35, scale: 1, hud: true, autoLimit: true, vsr: false, out: 0, mix: MIX_ALL, engine: "v2", jitterMs: 6, autoQ: true, antiSmear: true, fgv: 3 };
+  (d as Gta6LayerSettings & { le1?: boolean }).le1 = true;
   try {
     const v = JSON.parse(raw !== undefined ? raw ?? "" : localStorage.getItem(SETTINGS_KEY) ?? "");
     // Motion tracking became the default frame generator in 5.2.131; switch saved settings over once.
-    if (v && typeof v.mult === "number") { const m = { ...d, ...v }; if (!v.mt1) { m.method = 2; m.mt1 = true; }
+    if (v && typeof v.mult === "number") { const m = { ...d, ...v, engine: "v2" as const }; if (!v.mt1) { m.method = 2; m.mt1 = true; }
       // 5.2.140: all three frame generators together became the default; switch saved settings over once.
       if (!v.mx1) { m.mix = MIX_ALL; m.method = 2; m.mx1 = true; }
       // 5.2.142: frame generation v2 with Match screen became the default and Uncapped was removed; switch saved settings over once.
@@ -79,6 +99,10 @@ function loadSettings(raw?: string | null): Gta6LayerSettings {
       // 5.2.143 (frame gen settings version 3): reset the saved frame generation settings to the new defaults once:
       // v2, Max FPS, no presets (the old Max FPS bit is cleared), blur 0, auto quality and anti-smear on, RTX off.
       if ((v.fgv ?? 0) < 3) { Object.assign(m, FG_DEFAULTS); m.vsr = false; m.fgv = 3; }
+      // 5.2.204: Low-end GPU no longer writes 25% sharpening and search range 7 into the settings (it limits the
+      // search when it is used). Settings saved with it on still hold those written values: marked once, so turning
+      // it off puts them back the way the old button did.
+      if (!v.le1) { if ((m.presets ?? 0) & 8) m.leOld = true; m.le1 = true; }
       return m; }
   } catch { /* default */ }
   return d;
@@ -112,6 +136,12 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   const [user, setUser] = useState<{ n: string; i: string } | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [adv, setAdv] = useState(false);
+  const [presetCollection, setPresetCollection] = useState<Gta6PresetCollection>(() => {
+    try { return parseGta6PresetCollection(localStorage.getItem(GTA6_PRESETS_STORAGE_KEY)); }
+    catch { return emptyGta6PresetCollection(); }
+  });
+  const [presetStoreChecked, setPresetStoreChecked] = useState(!native);
+  const pendingPresetId = useRef<string | null>(null);
   const area = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ w: 640, h: 360 });
   const [areaW, setAreaW] = useState(0);
@@ -216,7 +246,9 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
     if ((s.presets ?? 0) !== 0 || s.mult !== 0 || (s.blur ?? 0) > 0) { logGta6Action(`AMD card (${gpu.name}): own settings kept, best AMD settings not applied`); return; }
     const weak = /\bRX\s*(4\d\d|5\d\d|53\d\d|55\d\d|64\d\d|65\d\d)\b|Vega|Radeon\s*(\(TM\)\s*)?Graphics/i.test(gpu.name);
     setS(prev => ({ ...prev, presets: 1 | (weak ? 8 : 0), enabled: true, mix: MIX_ALL, method: methodOf(MIX_ALL), mult: 0, autoLimit: true,
-      pace: true, lowDelay: false, jitterMs: 10, blur: 0.15, ghost: 5, sharpen: weak ? 0.25 : 0.35, vsr: false }));
+      pace: true, lowDelay: false, jitterMs: 10, blur: 0.15, ghost: 5, sharpen: weak ? 0.25 : 0.35, vsr: false,
+      // What turning those presets off puts back (same memory as the buttons, 5.2.204).
+      ownJitterMs: prev.jitterMs ?? 6, ownBlur: prev.blur ?? 0, leOld: weak ? true : undefined }));
     logGta6Action(`AMD card (${gpu.name}): best AMD settings applied (Smoothest${weak ? " + Low-end GPU" : ""}, Screen multiplier, sharpness ${weak ? 25 : 35}%)`);
     setNotice({ text: `AMD card found: Opti Gods turned on its best settings for you (Smoothest${weak ? " + Low-end GPU" : ""}). AMD Fluid Motion Frames is turned off automatically while you stream here and back on after.` });
   }, [gpu]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -388,10 +420,33 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
     }
     if (allowed && native && platform === "xbox") void gta6StreamSettings(pageSettings(s)).catch(() => { /* view not open yet */ });
   }, [s, allowed, native, platform, fileChecked]);
+  // Named presets are device-local. In the Windows app, the AppData file wins when it is newer
+  // than the WebView copy so clearing browser storage cannot remove a user's saved tuning profiles.
+  useEffect(() => {
+    if (!native) return;
+    void gta6PresetsLoad().then(raw => {
+      let localAt = 0;
+      try { localAt = Number(localStorage.getItem(GTA6_PRESETS_AT_KEY)) || 0; } catch { /* no local copy */ }
+      const fromFile = parseGta6PresetCollection(raw);
+      if (fromFile.at > localAt) setPresetCollection(fromFile);
+    }).catch(e => logGta6Action(`preset file: could not read (${String(e)})`))
+      .finally(() => setPresetStoreChecked(true));
+  }, [native]);
+  useEffect(() => {
+    if (!presetStoreChecked) return;
+    const stored = { ...presetCollection, version: 1, at: Date.now() };
+    try {
+      localStorage.setItem(GTA6_PRESETS_STORAGE_KEY, JSON.stringify(stored));
+      localStorage.setItem(GTA6_PRESETS_AT_KEY, String(stored.at));
+    } catch (e) { logGta6Action(`preset browser storage: could not save (${String(e)})`); }
+    if (native) void gta6PresetsSave(JSON.stringify(stored)).catch(e => logGta6Action(`preset file: could not save (${String(e)})`));
+  }, [presetCollection, presetStoreChecked, native]);
 
   // Must stay above the `if (!allowed) return` (5.2.168 crash: React #310 when access loads after the first render).
   // Last Screen check result, shown in the stats panel (Uncapped: frames that really reached the screen).
   const [scrLast, setScrLast] = useState<{ shown: number; tearing: boolean } | null>(null);
+  const activePreset = presetCollection.presets.find(preset => preset.id === presetCollection.activePresetId) ?? null;
+  const currentMatchesActive = !!activePreset && presetSettingsMatch(s, activePreset.settings);
 
   if (!allowed) {
     return (
@@ -404,13 +459,30 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
     );
   }
   // The Microsoft page only knows one method, so it follows the strongest mode turned on.
-  // Changing one of the settings a preset controls by hand turns the presets off (their buttons go dark).
+  // Changing a setting by hand turns off only the presets that own it (their buttons go dark); the rules are in
+  // applySettingsChange (gta6-preset-buttons.ts). Before 5.2.204 any of those changes turned all four presets off.
   const fgActive = (x: Gta6LayerSettings) => x.enabled && fgOn(x.mult);
   const set = (p: Partial<Gta6LayerSettings>, force = false) => {
-    // Turning Opti Gods frame gen on (or switching engine) while NVIDIA Smooth Motion is on asks first: never both.
-    if (!force && sm === true && fgActive({ ...s, ...p }) && (!fgActive(s) || p.engine !== undefined)) { setSmAsk({ kind: "fg", p }); return; }
-    setS(prev => ({ ...prev, ...p, ...(p.mix !== undefined ? { method: methodOf(p.mix) } : {}),
-      ...(p.presets === undefined && ["mult", "pace", "mix", "blur", "lowDelay", "jitterMs", "searchRange", "engine"].some(k => k in p) ? { presets: 0 } : {}) }));
+    // Turning Opti Gods frame gen on while NVIDIA Smooth Motion is on asks first: never both.
+    if (!force && sm === true && fgActive({ ...s, ...p }) && !fgActive(s)) { setSmAsk({ kind: "fg", p }); return; }
+    setS(prev => applySettingsChange(prev, p));
+  };
+  const applySavedPreset = (id: string) => {
+    const preset = presetCollection.presets.find(item => item.id === id);
+    if (!preset) return;
+    // Every tuning setting is set (see presetToApply), so the result never depends on the settings before it.
+    const settings = presetToApply(preset.settings);
+    if (sm === true && fgActive({ ...s, ...settings }) && !fgActive(s)) {
+      pendingPresetId.current = id;
+      setSmAsk({ kind: "fg", p: settings });
+      return;
+    }
+    pendingPresetId.current = null;
+    setPresetCollection(current => ({ ...current, activePresetId: id }));
+    // A multiplier above the screen asks to restart into Uncapped, like picking it by hand; "Not now" still applies
+    // the preset, with the frames capped to the screen until Uncapped is on.
+    withMode(settings);
+    logGta6Action(`saved preset applied: ${preset.name}: ${settingsText({ ...s, ...settings })}`);
   };
   // NVIDIA Smooth Motion switch: only while streaming, and never together with Opti Gods frame gen.
   const toggleSm = async () => {
@@ -426,26 +498,18 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   const v2 = (s.engine ?? "v2") === "v2";
   const MIXES = [MIX_ALL, MIX_TRACK, MIX_AWARE, MIX_BLEND];
   const shortMix = (m: number) => (m === MIX_ALL ? "All 3 modes" : mixName(m));
-  // Presets are separate switches that work together; each lights up red while it is on.
-  //  Smoothest (1): Max FPS, 10 ms pacing buffer, motion blur 15%.   Max FPS (2): Uncapped (8 per game frame, 240 from 30).
-  //  Lowest delay (4): Max FPS, 2 ms pacing buffer, no blur.   Low-end GPU (8): auto quality stays at level 2 or lower
-  //  quality (search range 7 directly when auto quality is off), sharpen 25%.   (Smoothest + Lowest delay: 4 ms buffer, blur kept.)
+  // Presets are separate switches that work together; each lights up red while it is on. 5.2.204: each one only
+  // changes what it owns, so a hand-tuned setup (sharpness, ghost suppression, search range, multiplier...) is kept.
+  // What each button writes is in gta6-preset-buttons.ts:
+  //  Smoothest (1): pacing buffer 10 ms (in Uncapped it starts at 16 ms and also covers uneven game frames, see
+  //    gta6-pacing-rule.ts) and light 15% motion blur.
+  //  Lowest delay (4): pacing buffer 2 ms (4 ms together with Smoothest; it lowers how high the buffer may go).
+  //  Max FPS (2): the multiplier: 8x, or Uncapped when that is already picked.
+  //  Low-end GPU (8): nothing saved. While on, the motion search is limited to 7, auto quality stays at level 2 or
+  //    lower quality, and the far ring of the search is skipped (all in the player, when it is used).
   const pre = s.presets ?? 0;
   // Max FPS is lit only while it is really running: Uncapped mode active (lights up after the restart, not on "Not now").
   const smoothOn = !!(pre & 1), maxOn = !!(pre & 2) && (!unc || !!unc.active), fastOn = !!(pre & 4), lowOn = !!(pre & 8);
-  // Low-end GPU part on its own (sharpening and search size only).
-  const gpuPartOf = (f: number): Partial<Gta6LayerSettings> => {
-    const autoQ = s.autoQ ?? true;
-    return f & 8 ? (autoQ ? { sharpen: 0.25 } : { searchRange: 7, flowSmooth: true, sharpen: 0.25 }) : pre & 8 ? { ...(autoQ ? {} : { searchRange: 10 }), sharpen: 0.35 } : {};
-  };
-  const presetSettings = (f: number): Partial<Gta6LayerSettings> => {
-    const gpuPart = gpuPartOf(f);
-    // The Motion blur button's strong blur stays on when another preset is clicked (5.2.160: it used to be reset).
-    const strongBlur = (s.blur ?? 0) >= 0.2 ? s.blur : undefined;
-    if (!(f & 7)) return { presets: f, blur: strongBlur ?? 0, lowDelay: false, jitterMs: 6, ...(pre & 2 ? { mult: 0 } : {}), ...gpuPart };
-    return { presets: f, enabled: true, mix: MIX_ALL, mult: f & 2 ? 8 : 0, autoLimit: true, pace: !!(f & 1), lowDelay: !!(f & 4),
-      jitterMs: f & 1 && f & 4 ? 4 : f & 1 ? 10 : f & 4 ? 2 : 6, blur: strongBlur ?? (f & 1 ? 0.15 : 0), ...(f & 1 ? { ghost: 5, sharpen: 0.35 } : {}), ...gpuPart };
-  };
   // Multipliers above the screen's refresh rate (and Uncapped) need Uncapped mode (going back to Capped is the Capped/Uncapped button).
   const needsRestart = (m: number | undefined): boolean | null => {
     if (!unc || m === undefined) return null;
@@ -465,11 +529,31 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   // Other presets never restart the app: Capped/Uncapped is its own button. Max FPS = 8x (capped to the screen while Capped).
   // Turning Max FPS on while Capped asks to restart into Uncapped (8x is above the screen); "Not now" keeps 8x capped to the screen.
   // "Not now" on Max FPS changes nothing (the button stays off until the restart into Uncapped).
-  // Low-end GPU only changes its own part (5.2.160: it re-applied every preset, which turned Motion blur off and reset the multiplier).
-  const togglePreset = (bit: number) => bit === 8 ? set({ presets: pre ^ 8, ...gpuPartOf(pre ^ 8) })
-    : bit === 2 ? (maxOn ? set(presetSettings(pre & ~2)) : withMode(presetSettings(pre | 2), null)) : set(presetSettings(pre ^ bit));
+  // Each button only changes what it owns (gta6-preset-buttons.ts).
+  const togglePreset = (bit: number) => bit === 8 ? set(lowEndChange(s))
+    : bit === 2 ? (maxOn ? set(maxFpsChange(s, false)) : withMode(maxFpsChange(s, true), null)) : set(togglePacingPreset(s, bit));
   // Capped / Uncapped button: shows the mode the app is really running in; a click asks to restart into the other one.
   const uncActive = !!unc?.active;
+  // Downloaded log (5.2.204): starts with the setup in words and a preset code for these settings, so a preset can be
+  // asked for from the log and the answer pasted into Saved presets > Import.
+  const saveLog = () => {
+    // These lines must never stop the log from being saved: if one cannot be worked out, the log says so.
+    let about: string[];
+    try {
+      about = [
+        `Mode: ${unc ? (uncActive ? "Uncapped (screen sync off)" : "Capped (synced to the screen)") : "not known (not the Windows app)"}`,
+        `Settings: ${settingsWords(s)}`,
+        `Pacing buffer rule: ${pacingRuleText(pacingRule(pre, s.jitterMs ?? 6, uncActive))}`,
+        `Saved preset: ${activePreset ? `${activePreset.name} (${currentMatchesActive ? "settings unchanged since it was applied" : "settings changed since it was applied"})` : "none applied"}`,
+        `Preset code for these settings (Settings > Advanced > Saved presets > Import): ${exportGta6Preset(activePreset && currentMatchesActive ? activePreset.name : "From log", s)}`,
+      ];
+    } catch (e) { about = [`Settings in words and preset code: could not be worked out (${String((e as Error)?.message ?? e)})`]; }
+    downloadGta6Log({
+      settings: s,
+      fullscreen: fs,
+      selectedPreset: activePreset ? { id: activePreset.id, name: activePreset.name, matchesCurrentSettings: currentMatchesActive } : null,
+    }, about);
+  };
   const toggleUnc = () => { if (unc) setRsAsk({ on: !uncActive, p: {}, later: null }); };
   // Screen check (5.2.159): Intel PresentMon (already used by the performance recorder; first use downloads the pinned
   // official tool) measures for 60 s what the WebView2 browser really hands to Windows and how Windows shows it.
@@ -496,15 +580,14 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   // Motion blur button: strong RSMB-style blur (60%) on top of whatever presets are lit; off goes back to the
   // preset's own blur (Smoothest keeps its light 15%). Presets stay lit.
   const blurOn = (s.blur ?? 0) >= 0.2;
-  const BLUR_STEPS = [0.25, 0.5, 0.75, 1];
-  const blurNext = BLUR_STEPS.find(v => v > (blurOn ? (s.blur ?? 0) : 0) + 0.001);
-  const toggleBlur = () => set({ blur: blurNext ?? (smoothOn ? 0.15 : 0), presets: pre, ...(fgActive(s) ? {} : { enabled: true, mult: 0 }) });
+  const toggleBlur = () => set(blurButtonChange(s));
   // Multiplier pill / list: only the multiplier changes. Smoothest, Lowest delay and Low-end GPU stay lit;
   // Max FPS (uncapped) is lit exactly while the multiplier is on Uncapped.
   // "Not now" on a multiplier above the screen keeps it capped to the screen, with Max FPS off.
   const pickMult = (m: number) => { const p = { mult: m, presets: m === 8 || m === UNCAPPED ? pre | 2 : pre & ~2, ...(fgOn(m) ? { enabled: true } : {}) }; withMode(p, { ...p, presets: p.presets & ~2 }); };
   const modeBits = pre & 5, modeIdx = modeBits === 1 ? 0 : modeBits === 0 ? 1 : modeBits === 4 ? 2 : -1;
-  const pickMode = (bits: number) => { const nb = (pre & ~5) | bits; set({ ...presetSettings(nb), ...(nb & 2 ? {} : { mult: 0, enabled: true }) }); };
+  // 5.2.204: a Mode keeps the multiplier (it used to go back to Match screen); frame generation off = Match screen.
+  const pickMode = (bits: number) => set(pickModeChange(s, bits));
   // Multiplier labels with the result on this screen (165 Hz from 30: 5x = 150 fps, may judder).
   const hzL = stats?.hz || savedHz(), gameL = stats?.fps ? (Math.abs(stats.fps - 60) <= 4 ? 60 : 30) : 30;
   const multLabel = (m: number) => {
@@ -536,12 +619,12 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
                   <button type="button" data-testid="button-gta6-quick-mult" title={s.mult === UNCAPPED ? `${multLabel(s.mult)}. Uncapped: 8 new frames per game frame. ${uncappedTip(hzL)}` : `${multLabel(s.mult)}. Frame multiplier (click for the next one). Screen = one new frame for every screen refresh; 2x-8x cap it (may judder = does not divide evenly into your refresh rate); Uncapped = 8 per game frame, above your refresh rate`} onClick={guard("quick multiplier", () => pickMult(next(MULTS, s.mult)))} className={cn("flex h-9 w-[76px] shrink-0 flex-col items-center justify-center rounded-full px-1 text-center font-bold leading-none text-white whitespace-nowrap disabled:opacity-40", fgOn(s.mult) ? "" : "bg-white/10")} style={fgOn(s.mult) ? { backgroundImage: GRAD } : undefined}>{(() => { const [a, b] = multShort(s.mult); return <><span className="text-[11px]">{a}</span>{b && <span className="mt-0.5 text-[9px] font-semibold opacity-90">{b}</span>}</>; })()}</button>
                 {ownMode && <button type="button" data-testid="button-gta6-quick-out" title={s.vsr ? "Output resolution (not used while RTX is on: NVIDIA upscales to your screen size)" : "Output resolution (click for the next one)"} onClick={guard("quick output", () => set({ out: next(outs, outs.includes(s.out ?? 0) ? (s.out ?? 0) : 0) }))} className="rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20 disabled:opacity-40">{outName(s.out ?? 0)}</button>}
                 {rtxOk && <button type="button" data-testid="button-gta6-quick-rtx" aria-pressed={!!s.vsr} title={RTX_TIP} onClick={guard("quick NVIDIA RTX upscaling", () => set({ vsr: !s.vsr }))} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white", s.vsr ? "" : "bg-white/10 hover:bg-white/20")} style={s.vsr ? { background: "#76b900" } : undefined}>RTX {s.vsr ? "ON" : "OFF"}</button>}
-                {ownMode && <button type="button" data-testid="button-gta6-preset-smooth" aria-pressed={smoothOn} title="Smoothest: one new frame per screen refresh, a 10 ms pacing buffer so every frame lands evenly, and light 15% motion blur. Works together with the other presets. RTX stays as it is." onClick={guard("preset smoothest", () => togglePreset(1))} className={presetCls(smoothOn)} style={presetStyle(smoothOn)}>Smoothest</button>}
+                {ownMode && <button type="button" data-testid="button-gta6-preset-smooth" aria-pressed={smoothOn} title="Smoothest: a larger pacing buffer so frames land evenly (10 ms; in Uncapped it starts at 16 ms and also covers uneven game frames) and light 15% motion blur. Your multiplier, sharpness, ghost suppression and search range stay as you set them. Turning it off puts your own buffer and blur back. Works together with the other presets." onClick={guard("preset smoothest", () => togglePreset(1))} className={presetCls(smoothOn)} style={presetStyle(smoothOn)}>Smoothest</button>}
                 {ownMode && unc && <button type="button" data-testid="button-gta6-uncapped" aria-pressed={uncActive} title={uncActive ? `Uncapped: screen sync is off, frames can go above your ${hzL || ""} Hz screen (up to 240 from 30, some tearing possible). Click to restart into Capped.` : `Capped: frames stop at your ${hzL || ""} Hz screen (no tearing). Click to restart into Uncapped (up to 240 from 30).`} onClick={guard("capped/uncapped button", toggleUnc)} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white", uncActive ? "" : "bg-zinc-600 hover:bg-zinc-500")} style={uncActive ? { background: "#d4121f", boxShadow: "0 0 12px rgba(255,30,50,.6)" } : undefined}>{uncActive ? "Uncapped" : "Capped"}</button>}
                 {ownMode && isNative() && <button type="button" data-testid="button-gta6-screen-check" disabled={scrOn} title="Screen check: for 60 s, measures how many frames really reach your screen (Intel PresentMon; the first use downloads the official tool). Results go in the log." onClick={guard("screen check", screenCheck)} className="rounded-full bg-zinc-600 px-3 py-1 text-xs font-bold text-white hover:bg-zinc-500 disabled:opacity-60">{scrOn ? "Checking..." : "Screen check"}</button>}
-                {ownMode && <button type="button" data-testid="button-gta6-preset-max" aria-pressed={maxOn} title={`Max FPS: 8x frame generation (8 new frames per game frame). ${uncActive ? "Uncapped: up to 240 from a 30 FPS game." : `Capped: tops out at your ${hzL || "screen's"} fps; switch to Uncapped for 240.`} Works together with the other presets.`} onClick={guard("preset max fps", () => togglePreset(2))} className={presetCls(maxOn)} style={presetStyle(maxOn)}>Max FPS</button>}
-                {ownMode && <button type="button" data-testid="button-gta6-preset-fast" aria-pressed={fastOn} title="Lowest delay: one new frame per screen refresh with only a 2 ms pacing buffer and no motion blur. Works together with the other presets. RTX stays as it is." onClick={guard("preset lowest delay", () => togglePreset(4))} className={presetCls(fastOn)} style={presetStyle(fastOn)}>Lowest delay</button>}
-                {ownMode && v2 && <button type="button" data-testid="button-gta6-preset-lowend" aria-pressed={lowOn} title="Low-end GPU: keeps auto quality at level 2 or lighter (a smaller motion search) and lighter sharpening, for GTX 1650-class cards. Works together with the other presets." onClick={guard("preset low-end gpu", () => togglePreset(8))} className={presetCls(lowOn)} style={presetStyle(lowOn)}>Low-end GPU</button>}
+                {ownMode && <button type="button" data-testid="button-gta6-preset-max" aria-pressed={maxOn} title={`Max FPS: 8x frame generation (8 new frames per game frame). ${uncActive ? "Uncapped: up to 240 from a 30 FPS game." : `Capped: tops out at your ${hzL || "screen's"} fps; switch to Uncapped for 240.`} Only changes the multiplier; off goes back to Match screen. Works together with the other presets.`} onClick={guard("preset max fps", () => togglePreset(2))} className={presetCls(maxOn)} style={presetStyle(maxOn)}>Max FPS</button>}
+                {ownMode && <button type="button" data-testid="button-gta6-preset-fast" aria-pressed={fastOn} title="Lowest delay: a small 2 ms pacing buffer (4 ms together with Smoothest, where it lowers how high the buffer may go). Your other settings stay as you set them. Turning it off puts your own buffer back. Works together with the other presets." onClick={guard("preset lowest delay", () => togglePreset(4))} className={presetCls(fastOn)} style={presetStyle(fastOn)}>Lowest delay</button>}
+                {ownMode && v2 && <button type="button" data-testid="button-gta6-preset-lowend" aria-pressed={lowOn} title="Low-end GPU: a lighter motion search for GTX 1650-class cards (search range 7 at most, auto quality at level 2 or lighter). It no longer changes your sharpness or your saved search range. Works together with the other presets." onClick={guard("preset low-end gpu", () => togglePreset(8))} className={presetCls(lowOn)} style={presetStyle(lowOn)}>Low-end GPU</button>}
                 {ownMode && <button type="button" data-testid="button-gta6-motion-blur" aria-pressed={blurOn} title="Motion blur (RSMB style): smooth, wavy blur along the motion for driving and clips. Made from the frame generation motion, so frame generation turns on with it. The HUD stays sharp. Each click goes up 25%, 50%, 75%, 100%, then off. Works together with the presets." onClick={guard("motion blur button", toggleBlur)} className={presetCls(blurOn)} style={presetStyle(blurOn)}>Motion blur {blurOn ? `${Math.round((s.blur ?? 0) * 100)}%` : "OFF"}</button>}
     </>
   );
@@ -706,6 +789,65 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
                 <button type="button" data-testid="button-gta6-advanced" aria-expanded={adv} onClick={() => setAdv(v => !v)} className="ml-auto rounded-full border border-white/25 px-3 py-1 text-xs font-bold text-white hover:bg-white/10">Advanced {adv ? "▲" : "▼"}</button>
               </div>
               {adv && <>
+              {ownMode && <div className="sm:col-span-2">
+                {presetStoreChecked ? (
+                  <Gta6PresetManager
+                    presets={presetCollection.presets}
+                    activePresetId={presetCollection.activePresetId}
+                    currentMatchesActive={currentMatchesActive}
+                    canSave={presetCollection.presets.length < GTA6_PRESETS_LIMIT}
+                    onSave={name => {
+                      const cleanName = name.trim().slice(0, 40);
+                      if (!cleanName || presetCollection.presets.length >= GTA6_PRESETS_LIMIT) return;
+                      const now = Date.now();
+                      const id = createGta6PresetId();
+                      const snapshot = presetSnapshot(s);
+                      setPresetCollection(current => ({
+                        ...current,
+                        activePresetId: id,
+                        presets: [...current.presets, { id, name: cleanName, settings: snapshot, createdAt: now, updatedAt: now }],
+                      }));
+                      logGta6Action(`saved preset created: ${cleanName}`);
+                      setNotice({ text: `Saved “${cleanName}” on this PC.` });
+                    }}
+                    onApply={applySavedPreset}
+                    exportCode={id => { const preset = presetCollection.presets.find(item => item.id === id); return preset ? exportGta6Preset(preset.name, preset.settings) : ""; }}
+                    onImport={text => {
+                      if (presetCollection.presets.length >= GTA6_PRESETS_LIMIT) return { ok: false, message: "You reached the 40-preset limit for this PC. Delete a preset first." };
+                      const r = importGta6Preset(text);
+                      if (!r.ok) { logGta6Action(`saved preset import refused: ${r.error}`); return { ok: false, message: r.error }; }
+                      // An import never replaces a saved preset and is never applied by itself.
+                      const name = freeGta6PresetName(r.name, presetCollection.presets.map(item => item.name)), now = Date.now(), id = createGta6PresetId();
+                      setPresetCollection(current => ({ ...current, presets: [...current.presets, { id, name, settings: r.settings, createdAt: now, updatedAt: now }] }));
+                      const unused = r.ignored.length ? ` Not used (this version does not know them): ${r.ignored.join(", ")}.` : "";
+                      logGta6Action(`saved preset imported: ${name}.${unused}`);
+                      return { ok: true, message: `Imported “${name}”. Press Apply to use it.${unused}` };
+                    }}
+                    onRename={(id, name) => {
+                      const now = Date.now();
+                      setPresetCollection(current => ({
+                        ...current,
+                        presets: current.presets.map(preset => preset.id === id
+                          ? { ...preset, name: name.trim().slice(0, 40), updatedAt: now }
+                          : preset),
+                      }));
+                    }}
+                    onDelete={id => setPresetCollection(current => ({
+                      ...current,
+                      activePresetId: current.activePresetId === id ? null : current.activePresetId,
+                      presets: current.presets.filter(preset => preset.id !== id),
+                    }))}
+                    onReorder={ids => setPresetCollection(current => {
+                      const byId = new Map(current.presets.map(preset => [preset.id, preset]));
+                      const ordered = ids.map(id => byId.get(id)).filter((preset): preset is Gta6PresetCollection["presets"][number] => !!preset);
+                      const included = new Set(ids);
+                      return { ...current, presets: [...ordered, ...current.presets.filter(preset => !included.has(preset.id))] };
+                    })}
+                  />
+                ) : (
+                  <div className="rounded-xl border border-white/10 bg-black/20 p-4 text-xs text-white/55">Loading presets saved on this PC…</div>
+                )}
+              </div>}
               <div className="space-y-2">
                 <div className="text-sm text-white" style={HEAD}>Frame multiplier · {multLabel(s.mult)}</div>
                 <div className="flex gap-1.5 flex-wrap">
@@ -728,10 +870,6 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
                 </div>
                 <p className="text-[11px] text-white/50">Turn on any mix of the three (all three is the default and works on NVIDIA, AMD and Intel): still parts of the picture are crossfaded, moving parts are tracked, and where tracking is unsure (fast camera turns, things showing up or hiding) a smooth motion-blurred smear is shown instead of tearing. The player in front (your character and its feet) is kept over the background behind it. Motion tracking (Opti Gods player) finds where each part of the picture moves between the Xbox's real frames and draws it at the in-between spot; where it can't tell, it shows the real frame instead of ghosting. Works on any graphics card{gpu && !gpu.motionOk ? " (not on this card: it uses Motion-aware instead)" : ""}. Motion-aware and Blend only crossfade. All three add about one stream frame of delay and are capped at your monitor's refresh rate.</p></>}
                 {ownMode && v2 && <p className="text-[11px] text-white/50">Frame generation v2 finds where every part of the picture moves both ways between the Xbox's real frames, checks which parts are hidden behind something (your character's legs, things passing in front), keeps the HUD still, and draws each screen refresh at its own exact moment, so 165 Hz from 30 FPS is perfectly even. Match screen is the most your monitor can show; 2x-8x cap it lower. Adds about one game frame of delay plus the pacing buffer.</p>}
-                {ownMode && <div className="text-xs text-white/60 pt-1">Legacy</div>}
-                {ownMode && <div className="flex gap-1.5">
-                  {(["v2", "v1"] as const).map(e => <button key={e} type="button" data-testid={`button-gta6-engine-${e}`} onClick={guard(`engine ${e}`, () => set({ engine: e, enabled: true }))} className={cn("px-3 py-1 text-xs font-bold rounded-full border text-white", (s.engine ?? "v2") === e ? "border-transparent" : "border-white/20 hover:bg-white/10")} style={(s.engine ?? "v2") === e ? { backgroundImage: GRAD } : undefined}>{e === "v2" ? "Engine: v2 (recommended)" : "v1 (legacy)"}</button>)}
-                </div>}
               </div>
               <div className="space-y-3">
                 <div className="space-y-1">
@@ -772,10 +910,15 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
                     { k: "charLock", l: "Character lock", min: 0, max: 0.05, step: 0.0025, d: 0.015, f: (v: number) => `${Math.round(v * 2000)}%`, hint: "Higher keeps your character and its feet pinned in place more strongly" },
                     { k: "searchRange", l: "Search range", min: 6, max: 12, step: 1, d: 10, f: (v: number) => `${v}`, hint: "How far it looks for motion. Lower = faster on GTX 1650-class GPUs" },
                   ] as const).map(o => {
-                    const val = (s[o.k] as number | undefined) ?? o.d;
+                    const saved = (s[o.k] as number | undefined) ?? o.d;
+                    // The value in use: the pacing presets and Low-end GPU can differ from the saved one (5.2.204).
+                    const val = o.k === "jitterMs" ? pacingRule(pre, saved, uncActive).floorMs : o.k === "searchRange" && lowOn ? Math.min(saved, LOW_END_SEARCH_RANGE) : saved;
+                    const owner = o.k === "jitterMs" && pre & 5 ? `Set by ${[smoothOn && "Smoothest", fastOn && "Lowest delay"].filter(Boolean).join(" + ")}${uncActive && smoothOn ? " (Smoothest starts at 16 ms in Uncapped)" : ""}. Moving this slider turns ${smoothOn && fastOn ? "them" : "it"} off and uses your value.`
+                      : o.k === "searchRange" && lowOn ? `Low-end GPU limits this to ${LOW_END_SEARCH_RANGE}. Choosing more than ${LOW_END_SEARCH_RANGE} turns Low-end GPU off.` : "";
                     return <label key={o.k} className="block text-xs text-white/80" title={o.hint}>{o.l} {o.f(val)}
                       <input type="range" data-testid={`slider-gta6-${o.k}`} min={o.min} max={o.max} step={o.step} value={val} onChange={e => set({ [o.k]: Number(e.target.value), ...(o.k === "searchRange" ? { autoQ: false } : {}) } as Partial<Gta6LayerSettings>)} className="w-full accent-pink-500" />
                       <span className="block text-[10px] text-white/40">{o.hint}</span>
+                      {owner && <span className="block text-[10px] text-amber-200/80" data-testid={`text-gta6-${o.k}-owner`}>{owner}</span>}
                     </label>;
                   })}
                   <div className="flex flex-wrap gap-x-5 gap-y-2">
@@ -805,7 +948,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
               <div className="sm:col-span-2 flex items-center justify-between gap-3">
                 <div className="flex gap-2 flex-wrap"><button type="button" data-testid="button-gta6-smooth-motion" aria-pressed={sm === true} disabled={smBusy} title={sm === null ? "This NVIDIA driver has no Smooth Motion setting (needs driver 571.86 or newer). Click for help." : SM_TIP} onClick={guard("NVIDIA Smooth Motion", toggleSm)} className="shrink-0 flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold text-white disabled:opacity-50" style={sm === true ? { background: "#76b900" } : { background: "rgba(255,255,255,.12)" }}><Zap className="w-3.5 h-3.5" />NVIDIA Smooth Motion {sm === true ? "ON" : "OFF"}</button><button type="button" data-testid="button-gta6-smooth-motion-help" onClick={guard("Smooth Motion setup help", () => setFgOpen(true))} className="shrink-0 rounded-full border border-white/25 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-white/10">Smooth Motion setup</button><button type="button" data-testid="button-gta6-fluid-motion" onClick={guard("frame generation help", () => setFgOpen(true))} className="shrink-0 flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-bold text-white" style={{ backgroundImage: GRAD }}><Zap className="w-3.5 h-3.5" />AMD Fluid Motion Frames</button></div>
                 <p className="text-[11px] text-white/50">{ownMode && <> <button type="button" data-testid="button-gta6-mode" onClick={guard("switch player", async () => { await own.current?.stop(); setPlaying(false); setUsePage(true); })} className="underline text-white/70 hover:text-white">Use the Microsoft page instead</button></>}</p>
-                <button type="button" data-testid="button-gta6-download-log" onClick={guard("download error log", () => downloadGta6Log({ settings: s, fullscreen: fs }))}
+                <button type="button" data-testid="button-gta6-download-log" onClick={guard("download error log", saveLog)}
                   className="shrink-0 flex items-center gap-1.5 rounded-full border border-white/25 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-white/10">
                   <Download className="w-3.5 h-3.5" />Download error log
                 </button>
@@ -828,8 +971,21 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
               </> : <>
                 <p className="text-sm">NVIDIA Smooth Motion is on. Running Opti Gods frame gen on top of it doubles the generated frames and adds smearing and delay. Turn Smooth Motion off and use Opti Gods frame gen instead?</p>
                 <div className="flex justify-end gap-2">
-                  <button type="button" data-testid="button-gta6-fg-use" onClick={guard("use Opti Gods frame gen", async () => { const p = smAsk.p; setSmAsk(null); if (await smSet(false)) set(p, true); })} className="rounded-full px-4 py-1.5 text-xs font-bold" style={{ backgroundImage: GRAD }}>Use Opti Gods frame gen</button>
-                  <button type="button" data-testid="button-gta6-fg-keep-sm" onClick={() => { setSmAsk(null); if (fgActive(s)) set({ mult: 1 }, true); }} className="rounded-full bg-white/15 px-4 py-1.5 text-xs font-bold hover:bg-white/25">Keep Smooth Motion</button>
+                  <button type="button" data-testid="button-gta6-fg-use" onClick={guard("use Opti Gods frame gen", async () => {
+                    const p = smAsk.p;
+                    const presetId = pendingPresetId.current;
+                    setSmAsk(null);
+                    pendingPresetId.current = null;
+                    if (await smSet(false)) {
+                      set(p, true);
+                      if (presetId) {
+                        setPresetCollection(current => ({ ...current, activePresetId: presetId }));
+                        const preset = presetCollection.presets.find(item => item.id === presetId);
+                        if (preset) logGta6Action(`saved preset applied: ${preset.name}`);
+                      }
+                    }
+                  })} className="rounded-full px-4 py-1.5 text-xs font-bold" style={{ backgroundImage: GRAD }}>Use Opti Gods frame gen</button>
+                  <button type="button" data-testid="button-gta6-fg-keep-sm" onClick={() => { setSmAsk(null); pendingPresetId.current = null; if (fgActive(s)) set({ mult: 1 }, true); }} className="rounded-full bg-white/15 px-4 py-1.5 text-xs font-bold hover:bg-white/25">Keep Smooth Motion</button>
                 </div>
               </>}
             </div>
@@ -910,7 +1066,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
                     <Play className="h-3.5 w-3.5" />{starting ? "Connecting…" : "Start streaming again"}
                   </button>
                 )}
-                <button type="button" onClick={() => downloadGta6Log({ settings: s, fullscreen: fs })} className="mt-2 flex items-center gap-1.5 rounded-full bg-white/15 hover:bg-white/25 px-3 py-1 text-[11px] font-bold">
+                <button type="button" onClick={guard("download error log", saveLog)} className="mt-2 flex items-center gap-1.5 rounded-full bg-white/15 hover:bg-white/25 px-3 py-1 text-[11px] font-bold">
                   <Download className="w-3.5 h-3.5" />Download error log
                 </button>
               </div>

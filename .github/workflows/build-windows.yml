@@ -107,6 +107,13 @@ jobs:
         shell: pwsh
         run: npx tsx scripts/test-smart-recs-hybrid.ts
 
+      # 5.2.204 — GTA 6 preset rules. Pins the pacing buffer rule (Capped and
+      # every setup without Smoothest identical to 5.2.203), what each hotbar
+      # preset may change, saved presets, preset codes and the log summary.
+      - name: GTA 6 preset tests
+        shell: pwsh
+        run: npx tsx scripts/test-gta6-presets.ts
+
       # V2.2 — PS1 smoke test. Generates representative reapply scripts
       # (NVIDIA all / AMD all / Custom FPS prompt / Safe MSI Mode) and runs
       # them through the PowerShell AST parser. Any syntax error in
