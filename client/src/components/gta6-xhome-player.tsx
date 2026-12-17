@@ -1374,7 +1374,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
   // Ctrl+Shift+F: stats line + frame-time graph. F11: fullscreen (same as double-click).
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.shiftKey && e.code === "KeyF") { e.preventDefault(); setOv(v => !v); return; }
+      if (e.ctrlKey && e.shiftKey && e.code === "KeyF") { e.preventDefault(); if (!e.repeat) logGta6Action(`own player: stats line with frame-time graph ${ovOn.current ? "hidden" : "shown"} (Ctrl+Shift+F)`); setOv(v => !v); return; }
       if (away.current) return;
       if (e.key === "F11" && !e.ctrlKey && !e.altKey && sess.current.player) {
         e.preventDefault();

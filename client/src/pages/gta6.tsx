@@ -9,7 +9,7 @@ import {
   listenGta6Fullscreen, listenGta6LayerError, listenGta6LayerLog, listenGta6LayerUser, type Gta6LayerSettings,
 } from "@/lib/tauri-bridge";
 import {
-  clearGta6LastError, downloadGta6Log, logGta6Action, getGta6LastError, guard, reportGta6Error, subscribeGta6Errors, carryGta6LogOverRestart, setGta6StreamStart, fmtStreamTime } from "@/lib/gta6-errors";
+  clearGta6LastError, downloadGta6Log, logGta6Action, logGta6Setup, markGta6Moment, getGta6LastError, guard, reportGta6Error, subscribeGta6Errors, carryGta6LogOverRestart, setGta6StreamStart, fmtStreamTime } from "@/lib/gta6-errors";
 import { Zap, Lock, Maximize2, AlertTriangle, Download, X, Play, ArrowLeft, SlidersHorizontal, RefreshCw, Gamepad2, LogIn, LogOut, Eye, EyeOff } from "lucide-react";
 import { FrameGenPopup } from "@/components/gta6-framegen";
 import { isNvidiaRtx, mixOf, mixName, methodOf, MIX_ALL, MIX_TRACK, MIX_AWARE, MIX_BLEND } from "@/lib/gta6-framegen";
@@ -76,14 +76,19 @@ const settingsText = (x: Gta6LayerSettings) => `multiplier ${multName(x.mult)} (
 // Every tuning setting in words, for the top of the downloaded log (5.2.204).
 const PRESET_NAMES: [number, string][] = [[1, "Smoothest"], [2, "Max FPS"], [4, "Lowest delay"], [8, "Low-end GPU"]];
 const onOff = (v: boolean) => (v ? "on" : "off");
-const settingsWords = (x: Gta6LayerSettings) => {
+const settingsParts = (x: Gta6LayerSettings): string[] => {
   const lit = PRESET_NAMES.filter(([b]) => (x.presets ?? 0) & b).map(([, n]) => n);
   return [`multiplier ${multName(x.mult)}`, `preset buttons on: ${lit.length ? lit.join(" + ") : "none"}`, `pacing buffer ${x.jitterMs ?? 6} ms`, `sharpness ${Math.round(x.sharpen * 100)}%`,
     `brightness ${Math.round((x.bright ?? 0) * 100)}%`, `motion blur ${Math.round((x.blur ?? 0) * 100)}%`, `ghost suppression ${x.ghost ?? 5}`, `character lock ${Math.round((x.charLock ?? 0.015) * 2000)}%`,
     `occlusion strictness ${Math.round((x.occl ?? 0.5) * 100)}%`, `search range ${x.searchRange ?? 10}`, `auto quality ${onOff(x.autoQ ?? true)}`, `temporal predictor ${onOff(x.temporal ?? true)}`,
     `flow smoothing ${onOff(x.flowSmooth ?? true)}`, `auto HUD protection ${onOff(x.hudAuto ?? true)}`, `adaptive anti-smear ${onOff(x.antiSmear ?? true)}`,
-    `HUD boxes ${x.hudZones ? `${x.hudZones.length} of your own` : "standard"}`, `output ${x.out ? `${x.out}p` : `fit, render scale ${x.scale}x`}`, `RTX upscaling ${onOff(!!x.vsr)}`, `Opti Gods layer ${onOff(x.enabled)}`].join(", ");
+    `HUD boxes ${x.hudZones ? `${x.hudZones.length} of your own` : "standard"}`, `output ${x.out ? `${x.out}p` : `fit, render scale ${x.scale}x`}`, `RTX upscaling ${onOff(!!x.vsr)}`, `Opti Gods layer ${onOff(x.enabled)}`];
 };
+const settingsWords = (x: Gta6LayerSettings) => settingsParts(x).join(", ");
+// What Low-end GPU limits while it is on (nothing is saved for it; the player applies these when it runs).
+const lowEndWords = (x: Gta6LayerSettings) => ((x.presets ?? 0) & 8
+  ? `on (motion search at most ${LOW_END_SEARCH_RANGE}, saved ${x.searchRange ?? 10}; auto quality stays at level 2 or lower quality; far ring of the search skipped)` : "off");
+const smWords = (sm: boolean | null | undefined) => (sm === true ? "on" : sm === false ? "off" : sm === null ? "not in this driver" : "not read");
 
 function loadSettings(raw?: string | null): Gta6LayerSettings {
   const d: Gta6LayerSettings = { enabled: true, mult: 0, method: 2, sharpen: 0.35, scale: 1, hud: true, autoLimit: true, vsr: false, out: 0, mix: MIX_ALL, engine: "v2", jitterMs: 6, autoQ: true, antiSmear: true, fgv: 3 };
@@ -447,6 +452,45 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   const [scrLast, setScrLast] = useState<{ shown: number; tearing: boolean } | null>(null);
   const activePreset = presetCollection.presets.find(preset => preset.id === presetCollection.activePresetId) ?? null;
   const currentMatchesActive = !!activePreset && presetSettingsMatch(s, activePreset.settings);
+  // 5.2.204 (log only): a numbered "setup" line when the mode, a setting, fullscreen or the saved preset changes, so
+  // every 10-second report in the downloaded log names the setup it was made with. It waits until the saved settings
+  // and presets are read and until changes have rested for 0.8 s (a slider being dragged gives one line).
+  const setupUncapped = unc ? !!unc.active : null;
+  const setupPreset = activePreset ? `${activePreset.name} (${currentMatchesActive ? "settings unchanged since it was applied" : "settings changed since it was applied"})` : "none applied";
+  const setupPlayer = platform === "xbox" ? (usePage ? "Microsoft's Xbox page" : "Opti Gods (Xbox)") : platform === "playstation" ? "Opti Gods (PlayStation)" : "none picked yet";
+  useEffect(() => {
+    if (!allowed || !fileChecked || !presetStoreChecked) return;
+    const t = window.setTimeout(() => {
+      try {
+        logGta6Setup([
+          `mode ${setupUncapped === null ? "not known" : setupUncapped ? "Uncapped (screen sync off)" : "Capped (synced to the screen)"}`,
+          ...settingsParts(s),
+          `pacing buffer rule ${pacingRuleText(pacingRule(s.presets ?? 0, s.jitterMs ?? 6, !!setupUncapped))}`,
+          `Low-end GPU limits ${lowEndWords(s)}`,
+          `fullscreen ${onOff(fs)}`,
+          `saved preset ${setupPreset}`,
+          `NVIDIA Smooth Motion ${smWords(sm)}`,
+          `Gaming Mode ${onOff(gm)}`,
+          `player ${setupPlayer}`,
+        ], { ...s, fullscreen: fs, uncapped: setupUncapped, savedPreset: activePreset?.name ?? null });
+      } catch (e) { logGta6Action(`setup line: could not be worked out (${String((e as Error)?.message ?? e)})`); }
+    }, 800);
+    return () => window.clearTimeout(t);
+  }, [allowed, fileChecked, presetStoreChecked, s, setupUncapped, fs, setupPreset, sm, gm, setupPlayer]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 5.2.204 (log only): F8 marks a stutter or gap and F9 marks smearing, while the stream plays and this tab is in
+  // front. A chime confirms the mark; nothing is drawn over the picture.
+  const [marks, setMarks] = useState(0);
+  const mark = useCallback((kind: "stutter or gap" | "smear or ghosting", how: string) => { markGta6Moment(kind, how); setMarks(n => n + 1); }, []);
+  useEffect(() => {
+    if (!allowed || !playing || away) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.key !== "F8" && e.key !== "F9") || e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+      e.preventDefault();
+      mark(e.key === "F8" ? "stutter or gap" : "smear or ghosting", e.key);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [allowed, playing, away, mark]);
 
   if (!allowed) {
     return (
@@ -537,17 +581,20 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   // Downloaded log (5.2.204): starts with the setup in words and a preset code for these settings, so a preset can be
   // asked for from the log and the answer pasted into Saved presets > Import.
   const saveLog = () => {
-    // These lines must never stop the log from being saved: if one cannot be worked out, the log says so.
-    let about: string[];
-    try {
-      about = [
-        `Mode: ${unc ? (uncActive ? "Uncapped (screen sync off)" : "Capped (synced to the screen)") : "not known (not the Windows app)"}`,
-        `Settings: ${settingsWords(s)}`,
-        `Pacing buffer rule: ${pacingRuleText(pacingRule(pre, s.jitterMs ?? 6, uncActive))}`,
-        `Saved preset: ${activePreset ? `${activePreset.name} (${currentMatchesActive ? "settings unchanged since it was applied" : "settings changed since it was applied"})` : "none applied"}`,
-        `Preset code for these settings (Settings > Advanced > Saved presets > Import): ${exportGta6Preset(activePreset && currentMatchesActive ? activePreset.name : "From log", s)}`,
-      ];
-    } catch (e) { about = [`Settings in words and preset code: could not be worked out (${String((e as Error)?.message ?? e)})`]; }
+    // These lines must never stop the log from being saved: a line that cannot be worked out says so, the others stay.
+    const part = (label: string, make: () => string) => { try { return `${label}: ${make()}`; } catch (e) { return `${label}: could not be worked out (${String((e as Error)?.message ?? e)})`; } };
+    const about = [
+      part("Local time when saved", () => `${new Date().toString()}`),
+      part("PC", () => `${hwInfo.systemModel || "model not known"}; CPU ${hwInfo.cpuLabel}; RAM ${hwInfo.ramLabel}; graphics card ${hwInfo.gpuName}${gpu ? `; the player draws on ${gpu.name} (motion tracking ${gpu.motionOk ? "available" : "not available"})` : "; the player has not started since Opti Gods was opened"}`),
+      part("Screen", () => `${window.screen.width}x${window.screen.height} at Windows scale ${Math.round((window.devicePixelRatio || 1) * 100)}% (${nativeH} lines high)${hwInfo.resolution ? `, Windows reports ${hwInfo.resolution}` : ""}, refresh rate ${hzL ? `${hzL} Hz` : "not measured yet"}, game frame rate taken as ${gameL} FPS, app window ${window.innerWidth}x${window.innerHeight}, fullscreen ${onOff(fs)}`),
+      part("Player", () => `${setupPlayer}; streaming now: ${playing ? "yes" : "no"}; NVIDIA Smooth Motion ${smWords(sm)}; Gaming Mode ${onOff(gm)}; controller on this PC ${onOff(pad)}`),
+      part("Mode", () => `${unc ? (uncActive ? "Uncapped (screen sync off)" : "Capped (synced to the screen)") : "not known (not the Windows app)"}`),
+      part("Settings", () => `${settingsWords(s)}`),
+      part("Pacing buffer rule", () => `${pacingRuleText(pacingRule(pre, s.jitterMs ?? 6, uncActive))}`),
+      part("Low-end GPU limits", () => `${lowEndWords(s)}`),
+      part("Saved preset", () => `${activePreset ? `${activePreset.name} (${currentMatchesActive ? "settings unchanged since it was applied" : "settings changed since it was applied"})` : "none applied"}`),
+      part("Preset code for these settings (Settings > Advanced > Saved presets > Import)", () => `${exportGta6Preset(activePreset && currentMatchesActive ? activePreset.name : "From log", s)}`),
+    ];
     downloadGta6Log({
       settings: s,
       fullscreen: fs,
@@ -952,6 +999,13 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
                   className="shrink-0 flex items-center gap-1.5 rounded-full border border-white/25 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-white/10">
                   <Download className="w-3.5 h-3.5" />Download error log
                 </button>
+              </div>
+              <div className="sm:col-span-2 flex items-center justify-between gap-3" data-testid="gta6-log-marks">
+                <span className="text-[11px] text-white/50">Saw a stutter or smearing? Press F8 (stutter or gap) or F9 (smearing) while you play, then download the error log. Every mark is in the log, with the full details around about the 10 most recent ones. A chime confirms a mark.{marks > 0 ? ` Marks so far: ${marks}.` : ""}</span>
+                <div className="flex shrink-0 gap-2">
+                  <button type="button" data-testid="button-gta6-mark-stutter" disabled={!playing} title={playing ? "Marks this moment in the error log as a stutter or gap" : "Start streaming first"} onClick={() => mark("stutter or gap", "the button")} className="rounded-full border border-white/25 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-white/10 disabled:opacity-50">Mark stutter (F8)</button>
+                  <button type="button" data-testid="button-gta6-mark-smear" disabled={!playing} title={playing ? "Marks this moment in the error log as smearing or ghosting" : "Start streaming first"} onClick={() => mark("smear or ghosting", "the button")} className="rounded-full border border-white/25 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-white/10 disabled:opacity-50">Mark smearing (F9)</button>
+                </div>
               </div>
             </div>
             )}

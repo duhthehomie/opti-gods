@@ -1,5 +1,6 @@
-// Session summary printed at the top of the downloaded GTA 6 log (5.2.204). It is worked out from the log lines when
-// the log is downloaded, so nothing extra runs while the game is streaming.
+// Summary of the detailed lines, printed above them in the downloaded GTA 6 log (5.2.204). It is worked out from the
+// log lines when the log is downloaded, so nothing extra runs while the game is streaming. The whole session (the
+// table with one row per 10-second report) is in gta6-log-store.ts.
 
 const FRAMES = /frames last 10 s: engine v2 \(delay about (\d+) ms, jitter buffer ([\d.]+) ms \(using ([\d.]+)\), waited for the Xbox (\d+)x \((\d+) ms in total, longest ([\d.]+) ms\)/;
 const RATES = /Xbox sent (\d+), shown (\d+) FPS \(made (\d+)\/s\)/;
@@ -33,7 +34,7 @@ export function summarizeGta6Log(lines: string[], errors: number): string[] {
   }
   const mid = (list: Window10[], k: keyof Window10) => { const v = list.map(x => x[k]).sort((a, b) => a - b); return v[v.length >> 1]; };
   const awayLine = away.length ? `  with Opti Gods tabbed out for part or all of the 10 s (${away.length} report${away.length === 1 ? "" : "s"}, not in the numbers above): frames made per second middle ${mid(away, "made")}, waits for the Xbox per 10 s middle ${mid(away, "waits")}` : "";
-  const head = "Session summary (worked out from the 10-second reports below; the log keeps only its most recent lines, so a long session shows its last few minutes):";
+  const head = "Summary of the detailed lines below (worked out from their 10-second reports; they are the most recent lines only, the whole session is in the table above):";
   if (!windows.length) return [head, `  no frame generation v2 reports with Opti Gods in focus in this log${v1 ? ` (${v1} reports from legacy frame gen v1)` : ""}; freezes logged: ${freezes}; errors logged: ${errors}`, ...(awayLine ? [awayLine.replace(", not in the numbers above", "")] : [])];
   const col = (k: keyof Window10) => windows.map(w => w[k]);
   return [

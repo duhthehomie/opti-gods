@@ -1,5 +1,5 @@
 // Tests for the GTA 6 tab's preset rules (5.2.204): the pacing buffer rule, the four hotbar presets, saved presets
-// with Copy code / Import, and the session summary at the top of the downloaded log.
+// with Copy code / Import, and the downloaded log (summary, whole-session table, setups, marks, restart carry).
 // Run: npx tsx scripts/test-gta6-presets.ts [folder with real optigods-gta6-log-*.txt files]
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -10,6 +10,7 @@ import {
   exportGta6Preset, freeGta6PresetName, GTA6_PRESET_DEFAULTS, importGta6Preset, parseGta6PresetCollection, presetSettingsMatch, presetSnapshot, presetToApply,
 } from "../client/src/lib/gta6-presets";
 import { summarizeGta6Log } from "../client/src/lib/gta6-log-summary";
+import { DETAIL_MAX, GTA6_TABLE_HEAD, Gta6LogStore, isRoutineLine, summarizeGta6History, type Gta6LogEntry } from "../client/src/lib/gta6-log-store";
 import type { Gta6LayerSettings } from "../client/src/lib/tauri-bridge";
 
 let passed = 0;
@@ -370,6 +371,242 @@ test("a log without frame generation reports says so", () => {
   assert.throws(() => summarizeGta6Log([undefined as unknown as string], 0));
 });
 
+console.log("Whole-session log: table, setups, marks, kept lines, restart carry");
+const T0 = Date.parse("2026-12-17T05:00:00.000Z");
+const clock = (sec: number) => `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
+interface BlockOptions { waits?: number; made?: number; tail?: string; rtc?: [number, number, number]; v1?: boolean }
+/** The lines of one 10-second report, in the order the player writes them (texts copied from leaq's log of 2026-12-17). */
+const block = (sec: number, o: BlockOptions = {}): string[] => {
+  const p = `[+${clock(sec)}] own player: `, rtc = o.rtc ?? [29, 0, 669];
+  return [
+    `${p}fades last 10 s: 9 frame pairs blended`,
+    o.v1 ? `${p}frames last 10 s: engine v1, Xbox sent 600, shown 60 FPS (made 60/s), 300 new` : line(clock(sec), 16, 22.6, o.waits ?? 15, 104.9, 588, 240, o.made ?? 227, o.tail ?? ""),
+    `${p}controller: none seen on this PC (a PC controller shows up after its first button press)`,
+    `${p}pacing check: frame arrival late p50 4.0 p95 22.3 max 24.1 ms, late + uneven game frames p50 4.3 p95 22.3 ms, rtp steps 586 (586 not 1500, last 1530), clock worker 281 ticks/s, late avg 0.05 ms max 0.2, made-frame gaps p50 4.2 p95 4.5 max 321.3 ms, 13 longer than 10.4 ms (2.5 steps)`,
+    `${p}motion evenness (what the page draws put on the canvas): 574 page draws (57/s, gap p50 17.6 p95 18.4 ms), same picture again 5%, speed of the picture (1.00 = even) p5 0.49 p50 0.96 p95 1.21, 8% of draws off by more than half, 0 stepped back`,
+    `${p}longest gaps last 10 s (time = how long after the previous 10 s lines it began): video frames arriving 329.6 ms at 4.6 s (Xbox picture clock moved 17 ms across it, 8 frames in the next 100 ms), new game frames 330.5 ms at 4.6 s, frames made 321.3 ms at 4.7 s, frame clock on the page 20.1 ms at 5.1 s, page draws 19.3 ms at 6.1 s, slowest frame upload 0.4 ms`,
+    `${p}timing last 10 s: page draws 58/s (0 late for the screen), frame work avg 0.7 ms max 14.4, Xbox frame check avg - ms max 0.0 (0x on the page's thread), off the page's thread 135x avg 4.3 ms max 14.7, upload avg 0.1 ms, graphics card per made frame 1.3 ms, output 1920x1080`,
+    `${p}rtc: received 73222 decoded 73189 dropped ${rtc[0]} lost ${rtc[1]} nack ${rtc[2]} pli 4 key 45 freezes 9 decode 110.8 s, jitter 5 ms, held in WebRTC 5.3 ms per frame in the last 10 s (avg 4 ms since start, asked to hold 0 ms)`,
+    `${p}delay parts: Opti Gods about 60 ms (estimate); measured: round trip 4 ms, decode 1.5 ms per frame since start`,
+  ];
+};
+const feed = (store: Gta6LogStore, sec: number, lines: string[], kind: "action" | "error" = "action") => { let reports = 0; for (const action of lines) if (store.push({ time: new Date(T0 + sec * 1000).toISOString(), kind, action }, T0 + sec * 1000)) reports++; return reports; };
+const COLUMNS = GTA6_TABLE_HEAD.trim().split(/\s+/).slice(0, -1);
+/** A table row as { column: value }, with everything after the last column as "notes". */
+const rowOf = (row: string): Record<string, string> => { const t = row.trim().split(/\s+/); return { ...Object.fromEntries(COLUMNS.map((c, i) => [c, t[i]])), notes: t.slice(COLUMNS.length).join(" ") }; };
+const START_UP = ["settings at start: multiplier 8x (8), presets 15, jitter buffer 16 ms, blur 0.15, sharpen 1 (file and app storage match)", "own player: layer on ANGLE (NVIDIA, NVIDIA GeForce RTX 5060); motion tracking available",
+  "own player: controller on this PC: no dead zone added, changes sent to the Xbox at once", "screen from Windows: DISPLAY1 165 Hz now (max 165 Hz); using 165 Hz"];
+
+test("which lines are repeating reports (their numbers go in the table) and which are kept", () => {
+  for (const l of block(70)) assert.equal(isRoutineLine(l), true, l);
+  for (const l of ["[+01:10] own player: gap check: no video frame for 59 ms", "own player: uncapped check: page draws 58/s", "[+01:10] own player: controller on this PC (Xbox Wireless Controller): read 250/s, new readings from Windows 120/s",
+    "[+01:10] own player: controller on this PC: not read in the last 10 s", "[+01:10] long tasks last 10 s: 2 (the page was blocked for more than 50 ms; longest 81 ms)"]) assert.equal(isRoutineLine(l), true, l);
+  for (const l of [...START_UP, "[+01:10] own player: freeze: no video for 330 ms; Xbox picture clock moved 17 ms", "[+01:10] MARK 1: stutter or gap (marked with F8)", "[+01:10] setup S2: changed: pacing buffer 10 ms (was: pacing buffer 16 ms)",
+    "download error log", "[+01:10] own player: controller attached (Xbox Wireless Controller)", "[+01:10] own player: picture size: made at 964x542", "[+01:10] own player: stats line with frame-time graph shown (Ctrl+Shift+F)"]) assert.equal(isRoutineLine(l), false, l);
+});
+test("one 10-second report = one table row holding the numbers of its lines", () => {
+  const store = new Gta6LogStore();
+  assert.equal(feed(store, 70, block(70)), 1);
+  const rows = store.history.all();
+  assert.equal(rows.length, 1);
+  assert.deepEqual(rowOf(rows[0]), { clock: "05:01:10", time: "01:10", setup: "S0", made: "227", shown: "240", sent: "588", delay: "55", buf: "22.6", waits: "15", "wait-ms": "300", longest: "104.9", away: "0", q: "man", cuts: "0", "bad%": "1", mot: "12",
+    late95: "22.3", "arr-gap": "329.6", "made-gap": "321.3", slow: "13", "draw-gap": "19.3", work: "14.4", gpu: "1.3", gaps: "0", drop: "29", lost: "0", nack: "669", jit: "5", held: "5.3", rtt: "4", even: "0.49-1.21", "off%": "8", notes: "" });
+  // A report whose other lines are missing still gets its row; what is not there shows as "-".
+  const bare = new Gta6LogStore();
+  feed(bare, 70, [block(70)[1]]);
+  const b = rowOf(bare.history.all()[0]);
+  assert.deepEqual([b.made, b.waits, b.mot, b.late95, b.gpu, b.drop, b.jit, b.held, b.rtt, b.even, b["off%"]], ["227", "15", "12", "-", "-", "-", "-", "-", "-", "-", "-"]);
+  const legacy = new Gta6LogStore();
+  feed(legacy, 70, block(70, { v1: true }));
+  const v = rowOf(legacy.history.all()[0]);
+  assert.deepEqual([v.made, v.shown, v.q, v.waits, v.buf, v.mot, v.gpu], ["60", "60", "v1", "-", "-", "-", "1.3"]);
+});
+test("what is logged between two reports lands on the next report's row; WebRTC counters become changes", () => {
+  const store = new Gta6LogStore();
+  feed(store, 70, block(70));
+  feed(store, 73, ["[+01:13] own player: gap check: no video frame for 59 ms, starting 2.2 s after the last 10 s lines.", "[+01:13] own player: freeze: no video for 330 ms; Xbox picture clock moved 17 ms across it",
+    "[+01:14] own player: stuck stream: no new picture, asking the Xbox for a fresh one", "[+01:15] own player: gap check: no video frame for 66 ms", "[+01:16] own player: freeze: this PC paused the picture for 300 ms"]);
+  feed(store, 76, [store.markText("smear or ghosting", "F9", T0 + 76_000)]);
+  feed(store, 77, ["save error log"], "error");
+  feed(store, 80, [...block(80, { rtc: [41, 2, 675], tail: ", tabbed out 6.7 s of these 10 s" }), "[+01:20] long tasks last 10 s: 2 (the page was blocked for more than 50 ms; longest 81 ms, 4.1 s after the previous 10 s lines)"]);
+  const row = rowOf(store.history.all()[1]);
+  assert.equal(row.gaps, "2"); assert.equal(row.away, "6.7");
+  assert.deepEqual([row.drop, row.lost, row.nack], ["+12", "+2", "+6"]);
+  assert.equal(row.notes, "no video 330 ms; stuck stream; PC paused 300 ms; MARK 1: smear or ghosting; ERROR save error log; long tasks 2, longest 81 ms");
+  assert.equal(rowOf(store.history.all()[0]).notes, "");
+  const text = summarizeGta6History(store.history.all()).join("\n");
+  assert.match(text, /S0: 1 report, clock 05:01:10 to 05:01:10 UTC \(stream time 01:10 to 01:10\): frames made per second middle 227 \(lowest 227, highest 227\); FPS counter middle 240; waits for the Xbox per 10 s middle 15 \(lowest 15, highest 15\); longest single wait 104\.9 ms; pacing buffer in use middle 22\.6 ms; delay middle 55 ms/);
+  assert.match(text, /not in these numbers: 1 report with Opti Gods tabbed out, 0 from legacy frame gen v1/);
+  assert.match(text, /in the table's notes: marks 1, freezes with no video 1, freezes where this PC paused the picture 1, stuck streams 1, connection dropouts 0, 10-second reports with a long task 1, errors 1/);
+  // What happened after the last report is still in the file.
+  feed(store, 83, ["[+01:23] own player: gap check: no video frame for 70 ms"]);
+  assert.match(store.build(["head"]), /\(since the last report, not in a row yet: 1 gap check line\)/);
+});
+test("setups: numbered, a change says what changed, no change gives no line, the table names the setup of every report", () => {
+  const store = new Gta6LogStore(), parts = (buffer: number, fullscreen: string) => ["mode Uncapped (screen sync off)", "multiplier 8x", `pacing buffer ${buffer} ms`, `fullscreen ${fullscreen}`];
+  feed(store, 60, block(60));
+  const first = store.setupText(parts(16, "off"), { mult: 8, jitterMs: 16, hud: true, hudZones: undefined }, "05:01:05");
+  assert.equal(first, 'setup S1: first setup of this session (in full under "Setups used" in the downloaded log)');
+  feed(store, 65, [first!]); feed(store, 70, block(70));
+  assert.equal(store.setupText(parts(16, "off"), { mult: 8, jitterMs: 16, hud: true }, "05:01:12"), null);
+  const second = store.setupText(parts(10, "on"), { mult: 8, jitterMs: 10, hud: true }, "05:01:15");
+  assert.equal(second, 'setup S2: changed: pacing buffer 10 ms (was: pacing buffer 16 ms); fullscreen on (was: fullscreen off) | saved values changed from S1: {"jitterMs":10}');
+  const third = store.setupText(parts(10, "on"), { mult: 8, jitterMs: 10, hud: false }, "05:01:16");
+  assert.equal(third, 'setup S3: changed: only saved values that are not shown in words | saved values changed from S2: {"hud":false}');
+  feed(store, 76, [second!, third!]); feed(store, 80, block(80));
+  assert.deepEqual(store.history.all().map(r => rowOf(r).setup), ["S0", "S1", "S3"]);
+  assert.equal(rowOf(store.history.all()[2]).notes, "changed to S2; changed to S3");
+  const out = store.build(["head"]);
+  assert.ok(out.includes('S1 from 05:01:05: mode Uncapped (screen sync off); multiplier 8x; pacing buffer 16 ms; fullscreen off | saved values: {"mult":8,"jitterMs":16,"hud":true}'), out.slice(0, 3000));
+  assert.ok(out.includes('S2 from 05:01:15: mode Uncapped (screen sync off); multiplier 8x; pacing buffer 10 ms; fullscreen on | saved values changed from S1: {"jitterMs":10}'));
+  assert.match(out, /S1: 1 report, .*\n  S3: 1 report, /);
+});
+test("a mark keeps the full 10-second lines from 15 s before it to 12 s after it, after they roll off the detailed lines", () => {
+  const store = new Gta6LogStore();
+  feed(store, 0, START_UP);
+  for (let sec = 10; sec <= 100; sec += 10) feed(store, sec, block(sec));
+  const mark = store.markText("stutter or gap", "F8", T0 + 105_000);
+  assert.equal(mark, "MARK 1: stutter or gap (marked with F8), 5.0 s after the last 10 s lines");
+  feed(store, 105, [`[+01:45] ${mark}`]);
+  for (let sec = 110; sec <= 900; sec += 10) feed(store, sec, block(sec));
+  assert.equal(store.entries.length, DETAIL_MAX);
+  const out = store.build(["head"]), kept = out.slice(out.indexOf("==== Lines kept from before the detailed lines"), out.indexOf("Summary of the detailed lines below"));
+  for (const t of ["01:30", "01:40", "01:50"]) for (const what of ["frames last 10 s", "pacing check", "longest gaps last 10 s", "timing last 10 s", "rtc:", "delay parts:"]) assert.ok(kept.includes(`[+${t}] own player: ${what}`), `${t} ${what}`);
+  for (const t of ["01:20", "02:00"]) assert.equal(kept.includes(`[+${t}] own player: frames last 10 s`), false, t);
+  assert.ok(kept.includes("[+01:45] MARK 1: stutter or gap (marked with F8)"));
+  for (const l of START_UP) assert.ok(kept.includes(l), l);
+  assert.equal(rowOf(store.history.all()[10]).notes, "MARK 1: stutter or gap");
+  // The lines are in time order, each once.
+  const times = kept.split("\n").filter(l => l.startsWith("[20")).map(l => l.slice(1, 25));
+  assert.deepEqual(times, [...times].sort());
+  assert.equal(new Set(kept.split("\n").filter(l => l.startsWith("[20"))).size, times.length);
+});
+test("many marks: every mark keeps its own line and its table note; the newest ones keep the full lines around them", () => {
+  const store = new Gta6LogStore();
+  for (let sec = 10; sec <= 1800; sec += 10) {
+    feed(store, sec, block(sec));
+    // 14 marks: 01:05, 02:05 ... 14:05.
+    if (sec % 60 === 0 && sec <= 840) feed(store, sec + 5, [`[+${clock(sec + 5)}] ${store.markText("stutter or gap", "F8", T0 + (sec + 5) * 1000)}`]);
+  }
+  assert.equal(store.pinned.length, 330);
+  const out = store.build(["head"]), kept = out.slice(out.indexOf("==== Lines kept from before the detailed lines"), out.indexOf("Summary of the detailed lines below"));
+  for (let n = 1; n <= 14; n++) assert.ok(kept.includes(`MARK ${n}: stutter or gap (marked with F8)`), `mark ${n}`);
+  assert.ok(out.includes("in the table's notes: marks 14,"), out.slice(0, 2500));
+  for (const t of ["13:50", "14:00", "14:10", "03:00", "03:10"]) assert.ok(kept.includes(`[+${t}] own player: frames last 10 s`), t);
+  assert.equal(kept.includes("[+01:00] own player: frames last 10 s"), false, "the oldest mark's lines gave way");
+  assert.ok(out.length < 345_000, `file is ${out.length} characters`);
+});
+test("a 40-minute session: every report is in the table, start-up lines are kept, the file stays small enough to send", () => {
+  const store = new Gta6LogStore();
+  feed(store, 0, START_UP);
+  feed(store, 1, [store.setupText(["mode Uncapped (screen sync off)", "multiplier 8x"], { mult: 8 }, "05:00:01")!]);
+  let reports = 0;
+  for (let sec = 10; sec <= 2400; sec += 10) {
+    reports += feed(store, sec, block(sec, { waits: 10 + (sec / 10) % 7, rtc: [29, 0, 669 + sec / 10] }));
+    feed(store, sec + 3, [`[+${clock(sec + 3)}] own player: gap check: no video frame for 59 ms, starting 3.0 s after the last 10 s lines. ${"x".repeat(600)}`, `[+${clock(sec + 5)}] own player: uncapped check: page draws 58/s, frames made 232/s`]);
+    if (sec % 300 === 0) feed(store, sec + 6, [`[+${clock(sec + 6)}] own player: freeze: no video for 330 ms; Xbox picture clock moved 17 ms across it`]);
+  }
+  assert.equal(reports, 240);
+  const rows = store.history.all();
+  assert.equal(rows.length, 240);
+  assert.deepEqual([rowOf(rows[0]).time, rowOf(rows[239]).time, rowOf(rows[239]).nack, rowOf(rows[1]).gaps], ["00:10", "40:00", "+1", "1"]);
+  const out = store.build(["head"]);
+  assert.match(out.slice(0, 4000), /S1: 240 reports, clock 05:00:10 to 05:40:00 UTC \(stream time 00:10 to 40:00\): frames made per second middle 227 .*waits for the Xbox per 10 s middle 13 \(lowest 10, highest 16\)/);
+  // 8 freezes were logged; the last one came after the last report, so it has no row yet and the file says so.
+  assert.ok(out.includes("freezes with no video 7,"), out.slice(0, 2500));
+  assert.ok(out.includes("(since the last report, not in a row yet: no video 330 ms; 1 gap check line)"));
+  for (const l of START_UP) assert.ok(out.includes(l), l);
+  assert.ok(out.includes("[+05:06] own player: freeze: no video for 330 ms"), "the first freeze is kept");
+  assert.ok(out.includes("==== Detailed lines: everything that was logged, the most recent 600 lines ===="));
+  assert.ok(out.length < 345_000, `file is ${out.length} characters`);
+  // 100 minutes = 600 reports: the table keeps 540 finished rows plus the report in progress, and says how many it left out.
+  for (let sec = 2410; sec <= 6000; sec += 10) feed(store, sec, block(sec));
+  assert.equal(store.history.all().length, 541);
+  assert.equal(store.history.all().length + store.history.dropped, 600);
+  const long = store.build(["head"]);
+  assert.ok(long.includes("==== Whole-session table: one row per 10-second report, oldest first (59 older rows left out) ===="), long.slice(0, 2500));
+  assert.ok(long.length < 345_000, `file is ${long.length} characters`);
+});
+test("very long lines: the oldest detailed lines are left out, never fewer than 300, and the file says so", () => {
+  const store = new Gta6LogStore();
+  for (let sec = 10; sec <= 700; sec += 10) feed(store, sec, block(sec).map(l => `${l} ${"y".repeat(900)}`));
+  const out = store.build(["head"]), m = /==== Detailed lines: everything that was logged, the most recent (\d+) lines \((\d+) older ones left out to keep this file small enough to send; their numbers are in the table above\) ====/.exec(out);
+  assert.ok(m, out.slice(0, 200));
+  assert.equal(Number(m![1]) + Number(m![2]), DETAIL_MAX);
+  assert.ok(Number(m![1]) >= 300, m![1]);
+  assert.match(out, /reports used: /);
+  assert.ok(out.includes("==== Whole-session table: one row per 10-second report, oldest first ===="), "70 rows: none left out");
+  // 100 minutes of such lines: the oldest table rows give way too, never fewer than 30 minutes of them, and the
+  // numbers by setup still come from every row.
+  const long = new Gta6LogStore();
+  for (let sec = 10; sec <= 6000; sec += 10) feed(long, sec, block(sec).map(l => `${l} ${"y".repeat(900)}`));
+  const text = long.build(["head"]);
+  assert.ok(text.includes("oldest first (420 older rows left out, 361 of them to keep this file small enough to send; the numbers by setup above still include those) ===="), text.slice(0, 3000));
+  assert.ok(text.includes("  S0: 541 reports, "), text.slice(0, 1500));
+  assert.equal(text.split("\n").filter(l => /^\d\d:\d\d:\d\d /.test(l)).length, 180);
+  assert.ok(text.includes("the most recent 300 lines (300 older ones left out"));
+});
+test("a new repeating line the list does not know cannot push out the start-up lines", () => {
+  const store = new Gta6LogStore();
+  feed(store, 0, START_UP);
+  for (let i = 0; i < 1500; i++) feed(store, 1 + i, [`[+${clock(1 + i)}] own player: brand new counter ${i}: value ${i * 3}`]);
+  assert.ok(store.kept.length <= START_UP.length + 40, String(store.kept.length));
+  assert.ok(store.keptDropped > 800);
+  for (const l of START_UP) assert.ok(store.kept.some(e => e.action === l), l);
+  // "picture size" is written again every 2 minutes: kept once while it does not change.
+  const sizes = new Gta6LogStore();
+  for (let i = 0; i < 700; i++) feed(sizes, i, [`own player: picture size: made at ${i < 400 ? 964 : 1920}x542, shown at 964x542 screen pixels`]);
+  assert.equal(sizes.kept.length, 1);
+  for (let i = 700; i < 1400; i++) feed(sizes, i, ["own player: something else"]);
+  assert.deepEqual(sizes.kept.filter(e => e.action.includes("picture size")).map(e => /made at (\d+)/.exec(e.action)![1]), ["964", "1920"]);
+});
+test("restart carry and the copy of the last session: the table, setups and numbering survive; a damaged copy never stops the log", () => {
+  const store = new Gta6LogStore();
+  feed(store, 0, START_UP);
+  feed(store, 1, [store.setupText(["multiplier 8x"], { mult: 8 }, "05:00:01")!]);
+  for (let sec = 10; sec <= 900; sec += 10) feed(store, sec, block(sec));
+  feed(store, 905, [store.markText("stutter or gap", "the button", T0 + 905_000)]);
+  const copy = new Gta6LogStore();
+  copy.load(JSON.parse(JSON.stringify(store.dump())));
+  assert.deepEqual(copy.history.all(), store.history.all());
+  assert.deepEqual(copy.entries, JSON.parse(JSON.stringify(store.entries)));
+  assert.deepEqual(copy.kept.map(e => e.action), store.kept.map(e => e.action));
+  feed(copy, 930, ["---- Opti Gods restarted (into Uncapped mode), 2.1 s after the restart was asked; everything above is from before the restart ----"]);
+  assert.equal(copy.setupText(["multiplier 8x"], { mult: 8 }, "05:15:31"), 'setup S2: first setup after the restart (in full under "Setups used" in the downloaded log)');
+  assert.match(copy.markText("smear or ghosting", "F9", T0 + 940_000), /^MARK 2: smear or ghosting \(marked with F9\)$/);
+  feed(copy, 950, block(10));
+  const rows = copy.history.all();
+  assert.match(rows[rows.length - 2], /^---- Opti Gods restarted \(into Uncapped mode\)/);
+  assert.equal(rowOf(rows[rows.length - 1]).setup, "S2");
+  assert.equal(rowOf(rows[rows.length - 1]).nack, "669", "WebRTC counters start again after a restart: the total, not a change");
+  // The small copy saved while streaming, added to the next download as the previous session.
+  const small = JSON.parse(JSON.stringify(store.dump(45, 40, false, 6, 180)));
+  assert.ok(JSON.stringify(small).length < 70_000, String(JSON.stringify(small).length));
+  assert.equal(small.entries.length, 45); assert.equal(small.rows.length, 90);
+  const next = new Gta6LogStore();
+  feed(next, 5000, ["own player: connecting"]);
+  const out = next.build(["head"], { label: "app 5.2.204, last saved 2026-12-17T05:15:00.000Z, still streaming then", dump: small });
+  assert.match(out, /==== Previous session \(app 5\.2\.204, last saved 2026-12-17T05:15:00\.000Z, still streaming then\)\. It ended with lines that were never downloaded/);
+  assert.ok(out.indexOf("==== Previous session") > out.indexOf("own player: connecting"), "the previous session is at the end");
+  assert.match(out.slice(out.indexOf("==== Previous session")), /S1: 90 reports, .*\n[\s\S]*MARK 1: stutter or gap \(marked with the button\)[\s\S]*==== End of the previous session ====$/);
+  // Damaged copies: nothing throws, what can be read is used.
+  const damaged = new Gta6LogStore();
+  damaged.load({ entries: "x", rows: [1, "ok row"], kept: [null, { time: "t", kind: "action", action: "kept line" }], setups: null, setupN: "3", markN: -2 } as never);
+  assert.deepEqual([damaged.entries.length, damaged.history.all(), damaged.kept.length, damaged.setupN, damaged.markN], [0, ["ok row"], 1, 0, 0]);
+  damaged.push({ time: "not a time", kind: "action", action: undefined as never });
+  damaged.push({ time: new Date(T0).toISOString(), kind: "action", action: "after the damaged line" });
+  damaged.entries.push({ time: "t2", action: "line without a kind" } as never);
+  const built = damaged.build(["head"], { label: "damaged", dump: { rows: null } as never });
+  assert.match(built, /Session summary: could not be worked out/);
+  assert.match(built, /Previous session: could not be worked out/);
+  assert.match(built, /ACTION after the damaged line$/m);
+  assert.match(built, /^\[t2\] UNDEFINED line without a kind$/m);
+  // A saved line without its kind is not loaded.
+  const noKind = new Gta6LogStore();
+  noKind.load({ entries: [{ time: "t", action: "a" } as never, { time: "t", kind: "error", action: "b" }] });
+  assert.deepEqual(noKind.entries.map(e => e.action), ["b"]);
+});
+
 const logDir = process.argv[2];
 if (logDir && existsSync(logDir)) {
   const files = readdirSync(logDir).filter(f => /^optigods-gta6-log-.*\.txt$/.test(f)).sort();
@@ -396,6 +633,31 @@ if (logDir && existsSync(logDir)) {
       detail = `        presets ${/"presets":(\d+)/.exec(text)?.[1] ?? "?"}, mult ${/"mult":(\d+)/.exec(text)?.[1] ?? "?"}, v2 reports ${v2.length}, used ${used.length}\n        ${out.slice(1).join("\n        ")}`;
     });
     if (detail && process.argv.includes("--show")) console.log(detail);
+    test(`${f}: whole-session table and file from the same lines`, () => {
+      const timed: Gta6LogEntry[] = [];
+      for (const l of text.split("\n")) { const m = /^\[(20\d\d-[^\]]+)\] (ACTION|ERROR) (.*)$/.exec(l); if (m) timed.push({ time: m[1], kind: m[2] === "ERROR" ? "error" : "action", action: m[3] }); }
+      const store = new Gta6LogStore();
+      let reports = 0;
+      for (const e of timed) if (store.push({ ...e }, Date.parse(e.time))) reports++;
+      const frames = timed.filter(e => e.kind === "action" && /^(\[\+\d+:\d\d\] )?(own player: )?frames last /.test(e.action));
+      assert.equal(reports, frames.length);
+      const rows = store.history.all().filter(r => !r.startsWith("---- "));
+      assert.equal(rows.length, frames.length);
+      // Each row against its own frames line, read here with separate patterns.
+      rows.forEach((r, i) => {
+        const a = frames[i].action, row = rowOf(r), made = /\(made (\d+)\/s\)/.exec(a), waits = /waited for the Xbox (\d+)x/.exec(a), away = /tabbed out ([\d.]+) s of these 10 s/.exec(a);
+        assert.equal(row.made, made ? made[1] : "-", a); assert.equal(row.away, away ? away[1] : "0", a);
+        if (a.includes("engine v2")) assert.equal(row.waits, waits ? waits[1] : "-", a); else assert.equal(row.q, "v1", a);
+      });
+      const used = v2.filter(e => !e.action.includes(", tabbed out ")), waits = used.map(e => Number(/waited for the Xbox (\d+)x/.exec(e.action)![1])).sort((a, b) => a - b);
+      const whole = summarizeGta6History(store.history.all()).join("\n");
+      if (used.length) assert.ok(whole.includes(`S0: ${used.length} report${used.length === 1 ? "" : "s"}, `) && whole.includes(`waits for the Xbox per 10 s middle ${waits[waits.length >> 1]} (lowest ${waits[0]}, highest ${waits[waits.length - 1]})`), whole);
+      const out = store.build(["head"]);
+      // These logs are at most 600 lines, so every line is in the detailed lines, unchanged.
+      const body = out.slice(out.indexOf("==== Detailed lines"));
+      for (const l of text.split("\n").filter(x => /^\[20\d\d-/.test(x))) if (!body.includes(l)) assert.fail(`line missing from the file: ${l.slice(0, 160)}`);
+      assert.ok(out.length < text.length + 30_000, `file ${out.length} characters, the log it came from ${text.length}`);
+    });
   }
 }
 
