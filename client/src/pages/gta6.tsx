@@ -50,7 +50,7 @@ const RTX_TIP = "RTX Video Super Resolution. Upscales the picture. Best with Out
 // Debug views for frame generation v2 (motion, match error, occlusion, HUD mask): only with localStorage optigods.dev = 1.
 const DEV = (() => { try { return localStorage.getItem("optigods.dev") === "1"; } catch { return false; } })();
 const SETTINGS_KEY = "optigods.gta6.layer";
-/** Set once the best AMD settings were offered on this PC (5.2.161). */
+/** Set after the user chooses whether to use the optional AMD settings suggestion. */
 const AMD_DEFAULTS_KEY = "optigods.gta6.amdDefaults";
 const HEAD = { fontFamily: "'Bowlby One', 'DM Sans', sans-serif" } as const;
 const GRAD = "linear-gradient(90deg,#3ec6ff,#b45cff,#ff4fa3,#ff9a3d)";
@@ -108,6 +108,9 @@ function loadSettings(raw?: string | null): Gta6LayerSettings {
       // search when it is used). Settings saved with it on still hold those written values: marked once, so turning
       // it off puts them back the way the old button did.
       if (!v.le1) { if ((m.presets ?? 0) & 8) m.leOld = true; m.le1 = true; }
+      // The previous Smoothest + Lowest delay combination wrote 4 ms. With both buttons on, the saved setting is
+      // now 16 ms; this is preset-owned, not a slider value (moving the slider turns both pacing buttons off).
+      if (((m.presets ?? 0) & 5) === 5 && m.jitterMs === 4) m.jitterMs = 16;
       return m; }
   } catch { /* default */ }
   return d;
@@ -180,6 +183,8 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   const [codeOpen, setCodeOpen] = useState(false);
   const [moveHud, setMoveHud] = useState(false);
   const [playing, setPlaying] = useState(false);
+  const [fileChecked, setFileChecked] = useState(!native);
+  const streamBufferStart = useRef<{ savedMs: number; presets: number } | null>(null);
   // Admin panel presence: report while the Xbox stream plays (start, every 45 s, stop).
   useEffect(() => {
     if (!playing || (platform !== "xbox" && platform !== "playstation")) return;
@@ -190,8 +195,9 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   }, [playing, platform]);
   const [streamMs, setStreamMs] = useState(0);
   useEffect(() => {
-    if (!playing) { setGta6StreamStart(null); setStreamMs(0); return; }
+    if (!playing) { setGta6StreamStart(null); setStreamMs(0); streamBufferStart.current = null; return; }
     const t0 = Date.now(); setGta6StreamStart(t0);
+    streamBufferStart.current = { savedMs: sRef.current.jitterMs ?? 6, presets: sRef.current.presets ?? 0 };
     const id = window.setInterval(() => setStreamMs(Date.now() - t0), 1000);
     return () => window.clearInterval(id);
   }, [playing]);
@@ -238,25 +244,46 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   const [rsAsk, setRsAsk] = useState<{ on: boolean; p: Partial<Gta6LayerSettings>; later: Partial<Gta6LayerSettings> | null } | null>(null);
   const [restarting, setRestarting] = useState(false);
   const [scrOn, setScrOn] = useState(false);
-  useEffect(() => { if (isNative()) gta6UncappedStatus().then(setUnc).catch(e => logGta6Action(`Uncapped mode status: ${String(e)}`)); }, []);
+  const [uncStatusReady, setUncStatusReady] = useState(!native);
+  useEffect(() => {
+    if (!native) return;
+    gta6UncappedStatus().then(setUnc).catch(e => logGta6Action(`Uncapped mode status: ${String(e)}`)).finally(() => setUncStatusReady(true));
+  }, [native]);
+  useEffect(() => {
+    const start = streamBufferStart.current;
+    if (!playing || !start || !uncStatusReady) return;
+    const uncapped = !!unc?.active;
+    const effective = pacingRule(start.presets, start.savedMs, uncapped);
+    const mode = unc?.active === true ? "Uncapped" : unc?.active === false ? "Capped" : "unknown (effective values calculated as Capped)";
+    logGta6Action(`stream start buffer: saved jitterMs ${start.savedMs} ms; effective floor ${effective.floorMs} ms, up to ${effective.floorMs + effective.extraMs} ms; mode ${mode}`);
+  }, [playing, uncStatusReady, unc?.active]);
   const [notice, setNotice] = useState<{ text: string; actions?: { label: string; run: () => void }[] } | null>(null);
   useEffect(() => { if (!notice || notice.actions) return; const t = window.setTimeout(() => setNotice(null), 8000); return () => window.clearTimeout(t); }, [notice]);
-  // AMD best settings (5.2.161): the first time the player sees an AMD graphics card on this PC, and the frame gen
-  // settings are still the plain defaults (no presets, Screen multiplier, no blur), turn on Smoothest; older or
-  // smaller AMD cards (RX 400/500, RX 5300/5500, RX 6400/6500, Vega and built-in Radeon graphics) also get Low-end GPU.
-  // Once per PC, so anything the user changes afterwards is kept.
+  // AMD recommendation: offer optional settings once, but never enable a preset until the user chooses it.
   useEffect(() => {
-    if (!gpu || !/\bAMD\b|Radeon/i.test(gpu.name)) return;
-    try { if (localStorage.getItem(AMD_DEFAULTS_KEY)) return; localStorage.setItem(AMD_DEFAULTS_KEY, "1"); } catch { return; }
-    if ((s.presets ?? 0) !== 0 || s.mult !== 0 || (s.blur ?? 0) > 0) { logGta6Action(`AMD card (${gpu.name}): own settings kept, best AMD settings not applied`); return; }
+    if (!gpu || !fileChecked || !/\bAMD\b|Radeon/i.test(gpu.name)) return;
+    try { if (localStorage.getItem(AMD_DEFAULTS_KEY)) return; } catch { return; }
+    const current = sRef.current;
+    if ((current.presets ?? 0) !== 0 || current.mult !== 0 || (current.blur ?? 0) > 0) {
+      logGta6Action(`AMD card (${gpu.name}): own settings kept, recommendation not offered`);
+      return;
+    }
     const weak = /\bRX\s*(4\d\d|5\d\d|53\d\d|55\d\d|64\d\d|65\d\d)\b|Vega|Radeon\s*(\(TM\)\s*)?Graphics/i.test(gpu.name);
-    setS(prev => ({ ...prev, presets: 1 | (weak ? 8 : 0), enabled: true, mix: MIX_ALL, method: methodOf(MIX_ALL), mult: 0, autoLimit: true,
-      pace: true, lowDelay: false, jitterMs: 10, blur: 0.15, ghost: 5, sharpen: weak ? 0.25 : 0.35, vsr: false,
-      // What turning those presets off puts back (same memory as the buttons, 5.2.204).
-      ownJitterMs: prev.jitterMs ?? 6, ownBlur: prev.blur ?? 0, leOld: weak ? true : undefined }));
-    logGta6Action(`AMD card (${gpu.name}): best AMD settings applied (Smoothest${weak ? " + Low-end GPU" : ""}, Screen multiplier, sharpness ${weak ? 25 : 35}%)`);
-    setNotice({ text: `AMD card found: Opti Gods turned on its best settings for you (Smoothest${weak ? " + Low-end GPU" : ""}). AMD Fluid Motion Frames is turned off automatically while you stream here and back on after.` });
-  }, [gpu]); // eslint-disable-line react-hooks/exhaustive-deps
+    const recommended = `Smoothest${weak ? " + Low-end GPU" : ""}`;
+    setNotice({ text: `AMD card found. Turn on the recommended ${recommended} presets? Nothing changes unless you choose Use recommendations.`,
+      actions: [
+        { label: "Use recommendations", run: () => {
+          try { localStorage.setItem(AMD_DEFAULTS_KEY, "1"); } catch { /* applying the user's choice does not depend on storage */ }
+          setS(prev => ({ ...prev, presets: 1 | (weak ? 8 : 0), enabled: true, mix: MIX_ALL, method: methodOf(MIX_ALL), autoLimit: true,
+            pace: true, lowDelay: false, jitterMs: 10, blur: 0.15, ownJitterMs: prev.jitterMs ?? 6, ownBlur: prev.blur ?? 0 }));
+          logGta6Action(`AMD card (${gpu.name}): user turned on ${recommended} recommendations`);
+        } },
+        { label: "Keep my settings", run: () => {
+          try { localStorage.setItem(AMD_DEFAULTS_KEY, "1"); } catch { /* the user's choice still applies */ }
+          logGta6Action(`AMD card (${gpu.name}): user kept their settings`);
+        } },
+      ] });
+  }, [gpu, fileChecked]); // eslint-disable-line react-hooks/exhaustive-deps
   const smFail = (e: unknown) => { logGta6Action(`Smooth Motion: ${String(e)}`); setNotice({ text: `NVIDIA Smooth Motion: ${String(e).replace(/^Error: /, "")} You can check it in the NVIDIA app (Graphics, Global settings).` }); };
   const smSet = async (on: boolean) => { setSmBusy(true); try { const r = await nvidiaSmoothMotion(on); setSm(r); if (r !== null && r !== on) setNotice({ text: `NVIDIA Smooth Motion: the driver did not keep the ${on ? "ON" : "OFF"} setting. Check it in the NVIDIA app (Graphics, Global settings).` }); return true; } catch (e) { smFail(e); return false; } finally { setSmBusy(false); } };
   const onNotice = useCallback((n: Gta6Notice) => {
@@ -404,7 +431,6 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   }, [allowed, native, rect, platform, blocked, usePage]);
 
   // Settings file: read once at start (before anything is written to it); the newer of the two copies is used.
-  const [fileChecked, setFileChecked] = useState(!native);
   useEffect(() => {
     if (!native) return;
     void gta6SettingsLoad().then(raw => {

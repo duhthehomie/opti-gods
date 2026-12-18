@@ -34,6 +34,9 @@ export function applySettingsChange(prev: Gta6LayerSettings, p: Change): Gta6Lay
   const next: Gta6LayerSettings = { ...prev, ...p, ...(p.mix !== undefined ? { method: methodOf(p.mix) } : {}) };
   if (p.presets === undefined) {
     const has = (...keys: string[]) => keys.some(k => k in p);
+    // The one-time 5.2.204 migration marks old Low-end values so they can be restored when the button is turned off.
+    // Once the user touches either slider, that marker is stale—even if they choose the same numeric value.
+    if (has("sharpen", "searchRange")) next.leOld = undefined;
     const off = (has("jitterMs", "pace", "lowDelay") ? PACING : 0) | (has("mult") ? (fgOn(p.mult ?? 0) ? PRESET_MAX_FPS : ALL) : 0)
       | (has("searchRange") && (p.searchRange ?? 0) > LOW_END_SEARCH_RANGE ? PRESET_LOW_END : 0) | (has("mix", "engine") ? ALL : 0);
     if (off) next.presets = (prev.presets ?? 0) & ~off;
@@ -48,7 +51,7 @@ export function applySettingsChange(prev: Gta6LayerSettings, p: Change): Gta6Lay
 
 /**
  * What changing Smoothest (1) and Lowest delay (4) to the bits in presets sets. 5.2.204: only what those two own.
- *   pacing buffer: Smoothest 10 ms, Lowest delay 2 ms, both 4 ms (in Uncapped, Smoothest starts at 16 ms: see
+ *   pacing buffer: Smoothest 10 ms, Lowest delay 2 ms, both 16 ms (in Uncapped, Smoothest starts at 16 ms: see
  *     gta6-pacing-rule.ts). The user's own buffer is remembered when the first of the two goes on and put back when
  *     the last one goes off.
  *   motion blur: Smoothest sets its light 15% and remembers the user's own blur, put back when Smoothest goes off.
@@ -64,7 +67,7 @@ export function pacingChange(s: Gta6LayerSettings, presets: number): Change {
   const out: Change = { presets };
   if (now) Object.assign(out, { enabled: true, mix: MIX_ALL, autoLimit: true, ...(fgOn(s.mult) ? {} : { mult: 0 }) });
   if (now === was) return out;
-  Object.assign(out, { pace: !!(now & PRESET_SMOOTHEST), lowDelay: !!(now & PRESET_LOWEST_DELAY), jitterMs: now === PACING ? 4 : now === PRESET_SMOOTHEST ? 10 : now === PRESET_LOWEST_DELAY ? 2 : s.ownJitterMs ?? 6 });
+  Object.assign(out, { pace: !!(now & PRESET_SMOOTHEST), lowDelay: !!(now & PRESET_LOWEST_DELAY), jitterMs: now === PACING ? 16 : now === PRESET_SMOOTHEST ? 10 : now === PRESET_LOWEST_DELAY ? 2 : s.ownJitterMs ?? 6 });
   if (!was) out.ownJitterMs = s.jitterMs ?? 6;
   if ((now ^ was) & PRESET_SMOOTHEST && !strong) Object.assign(out, now & PRESET_SMOOTHEST ? { ownBlur: s.blur ?? 0, blur: 0.15 } : { blur: s.ownBlur ?? 0 });
   return out;
@@ -88,7 +91,7 @@ export const maxFpsChange = (s: Gta6LayerSettings, on: boolean): Change => on
  * Low-end GPU button. 5.2.204: it only changes its own bit; the lighter motion search is applied in the player while
  * the button is on. Before, it wrote 25% sharpening and (with Auto quality off) search range 7 into the settings.
  * Settings saved before 5.2.204 with it on (leOld) still hold those written values: turning it off puts 35% and 10
- * back as the old button did, but only where the value is still the one it wrote.
+ * back as the old button did only if the user has not touched either slider since loading.
  */
 export function lowEndChange(s: Gta6LayerSettings): Change {
   const lit = s.presets ?? 0;

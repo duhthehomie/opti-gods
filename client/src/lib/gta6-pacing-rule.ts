@@ -21,7 +21,7 @@ export interface PacingRule {
 /**
  * savedMs is the saved "Frame pacing buffer" value.
  *
- * Capped mode and every setup without Smoothest are exactly as before 5.2.204:
+ * With the same savedMs, Capped mode and every setup without Smoothest use the same rule as before 5.2.204:
  *   no Smoothest: saved buffer, up to +12 ms, covers 95% of late frames
  *   Smoothest: saved buffer, up to +36 ms (+20 ms with Lowest delay), covers 90%, covers uneven game frames
  *   Uncapped, Smoothest + Lowest delay (5.2.173): up to +32 ms
@@ -30,18 +30,23 @@ export interface PacingRule {
  * the Xbox 25-30 times every 10 s (middle of three logs) and his own setup (16 ms buffer, no presets) 19-25 times,
  * with 55-80 in one heavy scene. Two things in Smoothest were weaker than no presets at all: it started the buffer
  * at 4 ms (10 ms without Lowest delay) where he had 16, and it covered 90% of late frames where no presets cover
- * 95%. A simulation of the pacer (frame lateness modelled on his logs, the same frames for every rule) gave, per
+ * 95%. All four presets now save 16 ms; together the pacing presets keep their previous 36 ms maximum.
+ * A simulation of the pacer (frame lateness modelled on his logs, the same frames for every rule) gave, per
  * 10 s on a typical network: even game frames 25 waits with the old numbers, 10 with the new ones and 10 with his
  * own setup; a heavy scene (game at about 27 FPS, uneven) 17 old, 9 new, 55 with his own setup, which does not
  * cover uneven game frames. So in Uncapped, Smoothest now starts at 16 ms and covers 95%, keeps covering uneven
- * game frames, and keeps the same highest buffer as before (saved value + extra), so the most delay it can add has
+ * game frames, and keeps the same highest buffer as before, so the most delay it can add has
  * not gone up. Cost in the simulation against the old numbers: 3-5 ms more delay on a typical network, 10 ms on a
  * calm one (the same delay as his own setup there); in heavy scenes it adds about 9 ms more than his own setup.
  */
 export function pacingRule(presets: number, savedMs: number, uncapped: boolean): PacingRule {
   const smoothest = (presets & PRESET_SMOOTHEST) !== 0, lowest = (presets & PRESET_LOWEST_DELAY) !== 0;
   let floorMs = savedMs, extraMs = smoothest ? (lowest ? 20 : 36) : 12, pct = smoothest ? 0.9 : 0.95;
-  if (uncapped && smoothest && lowest) extraMs = 32;
+  // Both pacing presets now save 16 ms. Keep their previous 36 ms maximum instead of raising it to 48 ms.
+  if (uncapped && smoothest && lowest) {
+    floorMs = Math.max(floorMs, UNCAPPED_SMOOTHEST_FLOOR_MS);
+    extraMs = Math.max(0, 36 - floorMs);
+  }
   if (uncapped && smoothest) {
     const top = floorMs + extraMs;
     floorMs = Math.max(floorMs, UNCAPPED_SMOOTHEST_FLOOR_MS);

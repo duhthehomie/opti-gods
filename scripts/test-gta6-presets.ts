@@ -57,7 +57,7 @@ test("Uncapped without Smoothest (leaq's own setup included): identical to 5.2.2
   assert.deepEqual(pacingRule(0, 16, true), { floorMs: 16, extraMs: 12, pct: 0.95, coverGaps: false });
 });
 test("Uncapped with Smoothest: starts at 16 ms, covers 95%, keeps covering uneven frames, highest buffer not raised", () => {
-  for (let presets = 0; presets < 16; presets++) if (presets & 1) for (let saved = 0; saved <= 16; saved++) {
+  for (let presets = 0; presets < 16; presets++) if ((presets & 1) && !(presets & 4)) for (let saved = 0; saved <= 16; saved++) {
     const now = pacingRule(presets, saved, true), old = before204(presets, saved, true);
     assert.equal(now.floorMs, 16, `floor, presets ${presets}, ${saved} ms`);
     assert.equal(now.floorMs + now.extraMs, old.floorMs + old.extraMs, `highest buffer, presets ${presets}, ${saved} ms`);
@@ -65,11 +65,15 @@ test("Uncapped with Smoothest: starts at 16 ms, covers 95%, keeps covering uneve
     assert.equal(now.pct, 0.95);
     assert.equal(now.coverGaps, true);
   }
+  for (let presets = 0; presets < 16; presets++) if ((presets & 5) === 5) {
+    const now = pacingRule(presets, 16, true);
+    assert.deepEqual(now, { floorMs: 16, extraMs: 20, pct: 0.95, coverGaps: true }, `all pacing buttons, presets ${presets}`);
+  }
 });
-test("the numbers for the buttons: all four in Uncapped 16 to 36 ms, Smoothest alone 16 to 46 ms", () => {
-  assert.deepEqual(pacingRule(15, 4, true), { floorMs: 16, extraMs: 20, pct: 0.95, coverGaps: true });
+test("the numbers for the buttons: all four save 16 ms and use 16 to 36 ms; Smoothest alone 16 to 46 ms", () => {
+  assert.deepEqual(pacingRule(15, 16, true), { floorMs: 16, extraMs: 20, pct: 0.95, coverGaps: true });
   assert.deepEqual(pacingRule(1, 10, true), { floorMs: 16, extraMs: 30, pct: 0.95, coverGaps: true });
-  assert.equal(pacingRuleText(pacingRule(15, 4, true)), "16 ms, up to 36 ms, covers 95% of late frames and uneven game frames");
+  assert.equal(pacingRuleText(pacingRule(15, 16, true)), "16 ms, up to 36 ms, covers 95% of late frames and uneven game frames");
   assert.equal(pacingRuleText(pacingRule(0, 16, true)), "16 ms, up to 28 ms, covers 95% of late frames");
 });
 
@@ -81,10 +85,15 @@ test("all four on, in every order: nothing he tuned by hand changes", () => {
     for (const k of HAND_TUNED_KEYS) assert.deepEqual(rec(s)[k], rec(TUNED)[k], `${k}, order ${order}`);
     assert.equal(s.mult, UNCAPPED, "Max FPS keeps Uncapped");
     assert.equal(s.blur, 0.15, "his own 15% blur is also Smoothest's");
-    assert.equal(s.jitterMs, 4, "saved buffer with Smoothest + Lowest delay");
+    assert.equal(s.jitterMs, 16, "saved buffer with all four on");
     assert.equal(s.ownJitterMs, 16, "his 16 ms is remembered");
     assert.deepEqual(pacingRule(s.presets ?? 0, s.jitterMs ?? 6, true), { floorMs: 16, extraMs: 20, pct: 0.95, coverGaps: true });
   }
+});
+test("all four on match the exact tested settings", () => {
+  const s = clicks(TUNED, [1, 2, 4, 8]);
+  assert.deepEqual([s.mult, s.jitterMs, s.autoQ, s.sharpen, s.ghost, s.charLock, s.searchRange, s.occl, s.blur],
+    [9, 16, false, 1, 8, 0.0225, 6, 0.5, 0.15]);
 });
 test("all four on then off, in every order: his setup is back (Max FPS off = Match screen is the only change)", () => {
   for (const on of ORDERS) for (const off of ORDERS) assert.deepEqual(tidy(clicks(clicks(TUNED, on), off)), tidy({ ...TUNED, mult: 0 }), `on ${on}, off ${off}`);
@@ -117,7 +126,7 @@ test("sharpness, ghost suppression, brightness, character lock, occlusion, auto 
   for (const p of [{ sharpen: 0.5 }, { ghost: 6 }, { bright: 0.1 }, { charLock: 0.01 }, { occl: 0.6 }, { autoQ: true }, { antiSmear: false }, { temporal: false }, { hudAuto: false }, { vsr: true }, { out: 1440 }] as Partial<S>[]) {
     const s = change(ALL_ON, p);
     assert.equal(s.presets, 15, JSON.stringify(p));
-    assert.equal(s.jitterMs, 4, JSON.stringify(p));
+    assert.equal(s.jitterMs, 16, JSON.stringify(p));
     assert.equal(s.ownJitterMs, 16, JSON.stringify(p));
   }
 });
@@ -136,11 +145,11 @@ test("motion blur slider while Smoothest is on: becomes the blur that stays when
 });
 
 console.log("Smoothest, Lowest delay and Mode from fresh settings");
-test("buffer values 10 / 2 / 4 ms and Smoothest's 15% blur; off puts 6 ms and no blur back", () => {
+test("buffer values 10 / 2 / 16 ms and Smoothest's 15% blur; off puts 6 ms and no blur back", () => {
   const sm = click(FRESH, 1);
   assert.deepEqual([sm.presets, sm.jitterMs, sm.blur, sm.ownJitterMs, sm.ownBlur], [1, 10, 0.15, 6, 0]);
   const both = click(sm, 4);
-  assert.deepEqual([both.presets, both.jitterMs, both.blur], [5, 4, 0.15]);
+  assert.deepEqual([both.presets, both.jitterMs, both.blur], [5, 16, 0.15]);
   const fast = click(both, 1);
   assert.deepEqual([fast.presets, fast.jitterMs, fast.blur], [4, 2, 0]);
   const none = click(fast, 4);
@@ -186,11 +195,17 @@ test("Low-end GPU changes only its own switch", () => {
   const fresh = click(FRESH, 8);
   assert.deepEqual(tidy({ ...fresh, presets: 0 }), tidy({ ...FRESH, presets: 0 }));
 });
-test("Low-end GPU that was on before 5.2.204: off puts back 35% sharpening and search range 10, only where the old button's value is still there", () => {
-  const old: S = { ...FRESH, presets: 8, sharpen: 0.25, leOld: true };
-  assert.deepEqual([click(old, 8).sharpen, click(old, 8).presets, click(old, 8).leOld], [0.35, 0, undefined]);
-  const manual: S = { ...FRESH, presets: 8, sharpen: 0.25, autoQ: false, searchRange: 7, leOld: true };
-  assert.deepEqual([click(manual, 8).sharpen, click(manual, 8).searchRange], [0.35, 10]);
+test("Low-end GPU that was on before 5.2.204: off restores old values only if the user has not touched either slider", () => {
+  const old: S = { ...FRESH, presets: 8, sharpen: 0.25, autoQ: false, searchRange: 7, leOld: true };
+  assert.deepEqual([click(old, 8).sharpen, click(old, 8).searchRange, click(old, 8).presets, click(old, 8).leOld], [0.35, 10, 0, undefined]);
+  const manualSharpness: S = { ...old };
+  const touchedSharpness = change(manualSharpness, { sharpen: 0.25 });
+  assert.equal(touchedSharpness.leOld, undefined);
+  assert.deepEqual([click(touchedSharpness, 8).sharpen, click(touchedSharpness, 8).searchRange], [0.25, 7]);
+  const manualRange: S = { ...FRESH, presets: 8, sharpen: 0.25, autoQ: false, searchRange: 7, leOld: true };
+  const touchedRange = change(manualRange, { searchRange: 7 });
+  assert.equal(touchedRange.leOld, undefined);
+  assert.deepEqual([click(touchedRange, 8).sharpen, click(touchedRange, 8).searchRange], [0.25, 7]);
   const retuned: S = { ...FRESH, presets: 8, sharpen: 1, autoQ: false, searchRange: 6, leOld: true };
   assert.deepEqual([click(retuned, 8).sharpen, click(retuned, 8).searchRange], [1, 6]);
 });
