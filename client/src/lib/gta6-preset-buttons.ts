@@ -14,9 +14,6 @@ const PACING = PRESET_SMOOTHEST | PRESET_LOWEST_DELAY;
 const ALL = PRESET_SMOOTHEST | PRESET_MAX_FPS | PRESET_LOWEST_DELAY | PRESET_LOW_END;
 /** Low-end GPU limits the motion search to this (the player applies it when the search is used). */
 export const LOW_END_SEARCH_RANGE = 7;
-/** Motion blur from this strength up is the Motion blur button's strong blur: the presets never change it. */
-const STRONG_BLUR = 0.2;
-
 type Change = Partial<Gta6LayerSettings>;
 
 /**
@@ -99,11 +96,14 @@ export function lowEndChange(s: Gta6LayerSettings): Change {
   return { presets: lit & ~PRESET_LOW_END, ...(s.sharpen === 0.25 ? { sharpen: 0.35 } : {}), ...(!(s.autoQ ?? true) && s.searchRange === LOW_END_SEARCH_RANGE ? { searchRange: 10 } : {}) };
 }
 
-/** Motion blur button: next strength (25, 50, 75, 100%), then off. Off while Smoothest is on goes back to its light
- *  15% and means there is no own blur to put back when Smoothest goes off. Presets stay lit. */
+/** Every positive blur value is on; zero is truly off, including while Smoothest is on. */
+export const isMotionBlurEnabled = (blur: number | undefined): boolean => (blur ?? 0) > 0;
+
+/** Motion blur button: next strength (25, 50, 75, 100%), then truly off. Presets stay lit. */
+const STRONG_BLUR = 0.2;
 export const BLUR_STEPS = [0.25, 0.5, 0.75, 1];
 export function blurButtonChange(s: Gta6LayerSettings): Change {
   const lit = s.presets ?? 0, smooth = !!(lit & PRESET_SMOOTHEST), cur = (s.blur ?? 0) >= STRONG_BLUR ? s.blur ?? 0 : 0;
   const next = BLUR_STEPS.find(v => v > cur + 0.001);
-  return { blur: next ?? (smooth ? 0.15 : 0), presets: lit, ...(smooth && next === undefined ? { ownBlur: 0 } : {}), ...(s.enabled && fgOn(s.mult) ? {} : { enabled: true, mult: 0 }) };
+  return { blur: next ?? 0, presets: lit, ...(smooth && next === undefined ? { ownBlur: 0 } : {}), ...(s.enabled && fgOn(s.mult) ? {} : { enabled: true, mult: 0 }) };
 }

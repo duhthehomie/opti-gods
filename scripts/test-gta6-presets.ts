@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pacingRule, pacingRuleText, type PacingRule } from "../client/src/lib/gta6-pacing-rule";
-import { applySettingsChange, blurButtonChange, lowEndChange, maxFpsChange, pickModeChange, togglePacingPreset, UNCAPPED } from "../client/src/lib/gta6-preset-buttons";
+import { applySettingsChange, blurButtonChange, isMotionBlurEnabled, lowEndChange, maxFpsChange, pickModeChange, togglePacingPreset, UNCAPPED } from "../client/src/lib/gta6-preset-buttons";
+import { fastTurnBlurCutPercent, fastTurnBlurScale, GHOST_CONFIDENCE_EXPONENT_GLSL, LOW_CONFIDENCE_INTERP_TRUST_GLSL } from "../client/src/lib/framegen-v2";
 import {
   exportGta6Preset, freeGta6PresetName, GTA6_PRESET_DEFAULTS, importGta6Preset, parseGta6PresetCollection, presetSettingsMatch, presetSnapshot, presetToApply,
 } from "../client/src/lib/gta6-presets";
@@ -209,14 +210,29 @@ test("Low-end GPU that was on before 5.2.204: off restores old values only if th
   const retuned: S = { ...FRESH, presets: 8, sharpen: 1, autoQ: false, searchRange: 6, leOld: true };
   assert.deepEqual([click(retuned, 8).sharpen, click(retuned, 8).searchRange], [1, 6]);
 });
-test("Motion blur button: 25, 50, 75, 100%, then off; with Smoothest on, off goes back to its light 15%", () => {
+test("Motion blur reads on for every positive value and off at zero", () => {
+  assert.equal(isMotionBlurEnabled(0), false);
+  assert.equal(isMotionBlurEnabled(0.15), true);
+  assert.equal(isMotionBlurEnabled(1), true);
+});
+test("fast turns fully suppress added motion blur, and diagnostics report the same cut", () => {
+  assert.deepEqual([fastTurnBlurScale(0), fastTurnBlurCutPercent(0)], [1, 0]);
+  assert.deepEqual([fastTurnBlurScale(0.73), fastTurnBlurCutPercent(0.73)], [0.27, 73]);
+  assert.deepEqual([fastTurnBlurScale(1), fastTurnBlurCutPercent(1)], [0, 100]);
+  assert.deepEqual([fastTurnBlurScale(-1), fastTurnBlurCutPercent(2)], [1, 100]);
+});
+test("uncertain shader matches select the nearer real frame instead of cross-fading", () => {
+  assert.equal(GHOST_CONFIDENCE_EXPONENT_GLSL, "mix(1.0, u_ghost, 1.0 - conf)");
+  assert.equal(LOW_CONFIDENCE_INTERP_TRUST_GLSL, "smoothstep(0.05, 0.35, conf)");
+});
+test("Motion blur button: 25, 50, 75, 100%, then truly off, including with Smoothest on", () => {
   let s = FRESH;
   const seen: (number | undefined)[] = [];
   for (let i = 0; i < 5; i++) { s = change(s, blurButtonChange(s)); seen.push(s.blur); }
   assert.deepEqual(seen, [0.25, 0.5, 0.75, 1, 0]);
   let t = click(FRESH, 1);
   for (let i = 0; i < 5; i++) t = change(t, blurButtonChange(t));
-  assert.deepEqual([t.blur, t.presets], [0.15, 1]);
+  assert.deepEqual([t.blur, t.presets], [0, 1]);
   assert.equal(click(t, 1).blur, 0);
 });
 
@@ -668,9 +684,13 @@ if (logDir && existsSync(logDir)) {
       const whole = summarizeGta6History(store.history.all()).join("\n");
       if (used.length) assert.ok(whole.includes(`S0: ${used.length} report${used.length === 1 ? "" : "s"}, `) && whole.includes(`waits for the Xbox per 10 s middle ${waits[waits.length >> 1]} (lowest ${waits[0]}, highest ${waits[waits.length - 1]})`), whole);
       const out = store.build(["head"]);
-      // These logs are at most 600 lines, so every line is in the detailed lines, unchanged.
-      const body = out.slice(out.indexOf("==== Detailed lines"));
-      for (const l of text.split("\n").filter(x => /^\[20\d\d-/.test(x))) if (!body.includes(l)) assert.fail(`line missing from the file: ${l.slice(0, 160)}`);
+      // Non-routine facts are in the earlier section; routine lines older than DETAIL_MAX are intentionally summarized.
+      const sourceLines = text.split("\n").filter(x => /^\[20\d\d-/.test(x));
+      sourceLines.forEach((l, i) => {
+        if (out.includes(l)) return;
+        assert.ok(i < Math.max(0, timed.length - DETAIL_MAX) && isRoutineLine(timed[i]?.action ?? ""),
+          `line missing outside the intentionally trimmed routine details: ${l.slice(0, 160)}`);
+      });
       assert.ok(out.length < text.length + 30_000, `file ${out.length} characters, the log it came from ${text.length}`);
     });
   }

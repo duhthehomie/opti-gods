@@ -25,6 +25,13 @@
 //  7. DisplayPacer: t is computed from the real vsync time, not a fixed step, so any refresh rate
 //     (165 Hz / 30 fps = 5.5x) is perfectly even. The 2x–8x multiplier becomes a cap.
 
+/** Convert the eased fast-turn detector into the blur left on the picture. */
+export const fastTurnBlurScale = (fastPan: number): number => 1 - Math.max(0, Math.min(1, fastPan));
+export const fastTurnBlurCutPercent = (fastPan: number): number => Math.round((1 - fastTurnBlurScale(fastPan)) * 100);
+/** Low match confidence should raise the exponent so weights collapse toward the nearer real frame. */
+export const GHOST_CONFIDENCE_EXPONENT_GLSL = "mix(1.0, u_ghost, 1.0 - conf)";
+export const LOW_CONFIDENCE_INTERP_TRUST_GLSL = "smoothstep(0.05, 0.35, conf)";
+
 // ───────────────────────────────── shaders ─────────────────────────────────
 
 const VS = `#version 300 es
@@ -446,13 +453,19 @@ void main() {
   if (u_debug == 2) { o = vec4(vec3(clamp(err * 8.0, 0.0, 1.0)), 1.0); return; }
   if (u_debug == 3) { o = vec4(1.0 - vA, 1.0 - vB, 0.0, 1.0); return; }
 
-  // Occlusion-aware weights; poor matches collapse toward the nearer frame instead of ghosting.
-  // u_strength < 1 on hard scenes (whole-frame confidence low): collapse harder to the nearer frame.
+  // Occlusion-aware weights. Reliable matches blend both warped frames; uncertain matches favor the nearer frame.
   float conf = (1.0 - smoothstep(0.03, 0.12, err)) * u_strength * (1.0 - 0.8 * incoherent);
-  float kexp = mix(u_ghost, 1.0, conf);
+  float kexp = ${GHOST_CONFIDENCE_EXPONENT_GLSL};
   float wA = pow((1.0 - t) * vA + 1e-3, kexp);
   float wB = pow(t * vB + 1e-3, kexp);
   vec4 col = (catmull(u_A, uv + a) * wA + catmull(u_B, uv + b) * wB) / (wA + wB);
+  // At the exact midpoint the weights are equal regardless of exponent. Fall back to the nearer real frame
+  // on uncertain matches so a bad flow cannot show two displaced copies of an edge.
+  float interpTrust = ${LOW_CONFIDENCE_INTERP_TRUST_GLSL};
+  if (interpTrust < 0.999) {
+    vec4 nearer = t < 0.5 ? catmull(u_A, uv) : catmull(u_B, uv);
+    col = mix(nearer, col, interpTrust);
+  }
 
   // 5.2.169: where the two moved pictures still disagree, show one of them instead of a double image:
   // the side that can see the spot, otherwise the nearer real frame.
@@ -996,7 +1009,7 @@ export class FramegenV2 {
     gl.uniform1i(this.u(p, 'u_zoneCount'), zc);
     gl.uniform1i(this.u(p, 'u_uploadFlipY'), s.uploadFlipY ? 1 : 0);
     gl.uniform1i(this.u(p, 'u_debug'), s.debugView);
-    gl.uniform1f(this.u(p, 'u_blur'), s.debugView ? 0 : Math.max(0, Math.min(1, s.blur)) * (1 - 0.75 * this.fastPan));
+    gl.uniform1f(this.u(p, 'u_blur'), s.debugView ? 0 : Math.max(0, Math.min(1, s.blur)) * fastTurnBlurScale(this.fastPan));
     gl.uniform1i(this.u(p, 'u_lite'), s.lite ? 1 : 0);
     gl.uniform1f(this.u(p, 'u_pan'), smooth(4, 16, this.lastStats?.motionPx ?? 0));
     gl.uniform2f(this.u(p, 'u_gflow'), this.gflow[0], this.gflow[1]);

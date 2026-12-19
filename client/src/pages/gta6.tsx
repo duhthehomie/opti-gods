@@ -25,7 +25,7 @@ import {
   GTA6_PRESETS_STORAGE_KEY, importGta6Preset, parseGta6PresetCollection, presetSettingsMatch, presetSnapshot, presetToApply, type Gta6PresetCollection,
 } from "@/lib/gta6-presets";
 import { pacingRule, pacingRuleText } from "@/lib/gta6-pacing-rule";
-import { applySettingsChange, blurButtonChange, lowEndChange, maxFpsChange, pickModeChange, togglePacingPreset, LOW_END_SEARCH_RANGE } from "@/lib/gta6-preset-buttons";
+import { applySettingsChange, blurButtonChange, isMotionBlurEnabled, lowEndChange, maxFpsChange, pickModeChange, togglePacingPreset, LOW_END_SEARCH_RANGE } from "@/lib/gta6-preset-buttons";
 import { reportGta6Stream } from "@/lib/gta6-presence";
 import { setGta6Live } from "@/lib/gta6-keepalive";
 import { playOptimizationActionSound } from "@/lib/action-sound";
@@ -652,7 +652,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   };
   // Motion blur button: strong RSMB-style blur (60%) on top of whatever presets are lit; off goes back to the
   // preset's own blur (Smoothest keeps its light 15%). Presets stay lit.
-  const blurOn = (s.blur ?? 0) >= 0.2;
+  const blurOn = isMotionBlurEnabled(s.blur);
   const toggleBlur = () => set(blurButtonChange(s));
   // Multiplier pill / list: only the multiplier changes. Smoothest, Lowest delay and Low-end GPU stay lit;
   // Max FPS (uncapped) is lit exactly while the multiplier is on Uncapped.
@@ -698,7 +698,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
                 {ownMode && <button type="button" data-testid="button-gta6-preset-max" aria-pressed={maxOn} title={`Max FPS: 8x frame generation (8 new frames per game frame). ${uncActive ? "Uncapped: up to 240 from a 30 FPS game." : `Capped: tops out at your ${hzL || "screen's"} fps; switch to Uncapped for 240.`} Only changes the multiplier; off goes back to Match screen. Works together with the other presets.`} onClick={guard("preset max fps", () => togglePreset(2))} className={presetCls(maxOn)} style={presetStyle(maxOn)}>Max FPS</button>}
                 {ownMode && <button type="button" data-testid="button-gta6-preset-fast" aria-pressed={fastOn} title="Lowest delay: a small 2 ms pacing buffer (4 ms together with Smoothest, where it lowers how high the buffer may go). Your other settings stay as you set them. Turning it off puts your own buffer back. Works together with the other presets." onClick={guard("preset lowest delay", () => togglePreset(4))} className={presetCls(fastOn)} style={presetStyle(fastOn)}>Lowest delay</button>}
                 {ownMode && v2 && <button type="button" data-testid="button-gta6-preset-lowend" aria-pressed={lowOn} title="Low-end GPU: a lighter motion search for GTX 1650-class cards (search range 7 at most, auto quality at level 2 or lighter). It no longer changes your sharpness or your saved search range. Works together with the other presets." onClick={guard("preset low-end gpu", () => togglePreset(8))} className={presetCls(lowOn)} style={presetStyle(lowOn)}>Low-end GPU</button>}
-                {ownMode && <button type="button" data-testid="button-gta6-motion-blur" aria-pressed={blurOn} title="Motion blur (RSMB style): smooth, wavy blur along the motion for driving and clips. Made from the frame generation motion, so frame generation turns on with it. The HUD stays sharp. Each click goes up 25%, 50%, 75%, 100%, then off. Works together with the presets." onClick={guard("motion blur button", toggleBlur)} className={presetCls(blurOn)} style={presetStyle(blurOn)}>Motion blur {blurOn ? `${Math.round((s.blur ?? 0) * 100)}%` : "OFF"}</button>}
+                {ownMode && <button type="button" data-testid="button-gta6-motion-blur" aria-pressed={blurOn} title="Motion blur (RSMB style): smooth, wavy blur along the motion for driving and clips. Made from the frame generation motion, so frame generation turns on with it. The HUD stays sharp. Each click goes up 25%, 50%, 75%, 100%, then off. Works together with the presets." onClick={guard("motion blur button", toggleBlur)} className={presetCls(blurOn)} style={presetStyle(blurOn)}>Motion blur {blurOn ? "ON" : "OFF"}</button>}
     </>
   );
   const quick = <span className="flex flex-wrap items-center justify-center gap-1 max-w-full rounded-3xl border border-white/25 p-1 [&_button]:whitespace-nowrap [&_button]:shrink-0" data-testid="gta6-quick">{quickItems}</span>;
@@ -957,7 +957,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
                   <p className="text-[11px] text-white/50">The Xbox sends up to 1080p; Opti Gods upscales and sharpens it to this size. 4K shows when your monitor is 4K.</p>
                 </div>
                 {ownMode && (s.blur ?? 0) > 0 && <label className="block text-xs text-white/80">Motion blur {Math.round((s.blur ?? 0) * 100)}%
-                  <input type="range" min={0.1} max={1} step={0.05} value={s.blur ?? 0} onChange={e => set({ blur: Number(e.target.value) })} className="w-full accent-pink-500" />
+                  <input type="range" min={0} max={1} step={0.05} value={s.blur ?? 0} onChange={e => set({ blur: Number(e.target.value) })} className="w-full accent-pink-500" />
                 </label>}
                 {!s.out && <label className="block text-xs text-white/80">Render scale {s.scale.toFixed(2)}x
                   <input type="range" min={0.5} max={2} step={0.25} value={s.scale} onChange={e => set({ scale: Number(e.target.value) })} className="w-full accent-pink-500" />
@@ -966,7 +966,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
                   <Toggle id="layer" on={s.enabled} label="Opti Gods layer" onChange={v => guard("toggle layer", () => set({ enabled: v }))()} />
                   <Toggle id="fps" on={s.hud} label="FPS counter" onChange={v => guard("toggle fps", () => set({ hud: v }))()} />
                   {ownMode && !v2 && <Toggle id="pace" on={!!s.pace} label="Frame pacing" onChange={v => guard("toggle frame pacing", () => set({ pace: v }))()} />}
-                  {ownMode && <Toggle id="blur" on={(s.blur ?? 0) > 0} label="Motion blur (RSMB style)" onChange={v => guard("toggle motion blur", () => set({ blur: v ? 0.6 : 0 }))()} />}
+                  {ownMode && <Toggle id="blur" on={isMotionBlurEnabled(s.blur)} label="Motion blur (RSMB style)" onChange={v => guard("toggle motion blur", () => set({ blur: v ? 0.6 : 0 }))()} />}
                   {(!gpu || isNvidiaRtx(gpu.name)) && <Toggle id="vsr" on={!!s.vsr} label="NVIDIA RTX upscaling (RTX Video Super Resolution)" onChange={v => guard("toggle NVIDIA RTX upscaling", () => set({ vsr: v }))()} />}
                 </div>
                 {s.vsr && <p className="text-[11px] text-white/50">NVIDIA RTX upscaling (RTX 20 series or newer, Opti Gods player): the stream is shown directly so NVIDIA's RTX Video Super Resolution upscales it to your screen, up to 4K on a 4K monitor in fullscreen. Turn it on in NVIDIA Control Panel, Adjust video image settings, RTX video enhancement, Super resolution (quality 1 to 4); it says Active there while it works. It works together with Opti Gods frame generation: Opti Gods makes the in-between frames at the stream's own size, then feeds them to a video that NVIDIA upscales, so the engine, multiplier, pacing and sharpness all still apply. Output resolution is not used while RTX is on (NVIDIA upscales to your screen). With the multiplier Off, the stream is shown directly and you see the game's own FPS (30 on most console games). If your PC can't run both, the FPS counter says RTX only.</p>}
