@@ -19,6 +19,12 @@ const runner = ts.createSourceFile(
   ts.ScriptTarget.Latest,
   true,
 );
+const nativeIds = ts.createSourceFile(
+  "native-tweak-ids.ts",
+  readFileSync(`${base}/shared/native-tweak-ids.ts`, "utf8"),
+  ts.ScriptTarget.Latest,
+  true,
+);
 function initializer(file: ts.SourceFile, name: string, containing?: string): string {
   let result: string | undefined;
   const visit = (node: ts.Node) => {
@@ -96,4 +102,37 @@ assert.ok(freeFilter, "Missing free allowance filter");
 bindings.allowanceCandidates = [...actions, "DisableNDU"];
 bindings.FREE_NATIVE_TWEAK_LIMIT = 15;
 assert.deepEqual(evaluate(freeFilter), ["DisableNDU"], "NVIDIA actions must remain Pro-only");
+
+// Pro must run free-extra actions through per-ID native tickets. The generic
+// script endpoint intentionally rejects these IDs as dedicated actions.
+const scriptOnlyPredicate = runner.statements.find(
+  node => ts.isFunctionDeclaration(node) && node.name?.text === "isScriptOnlyTweakId",
+);
+assert.ok(scriptOnlyPredicate, "Missing production script-only routing predicate");
+const freeExtras = initializer(nativeIds, "FREE_EXTRA_TWEAK_IDS");
+const nativeTweaks = initializer(nativeIds, "NATIVE_TWEAK_IDS");
+const nvidiaPresetId = initializer(runner, "NVIDIA_PRESET_ACTION_ID");
+const nvidiaUiIds = initializer(runner, "NVIDIA_UI_ACTION_IDS");
+const nvidiaPresetTicketId = initializer(runner, "NVIDIA_PRESET_TICKET_ID");
+const excludedScriptIds = initializer(runner, "SCRIPT_ONLY_EXCLUDED_IDS");
+const compiledScriptOnlyPredicate = transformSync(
+  `const FREE_EXTRA_TWEAK_ID_SET = new Set(${freeExtras});
+   const NATIVE_TWEAK_ID_SET = new Set(${nativeTweaks});
+   const NVIDIA_PRESET_ACTION_ID = ${nvidiaPresetId};
+   const NVIDIA_UI_ACTION_IDS = ${nvidiaUiIds};
+   const NVIDIA_PRESET_TICKET_ID = ${nvidiaPresetTicketId};
+   const SCRIPT_ONLY_EXCLUDED_IDS = ${excludedScriptIds};
+   ${scriptOnlyPredicate.getText(runner)}
+   module.exports = isScriptOnlyTweakId;`,
+  { loader: "ts", format: "cjs" },
+).code;
+const scriptOnlyModule = { exports: undefined };
+runInNewContext(compiledScriptOnlyPredicate, { module: scriptOnlyModule });
+const isScriptOnly = scriptOnlyModule.exports as (id: string) => boolean;
+const freeExtraIds = evaluate(freeExtras);
+assert.ok(freeExtraIds.length > 0);
+for (const id of freeExtraIds) {
+  assert.equal(isScriptOnly(id), false, `${id} must use the authorized native-ticket path`);
+}
+assert.equal(isScriptOnly("DebloatCortana"), true, "ordinary Pro script actions retain the script runner");
 console.log("[native-batch-filter] PASS: dedicated NVIDIA actions survive page, Pro, queued and stuck-retry filters; unknown actions and free access remain blocked");

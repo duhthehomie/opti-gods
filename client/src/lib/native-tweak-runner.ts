@@ -1,5 +1,4 @@
 import { backupTweakState } from "./tweak-state-backup";
-import { getProStatus } from "@/lib/pro-status";
 import { apiUrl } from "@/lib/api-base";
 import { readRegistryAppliedState } from "@/lib/tweak-readback";
 import { applyTweak, cancelNvidiaPresetImport, createRestorePoint, detectAppliedTweaks, getNativeAuthToken, getRecordedAppliedTweaks, importNvidiaPreset, isNative, listenScriptTweakProgress, resetNvidiaPresetImportCancel, runTrustedScriptTweak } from "@/lib/tauri-bridge";
@@ -231,7 +230,11 @@ export function recordScriptTweakResult(
 }
 
 export function isScriptOnlyTweakId(id: string): boolean {
-  if (!getProStatus() && FREE_EXTRA_TWEAK_ID_SET.has(id)) return false; // free members run these through a server ticket, not the Pro script runner
+  // Free-extra actions must use the one-use native-ticket path for every
+  // account tier. The generic script endpoint intentionally rejects these
+  // IDs, so routing Pro users through run_script_tweak makes them fail before
+  // Windows runs the command.
+  if (FREE_EXTRA_TWEAK_ID_SET.has(id)) return false;
   return !NATIVE_TWEAK_ID_SET.has(id) && !SCRIPT_ONLY_EXCLUDED_IDS.has(id);
 }
 

@@ -171,6 +171,14 @@ export function isHardwareCompatible(id: string, hw: PresetHardware): { ok: bool
   const isGenericIgpuTweak = startsWithAny(id, GENERIC_IGPU_PREFIXES) && !isAmdIgpuTweak && !isIntelIgpuTweak;
   const cpu = hw.cpuLabel ?? "";
 
+  if (id === "IntelOldGenPowerOpt") {
+    const model = cpu.match(/\bi[3579]-?(\d{4,5})[a-z]{0,3}\b/i)?.[1];
+    const generation = model ? Math.floor(Number(model) / 1000) : 0;
+    if (hw.cpuBrand !== "intel" || generation < 4 || generation > 8) {
+      return { ok: false, reason: "Intel 4th–8th generation power tweak skipped — a matching CPU was not detected." };
+    }
+  }
+
   if (isAmdCpuTweak && hw.cpuBrand !== "amd") {
     return { ok: false, reason: `AMD CPU tweak skipped — detected CPU brand is ${hw.cpuBrand}` };
   }

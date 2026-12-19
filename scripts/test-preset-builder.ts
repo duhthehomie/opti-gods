@@ -403,6 +403,13 @@ test("HAGS is allowed on Windows 10 2004+ for RTX cards, not on older Windows 10
   assert.equal(isHardwareCompatible("EnableHAGS", { ...rtx, gpuName: "NVIDIA GeForce GTX 1650 SUPER" }).ok, false);
 });
 
+test("Intel 4th–8th generation power tweak skips newer and non-Intel CPUs", () => {
+  const hw: PresetHardware = { gpuVendor: "nvidia", cpuBrand: "intel", cpuLabel: "Intel Core i7-14700KF" };
+  assert.equal(isHardwareCompatible("IntelOldGenPowerOpt", hw).ok, false);
+  assert.equal(isHardwareCompatible("IntelOldGenPowerOpt", { ...hw, cpuLabel: "Intel Core i7-8700K" }).ok, true);
+  assert.equal(isHardwareCompatible("IntelOldGenPowerOpt", { ...hw, cpuBrand: "amd", cpuLabel: "Ryzen 7 5800X" }).ok, false);
+});
+
 test("hardwareFromRig: detects laptop chassis", () => {
   const hw = hardwareFromRig({
     cpu: "Intel Core i7-12700H",
