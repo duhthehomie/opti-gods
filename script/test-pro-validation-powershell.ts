@@ -12,7 +12,7 @@ export function runProValidationPowerShellChecks() {
   const cache = PRO_VALIDATION_COMMANDS.DirectXFiveMCacheRefresh;
   const cacheBody = cache.slice(cache.indexOf("function Test-CacheLockException"), cache.lastIndexOf("\n} catch {"));
   const mode = PRO_VALIDATION_COMMANDS.WindowsGameModeAlignment;
-  const modeBody = mode.slice(mode.indexOf("$stage = 'GAME_RUNNING'"), mode.lastIndexOf("\n} catch {"));
+  const modeBody = mode.slice(mode.indexOf("$stage = 'DISCOVERY'"), mode.lastIndexOf("\n} catch {"));
   let count = 0;
   function runCase(name: string, prepare: string, command: string, expectedExit: number, verify: (stdout: string, root: string) => void) {
     const root = mkdtempSync(join(tmpdir(), "og-validation-"));
@@ -70,7 +70,7 @@ $script:values = @{
   'C:\\Games\\GTA5.exe'='GpuPreference=2;'
 }
 $script:writes=0; $script:backups=0; $script:reports=0
-function Assert-GameClosed {}
+function Assert-GameClosed { throw 'Game Mode alignment must not require FiveM to close' }
 function Get-GameExecutables { 'C:\\Games\\GTA5.exe' }
 function Test-Path { param($LiteralPath) return $true }
 function Get-Item {

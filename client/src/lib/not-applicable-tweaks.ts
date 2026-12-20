@@ -45,6 +45,7 @@ const PERMANENT_SKIP = new RegExp([
   "not exposed by windows", "is not present", "does not have this setting", "windows protects",
   "is not enabled on", "no connected wi-fi adapter", "no active network adapter",
   "is not registered for this windows user", "not detected", "not supported by the active",
+  "call of duty installation folder was not found", "appx deployment service is disabled or unavailable",
   "requires 16gb\\+ ram", "unavailable or removed", "defender is unavailable", "not installed for this windows user", "windows 11 setting", "does not apply to this gpu", "driver key not found", "no discord cache folders",
 ].join("|"), "i");
 

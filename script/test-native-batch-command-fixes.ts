@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { buildNativeBatchCommandFix } from "../server/native-batch-command-fixes";
+import { buildNativeBatchCommandFix, guardAppxDebloatCommand } from "../server/native-batch-command-fixes";
 import { buildSingleTweakPowerShell } from "../server/native-script-delivery";
 import { writeFileSync } from "node:fs";
 
@@ -28,11 +28,27 @@ assert(fix("WinTitusAdobeBlock").includes("[SKIP]"));
 assert(fix("FiveMSteamOverlayOff").includes("Steam is not registered"));
 assert(fix("su_chrome", "Write-Output 'fixture'").includes("New-Item -Path $policy"));
 assert(fix("Win11Widgets").includes("AllowNewsAndInterests"));
+assert(fix("Win11Widgets").includes("Windows protects the Widgets policy"));
+assert(fix("Win11Widgets").includes("[SKIP] Windows protects"));
 assert(!fix("Win11Widgets").includes("Remove-AppxPackage"));
+const appxGuard = guardAppxDebloatCommand("DebloatOneDrive", "Remove-AppxPackage -ErrorAction Stop");
+assert(appxGuard.includes("AppXSVC"));
+assert(appxGuard.includes("AppReadiness"));
+assert(appxGuard.includes("[SKIP] Windows AppX deployment service is disabled or unavailable"));
+assert(appxGuard.endsWith("Remove-AppxPackage -ErrorAction Stop"));
+assert.equal(guardAppxDebloatCommand("UnknownAction", "Remove-AppxPackage"), "Remove-AppxPackage");
 assert(fix("PrivacyDiagFeedback").includes("Get-ItemPropertyValue"));
 assert(fix("DisablePowerThrottlingAdv").includes("New-Item -Path $p"));
-assert(fix("FiveMDisableLSO").includes("-NoRestart"));
-assert(!fix("FiveMDisableLSO").includes("Set-NetAdapterAdvancedProperty"));
+for (const id of ["FiveMDisableLSO", "NetDisableLargeSendOffload"]) {
+  const command = fix(id);
+  assert(command.includes("Get-NetAdapter -Physical"));
+  assert(command.includes("Get-NetAdapterLso -Name $adapter.Name -ErrorAction Ignore"));
+  assert(command.includes("This network adapter does not have this setting"));
+  assert(command.includes("Disable-NetAdapterLso -Name $adapter.Name -NoRestart"));
+  assert(command.includes("LSO disable was not verified"));
+  assert(command.includes("[OK] LSO is disabled and verified"));
+  assert(!command.includes("Set-NetAdapterAdvancedProperty"));
+}
 assert(fix("NetTCPAutotuneAggressive").includes("set supplemental template=internet"));
 assert(!fix("NetTCPAutotuneAggressive").includes("set global congestionprovider"));
 assert(fix("DiscordClearCache").includes("Close Discord before"));

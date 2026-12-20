@@ -165,10 +165,9 @@ Write-Output "[OK] Removed and verified $deleted cache files. $note Game files w
 `;
 
 const GAME_MODE = String.raw`
-$stage = 'GAME_RUNNING'; Assert-GameClosed
 $stage = 'DISCOVERY'
 $executables = @(Get-GameExecutables)
-if (-not $executables.Count) { throw 'No installed FiveM/GTA executable was found. Launch FiveM once to record its GTA path, then close it and retry.' }
+if (-not $executables.Count) { throw 'No installed FiveM/GTA executable was found. Launch FiveM once, then retry while it is running.' }
 $bar = 'HKCU:\Software\Microsoft\GameBar'
 $gpu = 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'
 $entries = @(
@@ -224,11 +223,11 @@ foreach ($entry in $entries) {
 $stage = 'REPORT'
 Save-ValidationReport 'WindowsGameModeAlignment' $details
 if (-not $changes.Count) {
-  Write-Output "[OK] Already configured. Game Mode was on, Windows background capture was off, and all $($executables.Count) detected FiveM/GTA apps were set to High performance. No settings changed."
+  Write-Output "[OK] Already configured. Game Mode was on, Windows background capture was off, and all $($executables.Count) detected FiveM/GTA apps were set to High performance. No settings changed; no game files were touched."
 } else {
   $systemChanges = @($changes | Where-Object { $_.Path -ne $gpu }).Count
   $gameChanges = @($changes | Where-Object { $_.Path -eq $gpu }).Count
-  Write-Output "[OK] Applied and verified: $systemChanges Game Mode/capture settings updated; $gameChanges of $($executables.Count) FiveM/GTA apps changed to High performance. Settings already correct were left alone."
+  Write-Output "[OK] Applied and verified while FiveM/GTA may be running: $systemChanges Game Mode/capture settings updated; $gameChanges of $($executables.Count) FiveM/GTA apps changed to High performance. Settings already correct were left alone; no game files were touched."
 }
 `;
 

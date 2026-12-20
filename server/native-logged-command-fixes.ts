@@ -70,8 +70,15 @@ Write-Output '[OK] Edge Startup Boost and background mode turned off by policy; 
   if (id === "Win11Widgets") {
     return String.raw`$policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Dsh'
 $taskbar = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
-foreach ($path in @($policy,$taskbar)) { if (-not (Test-Path -LiteralPath $path)) { New-Item -Path $path -Force -ErrorAction Stop | Out-Null } }
-New-ItemProperty -LiteralPath $policy -Name 'AllowNewsAndInterests' -Value 0 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+try {
+  if (-not (Test-Path -LiteralPath $policy)) { New-Item -Path $policy -Force -ErrorAction Stop | Out-Null }
+  New-ItemProperty -LiteralPath $policy -Name 'AllowNewsAndInterests' -Value 0 -PropertyType DWord -Force -ErrorAction Stop | Out-Null
+} catch {
+  if ($_.Exception.Message -notmatch '(?i)unauthorized|access is denied|requested registry access') { throw }
+  $global:Error.RemoveAt(0)
+  Write-Output '[SKIP] Windows protects the Widgets policy on this build; no policy change was made.'
+  return
+}
 if ((Get-ItemPropertyValue -LiteralPath $policy -Name 'AllowNewsAndInterests' -ErrorAction Stop) -ne 0) { throw 'Widgets policy failed readback.' }
 # Newer Windows 11 builds protect TaskbarDa (User Choice Protection). The policy
 # above is what disables Widgets and also removes its button, so this is optional.

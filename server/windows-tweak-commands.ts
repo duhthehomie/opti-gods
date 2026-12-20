@@ -206,11 +206,15 @@ if ([string]$listing -notmatch [regex]::Escape($plan)) {
     $plan = $match.Value
   } else {
     $created = $null
+    $createdPlan = $null
     foreach ($source in @($template, 'SCHEME_CURRENT')) {
-      $created = & powercfg.exe /duplicatescheme $source $plan 2>&1
-      if ($LASTEXITCODE -eq 0) { break }
+      $created = & powercfg.exe /duplicatescheme $source 2>&1
+      if ($LASTEXITCODE -ne 0) { continue }
+      $createdId = [regex]::Match([string]$created, '[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}')
+      if ($createdId.Success) { $createdPlan = $createdId.Value; break }
     }
-    if ($LASTEXITCODE -ne 0) { throw "Windows could not create the Opti Gods Power Plan: $created" }
+    if (-not $createdPlan) { throw "Windows could not create and identify the Opti Gods Power Plan: $created" }
+    $plan = $createdPlan
   }
 }
 $listing = & powercfg.exe /list 2>&1

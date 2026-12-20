@@ -23,7 +23,7 @@ import { buildSafePreset, hardwareFromRig, GAME_DETECT_PACK_IDS, EXPERT_TWEAK_ID
 import { getLatestGhRelease, bustGhCache, GH_CACHE_TTL } from "./github-release";
 import { FREE_NATIVE_TWEAK_LIMIT, FREE_EXTRA_TWEAK_ID_SET, FREE_INSTANT_TWEAK_ID_SET, selectBestInstantTweaks } from "@shared/native-tweak-ids";
 import { buildSafeWindowsCommandOverride } from "./windows-tweak-commands";
-import { buildNativeBatchCommandFix } from "./native-batch-command-fixes";
+import { buildNativeBatchCommandFix, guardAppxDebloatCommand } from "./native-batch-command-fixes";
 import { PRO_VALIDATION_COMMANDS } from "./pro-validation-commands";
 import { REVIEWED_PERFORMANCE_COMMANDS, REVIEWED_PERFORMANCE_UNDO } from "./cs2-network-commands";
 import { PRO_VALIDATION_ACTION_IDS } from "@shared/pro-validation-actions";
@@ -1064,6 +1064,10 @@ for (const id of Object.keys(TWEAK_COMMANDS)) {
  * runner so older Windows builds do not fail at parse time.
  */
 function normalizeWindowsPowerShellCommand(id: string, command: string): string {
+  return guardAppxDebloatCommand(id, normalizeWindowsPowerShellCommandCore(id, command));
+}
+
+function normalizeWindowsPowerShellCommandCore(id: string, command: string): string {
   const batchFix = buildNativeBatchCommandFix(id, command);
   if (batchFix) return batchFix;
   const safeOverride = buildSafeWindowsCommandOverride(id);

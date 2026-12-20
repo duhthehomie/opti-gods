@@ -51,6 +51,24 @@ Write-Output "[OK] Verified ${mode} startup for $changed installed service(s)."
 }
 
 /** Corrections to the actions called out by the real Windows batch logs. */
+export function guardAppxDebloatCommand(id: string, command: string): string {
+  if ((!id.startsWith("Debloat") && id !== "Win11TeamsChat")
+      || !/\b(?:Get|Remove)-Appx(?:Provisioned)?Package\b/i.test(command)) return command;
+  return String.raw`$ErrorActionPreference = 'Stop'
+$appxService = Get-CimInstance -ClassName Win32_Service -Filter "Name='AppXSVC'" -ErrorAction Stop
+$stateService = Get-CimInstance -ClassName Win32_Service -Filter "Name='StateRepository'" -ErrorAction Stop
+$readinessService = Get-CimInstance -ClassName Win32_Service -Filter "Name='AppReadiness'" -ErrorAction Stop
+$disabled = @()
+foreach ($service in @($appxService,$stateService,$readinessService)) {
+  if ($service -and $service.StartMode -eq 'Disabled') { $disabled += $service.Name }
+}
+if (-not $appxService -or $disabled.Count) {
+  Write-Output '[SKIP] Windows AppX deployment service is disabled or unavailable; no app package changes were made.'
+  return
+}
+${command}`;
+}
+
 export function buildNativeBatchCommandFix(id: string, original: string): string | undefined {
   if (id === "WinTitusServicesManual" || id === "ProcSvc_ApplyAll") return buildSafeBackgroundDebloat();
   const loggedFix = buildLoggedCommandFix(id, original);
@@ -126,14 +144,26 @@ if ((Get-ItemPropertyValue -LiteralPath $p -Name 'PowerThrottlingOff' -ErrorActi
 Write-Output '[OK] Power throttling policy disabled and verified. Restart Windows to activate the policy.'`;
   }
   if (id === "FiveMDisableLSO" || id === "NetDisableLargeSendOffload") {
-    return String.raw`$adapters = @(Get-NetAdapter -ErrorAction Stop | Where-Object Status -eq 'Up')
-if (-not $adapters.Count) { Write-Output '[SKIP] No active network adapter is available.'; return }
+    return String.raw`$adapters = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object Status -eq 'Up')
+if (-not $adapters.Count) { Write-Output '[SKIP] No active network adapter is available; no LSO setting was changed.'; return }
+$verified = 0
+$unsupported = @()
 foreach ($adapter in $adapters) {
-  Disable-NetAdapterLso -Name $adapter.Name -NoRestart -Confirm:$false -ErrorAction Stop
-  $after = Get-NetAdapterLso -Name $adapter.Name -ErrorAction Stop
-  if ($after.IPv4Enabled -or $after.IPv6Enabled) { throw "LSO disable was not verified on $($adapter.Name)." }
-  Write-Output "[OK] LSO configuration disabled and verified on $($adapter.Name), without restarting the adapter. Restart Windows after this batch to activate it."
-}`;
+  # Wi-Fi and some NIC drivers do not expose MSFT_NetAdapterLsoSettingData.
+  # Query first so an unsupported adapter is skipped instead of failing the whole run.
+  $before = @(Get-NetAdapterLso -Name $adapter.Name -ErrorAction Ignore)
+  if (-not $before.Count) { $unsupported += $adapter.Name; continue }
+  if ($before[0].IPv4Enabled -or $before[0].IPv6Enabled) {
+    Disable-NetAdapterLso -Name $adapter.Name -NoRestart -Confirm:$false -ErrorAction Stop
+  }
+  $after = @(Get-NetAdapterLso -Name $adapter.Name -ErrorAction Ignore)
+  if (-not $after.Count) { throw "LSO setting disappeared before readback on $($adapter.Name)." }
+  if ($after[0].IPv4Enabled -or $after[0].IPv6Enabled) { throw "LSO disable was not verified on $($adapter.Name)." }
+  $verified++
+}
+if (-not $verified) { Write-Output '[SKIP] This network adapter does not have this setting; Windows did not change it. No success was recorded.'; return }
+if ($unsupported.Count) { Write-Output "[INFO] LSO is not exposed by: $($unsupported -join ', ')." }
+Write-Output "[OK] LSO is disabled and verified on $verified active physical adapter(s), without restarting them. Restart Windows after this batch to activate it."`;
   }
   if (id === "NetTCPAutotuneAggressive") {
     return String.raw`$before = Get-NetTCPSetting -SettingName Internet -ErrorAction Stop

@@ -12,9 +12,9 @@ assert.match(defender, /Get-Command -Name/);
 assert.match(defender, /Add-MpPreference.*Get-MpPreference.*Remove-MpPreference/s);
 assert.match(defender, /did not report the exclusion after adding it/);
 assert.match(defender, /Newly added exclusions were rolled back/);
-assert.match(defender, /throw "Not for this system: Microsoft Defender command/);
-assert.match(defender, /throw "Defender exclusions were not fully verified/);
-assert.doesNotMatch(defender, /\[SKIP\].*return/);
+assert.match(defender, /\[SKIP\] Microsoft Defender is unavailable or removed/);
+assert.match(defender, /No exclusion was changed/);
+assert.match(defender, /Defender exclusions were not fully verified/);
 
 const ryzen = buildSafeWindowsCommandOverride("FiveM3500PerfPlan");
     assert.ok(ryzen);
@@ -24,6 +24,9 @@ const ryzen = buildSafeWindowsCommandOverride("FiveM3500PerfPlan");
     assert.match(ryzen, /Opti Gods|OptiGods/);
     assert.match(ryzen, /\/setactive \$plan/);
     assert.match(ryzen, /\/getactivescheme/);
+    assert.match(ryzen, /\/duplicatescheme \$source/);
+    assert.doesNotMatch(ryzen, /\/duplicatescheme \$template \$plan/);
+    assert.match(ryzen, /could not create and identify/);
     assert.match(ryzen, /did not verify the Opti Gods Power Plan as active/);
     assert.doesNotMatch(ryzen, /\[SKIP\].*return/);
 

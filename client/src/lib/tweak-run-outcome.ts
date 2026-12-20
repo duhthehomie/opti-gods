@@ -27,6 +27,9 @@ export function getCompatibilitySkipMessage(
   if (errorKind === "compatibility") {
     return detail || "This tweak is not compatible with this PC.";
   }
+  if (/OG-(?:CACHE|GAMEMODE)-GAME_RUNNING/i.test(detail)) {
+    return "[SKIP] Close FiveM/GTA before running this action; no files or settings were changed.";
+  }
   return /\bnot for this system\b|legacy NVIDIA capture-disabling action is unavailable/i.test(detail) ? detail : null;
 }
 
