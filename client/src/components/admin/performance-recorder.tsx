@@ -28,6 +28,7 @@ import type {
 } from "@/lib/tauri-bridge";
 import { RecorderTweakAudit, type RecorderTweakAuditSnapshot } from "@/components/admin/recorder-tweak-audit";
 import { GamingModePanel } from "@/components/admin/gaming-mode-panel";
+import { savedFiveMServerNameKey } from "@/lib/fivem-server-names";
 
 type RecorderPhase = "before" | "after";
 
@@ -117,13 +118,17 @@ function readServerNames(): Record<string, string> {
   try { return JSON.parse(localStorage.getItem(SERVER_NAMES_KEY) || "{}") as Record<string, string>; } catch { return {}; }
 }
 
-/** Stable key for naming the current server: log target first, else the window-title hostname. */
+/**
+ * Stable key for naming the current server: log target first, else the
+ * server's own name in the window title. A default or missing title
+ * ("default FXServer") cannot tell servers apart, so it gets no key: a name
+ * saved under it would show on every such server.
+ */
 function serverKey(live: NativeLivePerformance | null): string | null {
   if (!live?.game_running || live.game_id !== "fivem" || live.fivem_session_state === "main_menu") return null;
   const target = normalizeRecorderServerTarget(live.server_target);
   if (target) return target.toLowerCase();
-  // Unidentified server: still allow naming it so a wrong/empty label can be fixed.
-  return live.server_title ? `title:${live.server_title.toLowerCase()}` : "fivem:unidentified";
+  return savedFiveMServerNameKey(live.server_title);
 }
 
 function fivemStatus(
@@ -622,6 +627,11 @@ export function PerformanceRecorder() {
                           <Pencil className="h-3.5 w-3.5" />
                         </button>
                       )}
+                    </div>
+                  )}
+                  {liveGame?.game_running && liveGame.game_id === "fivem" && liveGame.fivem_session_state !== "main_menu" && !currentServerKey && (
+                    <div className="mt-0.5 text-[10px] text-zinc-600" data-testid="text-server-name-unavailable">
+                      {"FiveM shows no name of this server's own, so a name saved here could show on another server. Renaming is off."}
                     </div>
                   )}
                   {liveGame?.game_id === "fivem" && liveGame.server_evidence && (

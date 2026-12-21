@@ -21,6 +21,135 @@ pub const MIN_SAMPLES: u32 = 3;
 /// Background apps smaller than this are not worth moving out of RAM.
 pub const RELIEF_MIN_PROCESS: u64 = 64 * MIB;
 
+/// What the latest connection line in FiveM's client log says.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ConnectionPhase {
+    /// FiveM started connecting to a server (handshake lines).
+    Connecting,
+    /// The server confirmed the connection ("Received connectOK").
+    Connected,
+    /// FiveM reported a connection error.
+    Failed,
+}
+
+/// Connection lines found in a piece of the client log.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ConnectionMarks {
+    /// Start of the last "Received connectOK" line, as a byte position in the piece.
+    pub connected_at: Option<usize>,
+    /// What the last connection line in the piece says.
+    pub phase: Option<ConnectionPhase>,
+}
+
+/// FiveM writes these progress messages only while it sets up a new
+/// connection. Download and mount progress is left out on purpose: a server
+/// that restarts a resource writes those in the middle of a session.
+const HANDSHAKE_PROGRESS: [&[u8]; 4] = [
+    b"requesting server ",
+    b"handshaking with server",
+    b"fetching info from server",
+    b"connecting to server",
+];
+
+fn find_ignore_case(line: &[u8], needle: &[u8]) -> Option<usize> {
+    line.windows(needle.len()).position(|window| window.eq_ignore_ascii_case(needle))
+}
+
+/// Reads the connection lines FiveM's own code writes to the client log:
+/// "OnConnectionProgress: <handshake step>" when a connection starts,
+/// "Received connectOK" when the server confirms it and "OnConnectionError:"
+/// when it fails. FiveM never writes the server's address or the moment a
+/// player leaves, so the place of the connectOK line is what tells one
+/// connection from the next.
+pub fn connection_marks(log: &[u8]) -> ConnectionMarks {
+    let mut marks = ConnectionMarks::default();
+    let mut start = 0usize;
+    for line in log.split_inclusive(|byte| *byte == b'\n') {
+        // Every kind of connection line contains this word; most lines do not.
+        if find_ignore_case(line, b"connect").is_none() {
+            start += line.len();
+            continue;
+        }
+        if find_ignore_case(line, b"received connectok").is_some() {
+            marks.connected_at = Some(start);
+            marks.phase = Some(ConnectionPhase::Connected);
+        } else if find_ignore_case(line, b"onconnectionerror:").is_some() {
+            marks.phase = Some(ConnectionPhase::Failed);
+        } else if let Some(at) = find_ignore_case(line, b"onconnectionprogress:") {
+            let message = &line[at..];
+            if HANDSHAKE_PROGRESS.iter().any(|step| find_ignore_case(message, step).is_some()) {
+                marks.phase = Some(ConnectionPhase::Connecting);
+            }
+        }
+        start += line.len();
+    }
+    marks
+}
+
+/// Number that tells two connectOK lines apart even when they sit at the same
+/// place in two logs: the line carries FiveM's own clock and the server's
+/// slot numbers. `from_line_start` may run past the end of the line.
+pub fn connection_line_id(from_line_start: &[u8]) -> u64 {
+    let line = from_line_start.split(|byte| *byte == b'\n' || *byte == b'\r').next().unwrap_or(&[]);
+    // FNV-1a.
+    line.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3))
+}
+
+/// FiveM names its game window "FiveM® by Cfx.re" in the main menu.
+pub fn is_fivem_window_title(title: &str) -> bool {
+    title.trim_start().get(..5).map_or(false, |word| word.eq_ignore_ascii_case("fivem"))
+}
+
+/// Server name from FiveM's game window title, "FiveM® by Cfx.re - <name>".
+/// The name is whatever the server owner configured, so it can be a default
+/// such as "default FXServer". None while the title shows no server.
+pub fn server_name_from_window_title(title: &str) -> Option<String> {
+    if !is_fivem_window_title(title) {
+        return None;
+    }
+    let chars: Vec<char> = title.trim().chars().collect();
+    for index in 1..chars.len().saturating_sub(1) {
+        if matches!(chars[index], '-' | '\u{2013}')
+            && chars[index - 1].is_whitespace()
+            && chars[index + 1].is_whitespace()
+        {
+            let name: String = chars[index + 1..].iter().filter(|ch| !ch.is_control()).take(120).collect();
+            let name = name.trim();
+            return (!name.is_empty()).then(|| name.to_string());
+        }
+    }
+    None
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ServerSession {
+    /// "server", "connecting", "main_menu" or "unknown".
+    pub state: &'static str,
+    /// Name from the game window title.
+    pub server_name: Option<String>,
+    /// "log", "window_title" or "".
+    pub identified_by: &'static str,
+}
+
+/// Where FiveM is right now. The client log decides when it has connection
+/// lines, because FiveM keeps the last server's name in its window title
+/// after that connection ended. The title decides only when the log says
+/// nothing. `window_titles`: visible windows owned by FiveM processes.
+pub fn resolve_server_session(phase: Option<ConnectionPhase>, window_titles: &[String]) -> ServerSession {
+    let name = window_titles.iter().find_map(|title| server_name_from_window_title(title));
+    match (phase, name) {
+        (Some(ConnectionPhase::Connected), name) => ServerSession { state: "server", server_name: name, identified_by: "log" },
+        // The title can still show the server FiveM was on before.
+        (Some(ConnectionPhase::Connecting), _) => ServerSession { state: "connecting", server_name: None, identified_by: "log" },
+        (Some(ConnectionPhase::Failed), _) => ServerSession { state: "main_menu", server_name: None, identified_by: "log" },
+        (None, Some(name)) => ServerSession { state: "server", server_name: Some(name), identified_by: "window_title" },
+        (None, None) if window_titles.iter().any(|title| is_fivem_window_title(title)) => {
+            ServerSession { state: "main_menu", server_name: None, identified_by: "window_title" }
+        }
+        (None, None) => ServerSession { state: "unknown", server_name: None, identified_by: "" },
+    }
+}
+
 const PAGING_FAULTS_PER_SEC: f32 = 30.0;
 const THREAD_AT_LIMIT_PCT: f32 = 85.0;
 const GPU_AT_LIMIT_PCT: f32 = 95.0;
@@ -523,5 +652,97 @@ mod tests {
         for value in 1..=7 { rolling.push(value as f32); }
         assert_eq!(rolling.len(), WINDOW);
         assert_eq!(rolling.average(), Some(5.0));
+    }
+
+    #[test]
+    fn connection_lines_mark_each_new_connection() {
+        let ok = b"[   100] [b3889_GTAProce]  MainThrd/ ^2Received connectOK: ServerID 12, SlotID 11, HostID -1\n";
+        let noise = b"[   200] [b3889_GTAProce]  MainThrd/ Server feature policy is -\n";
+        let handshake = b"[    50] [b3889_GTAProce]  MainThrd/ OnConnectionProgress: Requesting server variables...\n";
+        let mut log = Vec::new();
+        log.extend_from_slice(handshake);
+        assert_eq!(connection_marks(&log), ConnectionMarks { connected_at: None, phase: Some(ConnectionPhase::Connecting) });
+        let first_at = log.len();
+        log.extend_from_slice(ok);
+        log.extend_from_slice(noise);
+        assert_eq!(connection_marks(&log), ConnectionMarks { connected_at: Some(first_at), phase: Some(ConnectionPhase::Connected) });
+
+        // A server restarting a resource mid-session writes download and mount
+        // progress; that is not a new connection.
+        log.extend_from_slice(b"[   300] MainThrd/ OnConnectionProgress: Downloading chat (1 of 1 - 0.10/0.10 MiB)\n");
+        log.extend_from_slice(b"[   301] MainThrd/ OnConnectionProgress: Mounted chat (1 of 1)\n");
+        assert_eq!(connection_marks(&log).phase, Some(ConnectionPhase::Connected));
+
+        // Joining again: the old connection stops counting at the first handshake line.
+        for step in ["Handshaking with server...", "Requesting server endpoints...", "Fetching info from server...", "Connecting to server... (attempt 2)"] {
+            let mut next = log.clone();
+            next.extend_from_slice(format!("[   800] MainThrd/ onconnectionprogress: {step}\r\n").as_bytes());
+            assert_eq!(connection_marks(&next), ConnectionMarks { connected_at: Some(first_at), phase: Some(ConnectionPhase::Connecting) }, "{step}");
+        }
+        log.extend_from_slice(b"[   800] MainThrd/ OnConnectionProgress: Handshaking with server...\n");
+        let second_at = log.len();
+        log.extend_from_slice(b"[   900] MainThrd/ ^2received CONNECTOK: ServerID 3, SlotID 2, HostID -1\r\n");
+        log.extend_from_slice(noise);
+        assert_eq!(connection_marks(&log), ConnectionMarks { connected_at: Some(second_at), phase: Some(ConnectionPhase::Connected) });
+
+        // A connection error after that: FiveM is back at its menu.
+        log.extend_from_slice(b"[   950] MainThrd/ OnConnectionError: Connection timed out.\n");
+        assert_eq!(connection_marks(&log), ConnectionMarks { connected_at: Some(second_at), phase: Some(ConnectionPhase::Failed) });
+
+        // Bytes that are not valid text do not move the position.
+        let mut odd = vec![0xff, 0xfe, b'\n'];
+        odd.extend_from_slice(ok);
+        assert_eq!(connection_marks(&odd).connected_at, Some(3));
+        assert_eq!(connection_marks(noise), ConnectionMarks::default());
+        assert_eq!(connection_marks(b""), ConnectionMarks::default());
+    }
+
+    #[test]
+    fn connect_ok_lines_get_different_ids() {
+        let first = b"[   100] MainThrd/ ^2Received connectOK: ServerID 12, SlotID 11, HostID -1\r\nnext line\n";
+        let same = b"[   100] MainThrd/ ^2Received connectOK: ServerID 12, SlotID 11, HostID -1\n";
+        let later = b"[   900] MainThrd/ ^2Received connectOK: ServerID 12, SlotID 11, HostID -1\n";
+        // Only the line itself counts, not what follows it.
+        assert_eq!(connection_line_id(first), connection_line_id(same));
+        assert_ne!(connection_line_id(first), connection_line_id(later));
+        assert_ne!(connection_line_id(b""), connection_line_id(same));
+    }
+
+    #[test]
+    fn window_title_gives_the_server_name() {
+        assert_eq!(server_name_from_window_title("FiveM\u{ae} by Cfx.re - default FXServer").as_deref(), Some("default FXServer"));
+        assert_eq!(server_name_from_window_title("FiveM \u{2013} Palms RP | Serious RP - 18+").as_deref(), Some("Palms RP | Serious RP - 18+"));
+        assert_eq!(server_name_from_window_title("FiveM\u{ae} by Cfx.re"), None);
+        assert_eq!(server_name_from_window_title("FiveM - "), None);
+        assert_eq!(server_name_from_window_title("Discord - FiveM"), None);
+        assert!(is_fivem_window_title("FiveM\u{ae} by Cfx.re"));
+        assert!(!is_fivem_window_title("Opti Gods"));
+    }
+
+    #[test]
+    fn session_state_follows_the_log_then_the_window_title() {
+        let server_window = vec!["FiveM\u{ae} by Cfx.re - default FXServer".to_string()];
+        let menu_window = vec!["FiveM\u{ae} by Cfx.re".to_string()];
+
+        // No connection lines in the log: the title is the only evidence.
+        let titled = resolve_server_session(None, &server_window);
+        assert_eq!((titled.state, titled.identified_by), ("server", "window_title"));
+        assert_eq!(titled.server_name.as_deref(), Some("default FXServer"));
+        assert_eq!(resolve_server_session(None, &menu_window).state, "main_menu");
+        assert_eq!(resolve_server_session(None, &[]).state, "unknown");
+
+        let connected = resolve_server_session(Some(ConnectionPhase::Connected), &server_window);
+        assert_eq!((connected.state, connected.identified_by), ("server", "log"));
+        assert_eq!(connected.server_name.as_deref(), Some("default FXServer"));
+        // Confirmed by the log before the window shows a name.
+        let unnamed = resolve_server_session(Some(ConnectionPhase::Connected), &menu_window);
+        assert_eq!((unnamed.state, unnamed.server_name.clone()), ("server", None));
+
+        // FiveM keeps the last server's name in its title: while it connects
+        // again, or after a failed connection, that name must not be shown.
+        let connecting = resolve_server_session(Some(ConnectionPhase::Connecting), &server_window);
+        assert_eq!((connecting.state, connecting.server_name.clone(), connecting.identified_by), ("connecting", None, "log"));
+        let failed = resolve_server_session(Some(ConnectionPhase::Failed), &server_window);
+        assert_eq!((failed.state, failed.server_name.clone()), ("main_menu", None));
     }
 }

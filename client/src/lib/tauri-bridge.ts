@@ -524,6 +524,49 @@ export interface NativeGamingModeFivem {
   limit: string;
 }
 
+export interface NativeFiveMSessionContext {
+  /**
+   * "connecting": FiveM started a new connection that the server has not
+   * confirmed (it can also have been cancelled). FiveM keeps the last server's
+   * name in its window title, so the log decides when it has connection lines.
+   */
+  session_state: "server" | "connecting" | "main_menu" | "unknown" | string;
+  /** Name from the FiveM game window title (whatever the server owner configured). */
+  server_name: string | null;
+  /**
+   * Identity of the connection FiveM is on, from its log. It changes with
+   * every new connection and does not say which server it is. null when the
+   * log shows no confirmed connection. Never written to reports.
+   */
+  connection_id: string | null;
+  identified_by: "log" | "window_title" | "" | string;
+  /** FiveM's server-asset cache: shared by every server joined on this PC. */
+  cache_found: boolean;
+  cache_files: number;
+  cache_bytes: number;
+  /** The scan hit its limit, so the totals are a minimum. */
+  cache_scan_truncated: boolean;
+  /** When the totals were measured; they refresh at most once a minute. */
+  cache_scanned_at_ms: number;
+  /** Cached files that still carry a GTA asset file type (often none). */
+  cached_streaming_assets: number;
+  cached_streaming_asset_bytes: number;
+  cached_textures: number;
+  cached_models: number;
+  cached_maps: number;
+  cached_collision_files: number;
+  cached_audio_files: number;
+  /** Growth since Opti Gods first measured the cache for this FiveM game process. */
+  cache_added_files: number | null;
+  cache_added_bytes: number | null;
+  cache_watch_since_ms: number | null;
+}
+
+export async function readFiveMSessionContext(): Promise<NativeFiveMSessionContext> {
+  if (!isNative()) throw new Error("FiveM session profiling requires the Windows app.");
+  return invoke<NativeFiveMSessionContext>("read_fivem_session_context");
+}
+
 export interface NativeNowPlayingSession {
   app: string;
   exe: string | null;

@@ -193,6 +193,7 @@ pub fn run() {
             commands::now_playing::media_control,
             commands::gaming_mode::enable_gaming_mode,
             commands::gaming_mode::disable_gaming_mode,
+            commands::fivem_session_profile::read_fivem_session_context,
             commands::sound::play_success_sound,
             commands::sound::play_error_sound,
             commands::gta6_stream::gta6_save_log,

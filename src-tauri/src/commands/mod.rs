@@ -15,6 +15,7 @@ pub mod now_playing;
 pub mod og_state;
 pub mod stream_watch;
 pub mod fivem_reshade;
+pub mod fivem_session_profile;
 pub mod sound;
 pub mod hardware;
 pub mod performance;
