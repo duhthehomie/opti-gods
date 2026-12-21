@@ -66,7 +66,7 @@ fn read_memory() -> Option<(f32, f32, f32)> {
 
 /// NVIDIA graphics-engine utilization from the driver (same source as GPU-Z).
 #[cfg(windows)]
-fn read_nvidia_load() -> Option<f32> {
+pub(crate) fn read_nvidia_load() -> Option<f32> {
     use std::ffi::c_void;
     #[repr(C)]
     #[derive(Clone, Copy, Default)]

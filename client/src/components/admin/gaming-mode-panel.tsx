@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
 import { startVisiblePolling } from "@/lib/foreground-polling";
 import { NowPlayingSection, tabLabel } from "./now-playing-card";
+import { FivemFrameCheck } from "./gaming-mode-fivem-check";
 import {
   disableGamingMode, enableGamingMode, gamingModeStatus, getWindowsProcessCount, isNative, readFpsCapture, readForegroundApp, readNowPlaying,
   startFpsCapture, stopFpsCapture,
@@ -259,6 +260,8 @@ export function GamingModePanel({ fivem = null, variant = "admin" }: { fivem?: G
   // The player version shows one game: the one in front, otherwise the first found.
   const shownGames = player ? [...games].sort((a, b) => Number(tabbedIn(b)) - Number(tabbedIn(a))).slice(0, 1) : games;
   fpsGamePidRef.current = shownGames[0]?.pid ?? null;
+  // FiveM frame check from the agent; shown once, under the FiveM game.
+  const frameCheck = shownGames.some(game => isFiveM(game.name)) ? status?.fivem ?? null : null;
   const lastError = status?.errors.at(-1);
 
   return (
@@ -463,6 +466,7 @@ export function GamingModePanel({ fivem = null, variant = "admin" }: { fivem?: G
                 </div>
               </div>
             )) : <div className="mt-1 text-sm text-zinc-400">No game running yet. Open any game and it is boosted within 2 s.</div>}
+            {frameCheck && <FivemFrameCheck reading={frameCheck} detailed={!player} />}
             {player && (
               <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-white/5 pt-2" data-testid="gaming-mode-fps">
                 <div className="flex items-center gap-2">

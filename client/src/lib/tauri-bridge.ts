@@ -484,6 +484,44 @@ export interface NativeGamingModeStatus {
   efficiency_mode?: number;
   /** Every background app seen while a game runs and what was done to it. */
   apps?: Array<{ app: string; processes: number; lowered: number; efficiency: number; already_low: number; note: string; tabs?: number }>;
+  /** FiveM frame check: only while FiveM's game process runs. */
+  fivem?: NativeGamingModeFivem | null;
+}
+
+/** What Gaming Mode measured and did for the running FiveM game (Windows readings, about the last 10 s). */
+export interface NativeGamingModeFivem {
+  pid: number;
+  samples: number;
+  ram_total_bytes: number;
+  ram_free_bytes: number;
+  game_ram_bytes: number;
+  /** Busiest game thread, percent of one processor core. */
+  busiest_thread_pct: number | null;
+  /** All game threads together, in processor cores. */
+  game_cores: number | null;
+  hard_faults_per_sec: number | null;
+  /** Every other program together, in processor cores. */
+  other_cores: number | null;
+  other_top: string;
+  logical_processors: number;
+  /** RAM relief runs when free RAM drops under this. */
+  relief_below_bytes: number;
+  relief_runs: number;
+  relief_moved_mb: number;
+  relief_last_moved_mb: number;
+  relief_last_ms: number;
+  /** Processor has fast and efficiency cores. */
+  hybrid: boolean;
+  fast_threads: number;
+  efficiency_threads: number;
+  /** Background processes kept on the efficiency cores. */
+  steered: number;
+  gpu_load_pct: number | null;
+  health: "measuring" | "good" | "ram_tight" | "ram_paging" | "cpu_busy" | "";
+  headline: string;
+  detail: string;
+  /** What is at its limit right now; empty when nothing is. */
+  limit: string;
 }
 
 export interface NativeNowPlayingSession {

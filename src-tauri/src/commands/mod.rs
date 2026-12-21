@@ -10,6 +10,7 @@ pub mod gta6_playstation;
 pub mod gta6_xbox_auth;
 pub mod gta6_stream;
 pub mod gaming_mode;
+pub mod gaming_mode_fivem;
 pub mod now_playing;
 pub mod og_state;
 pub mod stream_watch;

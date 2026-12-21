@@ -19,6 +19,11 @@
 //     else in the background gets Below Normal, Windows efficiency mode
 //     (EcoQoS) and low memory priority, so Windows trims their memory before
 //     the game's.
+//   * FiveM: while its game process runs, the agent measures what limits
+//     frames (full RAM, one game thread, other programs), moves idle
+//     background apps out of RAM when free RAM runs low, and on processors
+//     with fast and efficiency cores keeps slowed background apps on the
+//     efficiency cores. The game process itself is never opened for this.
 //   * When Gaming Mode is turned off (the `enabled` flag file disappears) the
 //     agent restores everything it changed, writes a final status and exits.
 //
@@ -26,6 +31,8 @@
 // every failure as a real error.
 
 use serde::{Deserialize, Serialize};
+
+use super::gaming_mode_fivem as fivem;
 
 pub const AGENT_FLAG: &str = "--gaming-mode-agent";
 #[cfg(windows)]
@@ -86,7 +93,57 @@ pub struct GamingModeStatus {
     /// The Windows audio engine (audiodg.exe) is at Above Normal for a call.
     #[serde(default)]
     pub call_audio_raised: bool,
+    /// FiveM frame check; only while FiveM's game process runs.
+    #[serde(default)]
+    pub fivem: Option<GamingModeFivem>,
     pub errors: Vec<GamingModeError>,
+}
+
+/// What Gaming Mode measured and did for the running FiveM game. Averages
+/// cover the last ~10 s. Only Windows readings: no frame rate is estimated.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct GamingModeFivem {
+    pub pid: u32,
+    /// Readings taken so far; the verdict needs a few.
+    pub samples: u32,
+    pub ram_total_bytes: u64,
+    pub ram_free_bytes: u64,
+    /// RAM the game holds right now.
+    pub game_ram_bytes: u64,
+    /// Busiest game thread, percent of one processor core.
+    pub busiest_thread_pct: Option<f32>,
+    /// All game threads together, in processor cores.
+    pub game_cores: Option<f32>,
+    /// Times per second the game read memory back from the drive.
+    pub hard_faults_per_sec: Option<f32>,
+    /// Every other program together, in processor cores.
+    pub other_cores: Option<f32>,
+    /// The other program using the most processor time.
+    pub other_top: String,
+    pub logical_processors: u32,
+    /// RAM relief runs when free RAM drops under this.
+    pub relief_below_bytes: u64,
+    /// RAM relief: times idle background apps were moved out of RAM, and how much.
+    pub relief_runs: u32,
+    pub relief_moved_mb: u32,
+    /// The latest run that moved something: how much, and when.
+    pub relief_last_moved_mb: u32,
+    pub relief_last_ms: u64,
+    /// Processor has fast and efficiency cores.
+    pub hybrid: bool,
+    pub fast_threads: u32,
+    pub efficiency_threads: u32,
+    /// Background processes kept on the efficiency cores (read back from Windows).
+    pub steered: u32,
+    /// Added by the app: graphics card load (NVIDIA), averaged.
+    pub gpu_load_pct: Option<f32>,
+    /// Added by the app: "measuring", "good", "ram_tight", "ram_paging" or "cpu_busy".
+    pub health: String,
+    pub headline: String,
+    pub detail: String,
+    /// Added by the app: what is at its limit right now.
+    pub limit: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -365,10 +422,14 @@ const NON_GAME_PARTS: &[&str] = &[
     "cefprocess", "dxsetup", "server",
 ];
 
+/// How FiveM's game process is labelled when found.
+#[cfg(windows)]
+const FIVEM_GAME: &str = "FiveM game process";
+
 #[cfg(windows)]
 pub(crate) fn classify_game(name_lower: &str, path_lower: Option<&str>) -> Option<&'static str> {
     if name_lower.starts_with("fivem_") && name_lower.ends_with("gtaprocess.exe") {
-        return Some("FiveM game process");
+        return Some(FIVEM_GAME);
     }
     if GAME_EXES.contains(&name_lower) {
         return Some("game list");
@@ -405,7 +466,7 @@ pub(crate) mod native {
         TerminateProcess, ProcessPowerThrottling, PROCESS_CREATION_FLAGS, PROCESS_NAME_WIN32,
         PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
         PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION,
-        PROCESS_TERMINATE,
+        PROCESS_SET_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
     };
 
     pub const NORMAL: u32 = 0x20;
@@ -639,6 +700,135 @@ pub(crate) mod native {
         Some(String::from_utf16_lossy(units))
     }
 
+    /// One Windows call that lists every process with its RAM, drive reads and
+    /// processor time, plus per-thread processor time for `threads_of`. It
+    /// opens no handle to any process, so the game itself is never touched.
+    /// `buffer` is reused between calls.
+    pub fn process_snapshot(buffer: &mut Vec<u64>, threads_of: &[u32]) -> Result<Vec<super::fivem::ProcessSample>, String> {
+        type NtQuerySystemInformation = unsafe extern "system" fn(u32, *mut core::ffi::c_void, u32, *mut u32) -> i32;
+        const SYSTEM_PROCESS_INFORMATION: u32 = 5;
+        const STATUS_INFO_LENGTH_MISMATCH: u32 = 0xC000_0004;
+        if cfg!(not(target_pointer_width = "64")) {
+            return Err("it needs 64-bit Windows".into());
+        }
+        unsafe {
+            let lib = libloading::Library::new("ntdll.dll").map_err(|e| format!("ntdll unavailable: {e}"))?;
+            let call: libloading::Symbol<NtQuerySystemInformation> = lib
+                .get(b"NtQuerySystemInformation\0")
+                .map_err(|e| format!("NtQuerySystemInformation unavailable: {e}"))?;
+            if buffer.len() < 131_072 { buffer.resize(131_072, 0); }
+            for _ in 0..5 {
+                let size = buffer.len() * 8;
+                let mut needed = 0u32;
+                let status = call(SYSTEM_PROCESS_INFORMATION, buffer.as_mut_ptr() as *mut core::ffi::c_void, size as u32, &mut needed);
+                if status as u32 == STATUS_INFO_LENGTH_MISMATCH {
+                    buffer.resize(((needed as usize).max(size) + 262_144) / 8 + 1, 0);
+                    continue;
+                }
+                if status < 0 { return Err(format!("Windows refused the process list (status 0x{:08X})", status as u32)); }
+                let bytes = std::slice::from_raw_parts(buffer.as_ptr() as *const u8, size);
+                let used = if needed == 0 { size } else { (needed as usize).min(size) };
+                return Ok(super::fivem::parse_process_snapshot(&bytes[..used], |pid| threads_of.contains(&pid)));
+            }
+        }
+        Err("the Windows process list kept growing while it was read".into())
+    }
+
+    // Looked up at run time instead of linked, so the app still starts on a
+    // Windows build that lacks them.
+    type GetSystemCpuSetInformationFn = unsafe extern "system" fn(*mut core::ffi::c_void, u32, *mut u32, HANDLE, u32) -> i32;
+    type SetProcessDefaultCpuSetsFn = unsafe extern "system" fn(HANDLE, *const u32, u32) -> i32;
+    type GetProcessDefaultCpuSetsFn = unsafe extern "system" fn(HANDLE, *mut u32, u32, *mut u32) -> i32;
+
+    /// The efficiency cores of a processor with fast and efficiency cores.
+    /// None when every core is the same kind: nothing to do there.
+    pub fn efficiency_cores() -> Option<super::fivem::CoreLayout> {
+        unsafe {
+            let lib = libloading::Library::new("kernel32.dll").ok()?;
+            let call: libloading::Symbol<GetSystemCpuSetInformationFn> = lib.get(b"GetSystemCpuSetInformation\0").ok()?;
+            let mut needed = 0u32;
+            let _ = call(std::ptr::null_mut(), 0, &mut needed, HANDLE::default(), 0);
+            if needed == 0 || needed > 1_048_576 { return None; }
+            let mut buffer = vec![0u64; (needed as usize + 7) / 8];
+            let size = buffer.len() * 8;
+            if call(buffer.as_mut_ptr() as *mut core::ffi::c_void, size as u32, &mut needed, HANDLE::default(), 0) == 0 { return None; }
+            let bytes = std::slice::from_raw_parts(buffer.as_ptr() as *const u8, (needed as usize).min(size));
+            super::fivem::efficiency_layout(&super::fivem::parse_cpu_sets(bytes))
+        }
+    }
+
+    fn read_cpu_sets(handle: &Handle) -> Result<Vec<u32>, String> {
+        unsafe {
+            let lib = libloading::Library::new("kernel32.dll").map_err(|e| format!("kernel32 unavailable: {e}"))?;
+            let call: libloading::Symbol<GetProcessDefaultCpuSetsFn> = lib
+                .get(b"GetProcessDefaultCpuSets\0")
+                .map_err(|e| format!("GetProcessDefaultCpuSets unavailable: {e}"))?;
+            let mut ids = [0u32; 512];
+            let mut count = 0u32;
+            if call(handle.0, ids.as_mut_ptr(), ids.len() as u32, &mut count) == 0 {
+                return Err(windows::core::Error::from_win32().message().to_string());
+            }
+            Ok(ids[..(count as usize).min(ids.len())].to_vec())
+        }
+    }
+
+    /// Cores a process is kept on. Empty: none, Windows places it freely.
+    pub fn default_cpu_sets(pid: u32) -> Result<Vec<u32>, String> {
+        read_cpu_sets(&open(pid, false)?)
+    }
+
+    /// Keeps a process on the given cores (`None`: hands the choice back to
+    /// Windows) and reads the setting back; Ok only when Windows reports it.
+    /// This is a preference Windows can override, not a hard lock.
+    pub fn set_default_cpu_sets(pid: u32, ids: Option<&[u32]>) -> Result<(), String> {
+        let handle = unsafe {
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_LIMITED_INFORMATION, false, pid)
+                .map(Handle)
+                .map_err(|e| e.message().to_string())?
+        };
+        unsafe {
+            let lib = libloading::Library::new("kernel32.dll").map_err(|e| format!("kernel32 unavailable: {e}"))?;
+            let call: libloading::Symbol<SetProcessDefaultCpuSetsFn> = lib
+                .get(b"SetProcessDefaultCpuSets\0")
+                .map_err(|e| format!("SetProcessDefaultCpuSets unavailable: {e}"))?;
+            let (pointer, count) = ids.map_or((std::ptr::null(), 0), |ids| (ids.as_ptr(), ids.len() as u32));
+            if call(handle.0, pointer, count) == 0 {
+                return Err(windows::core::Error::from_win32().message().to_string());
+            }
+        }
+        let mut actual = read_cpu_sets(&handle)?;
+        let mut wanted = ids.unwrap_or(&[]).to_vec();
+        actual.sort_unstable();
+        wanted.sort_unstable();
+        if actual != wanted { return Err("Windows did not keep the core setting".into()); }
+        Ok(())
+    }
+
+    /// Moves a process's memory out of RAM; it loads back as the app is used
+    /// again. Returns the RAM it held before and after, in bytes.
+    pub fn trim_working_set(pid: u32) -> Result<(u64, u64), String> {
+        use windows::Win32::System::ProcessStatus::{K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+        let handle = unsafe {
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA, false, pid)
+                .map(Handle)
+                .map_err(|e| e.message().to_string())?
+        };
+        let held = |handle: &Handle| -> Result<u64, String> {
+            let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+            let mut counters = PROCESS_MEMORY_COUNTERS { cb: size, ..Default::default() };
+            if unsafe { K32GetProcessMemoryInfo(handle.0, &mut counters, size) }.as_bool() {
+                Ok(counters.WorkingSetSize as u64)
+            } else {
+                Err(windows::core::Error::from_win32().message().to_string())
+            }
+        };
+        let before = held(&handle)?;
+        if !unsafe { K32EmptyWorkingSet(handle.0) }.as_bool() {
+            return Err(windows::core::Error::from_win32().message().to_string());
+        }
+        Ok((before, held(&handle)?))
+    }
+
     pub fn terminate(pid: u32) -> Result<(), String> {
         unsafe {
             let handle = OpenProcess(PROCESS_TERMINATE, false, pid).map_err(|e| e.message().to_string())?;
@@ -680,6 +870,45 @@ mod agent {
         memory_low: bool,
         /// The app had already set itself below Normal; left alone.
         already_low: bool,
+        /// Efficiency cores (FiveM, hybrid processors). None: not tried,
+        /// Some(true): kept there by Gaming Mode, Some(false): left alone
+        /// (a core choice made elsewhere, or Windows refused).
+        steered: Option<bool>,
+    }
+
+    /// What the agent tracks while FiveM's game process runs.
+    struct FivemSession {
+        pid: u32,
+        /// When the baselines below were read.
+        sampled: Option<Instant>,
+        threads: HashMap<u32, u64>,
+        cpu: HashMap<u32, u64>,
+        hard_faults: u32,
+        samples: u32,
+        busiest: fivem::Rolling,
+        game_cores: fivem::Rolling,
+        faults: fivem::Rolling,
+        other: fivem::Rolling,
+        other_top: String,
+        relief_runs: u32,
+        relief_moved: u64,
+        /// Last attempt, and what it moved (decides the wait before the next).
+        relief_last: Option<Instant>,
+        relief_last_moved: u64,
+        /// Last run that moved something (shown in the panel).
+        relief_shown_moved: u64,
+        relief_shown_ms: u64,
+    }
+
+    impl FivemSession {
+        fn new(pid: u32) -> Self {
+            Self {
+                pid, sampled: None, threads: HashMap::new(), cpu: HashMap::new(), hard_faults: 0, samples: 0,
+                busiest: fivem::Rolling::new(), game_cores: fivem::Rolling::new(), faults: fivem::Rolling::new(),
+                other: fivem::Rolling::new(), other_top: String::new(), relief_runs: 0, relief_moved: 0,
+                relief_last: None, relief_last_moved: 0, relief_shown_moved: 0, relief_shown_ms: 0,
+            }
+        }
     }
 
     struct Agent {
@@ -699,6 +928,15 @@ mod agent {
         fullscreen_games: HashMap<u32, String>,
         /// When cached memory was last released (at most once a minute).
         last_memory_cleanup: Option<Instant>,
+        /// Measurements and RAM relief for the running FiveM game.
+        fivem: Option<FivemSession>,
+        /// Reused for the Windows process list read while FiveM runs.
+        snapshot_buffer: Vec<u64>,
+        /// Efficiency cores, on processors that have fast and efficiency cores.
+        cores: Option<fivem::CoreLayout>,
+        logical_processors: u32,
+        /// Steered processes as last written to disk.
+        steered_recorded: Vec<(u32, String)>,
     }
 
     impl Agent {
@@ -803,8 +1041,12 @@ mod agent {
                 self.music_hold.clear();
                 self.status.music.clear();
                 self.status.apps.clear();
+                self.fivem = None;
+                self.status.fivem = None;
             } else {
                 self.optimize_background(&processes);
+                let fivem_pids: Vec<u32> = games.iter().filter(|game| game.2 == FIVEM_GAME).map(|game| game.0).collect();
+                if fivem_pids.is_empty() { self.end_fivem_session(); } else { self.fivem_session(&fivem_pids, &processes); }
                 self.free_cached_memory();
             }
 
@@ -816,6 +1058,197 @@ mod agent {
             lowered.sort();
             self.status.lowered = lowered;
             self.status.efficiency_mode = self.background.values().filter(|b| b.throttle == Some(native::Throttle::On)).count() as u32;
+        }
+
+        /// FiveM only. Measures what limits frames, moves idle background apps
+        /// out of RAM when free RAM runs low, and on processors with fast and
+        /// efficiency cores keeps slowed background apps on the efficiency
+        /// cores. Reads Windows' process list: the game is never opened for it.
+        fn fivem_session(&mut self, fivem_pids: &[u32], processes: &[native::Process]) {
+            let snapshot = match native::process_snapshot(&mut self.snapshot_buffer, fivem_pids) {
+                Ok(list) => list,
+                Err(message) => {
+                    // No reading this scan: show nothing instead of old numbers.
+                    self.status.fivem = None;
+                    self.error("fivem-check".into(), format!("FiveM frame check is unavailable: {message}"));
+                    return;
+                }
+            };
+            let Some(game) = snapshot.iter().filter(|p| fivem_pids.contains(&p.pid)).max_by_key(|p| p.working_set) else { return };
+            let now = Instant::now();
+            let mut session = match self.fivem.take() {
+                Some(session) if session.pid == game.pid => session,
+                // FiveM restarted its game process (joining a server): measure
+                // from scratch, keep this session's RAM relief history.
+                Some(old) => FivemSession {
+                    relief_runs: old.relief_runs, relief_moved: old.relief_moved, relief_last: old.relief_last,
+                    relief_last_moved: old.relief_last_moved, relief_shown_moved: old.relief_shown_moved,
+                    relief_shown_ms: old.relief_shown_ms,
+                    ..FivemSession::new(game.pid)
+                },
+                None => FivemSession::new(game.pid),
+            };
+
+            // Scans can come early (music paused or resumed); measure over at least half a second.
+            let elapsed = session.sampled.map(|at| now.duration_since(at).as_secs_f64());
+            if elapsed.map_or(true, |seconds| seconds >= 0.5) {
+                if let Some(seconds) = elapsed {
+                    if let Some(usage) = fivem::thread_usage(&session.threads, &game.threads, seconds) {
+                        session.busiest.push(usage.busiest_pct);
+                        session.game_cores.push(usage.cores);
+                    }
+                    session.faults.push(game.hard_faults.wrapping_sub(session.hard_faults) as f32 / seconds as f32);
+                    let mut other = 0.0f64;
+                    let mut top: Option<(u32, f64)> = None;
+                    for process in &snapshot {
+                        // Pid 0 is Windows' idle time, not a program.
+                        if process.pid == 0 || process.pid == game.pid { continue; }
+                        let Some(before) = session.cpu.get(&process.pid) else { continue };
+                        let cores = process.cpu_time.saturating_sub(*before) as f64 / 10_000_000.0 / seconds;
+                        other += cores;
+                        if top.map_or(true, |(_, most)| cores > most) { top = Some((process.pid, cores)); }
+                    }
+                    session.other.push(other as f32);
+                    session.other_top = top
+                        .and_then(|(pid, _)| processes.iter().find(|p| p.pid == pid))
+                        .map(|p| p.name.clone())
+                        .unwrap_or_default();
+                    session.samples = session.samples.saturating_add(1);
+                }
+                session.threads = game.threads.iter().cloned().collect();
+                session.cpu = snapshot.iter().map(|p| (p.pid, p.cpu_time)).collect();
+                session.hard_faults = game.hard_faults;
+                session.sampled = Some(now);
+            }
+
+            // RAM relief: when free RAM runs low, move background apps that are
+            // already treated as idle out of RAM so the game keeps it. Never the
+            // game, Discord, OBS, Firefox, or anything playing music or a stream.
+            let memory = native::memory_available();
+            if let Some((available, total)) = memory {
+                let since = session.relief_last.map(|at| now.duration_since(at).as_secs());
+                if fivem::relief_due(available, total, since, session.relief_last_moved) {
+                    let candidates: Vec<u32> = self.background.iter()
+                        .filter(|(pid, background)| background.memory_low
+                            && snapshot.iter().any(|p| p.pid == **pid && p.working_set >= fivem::RELIEF_MIN_PROCESS))
+                        .map(|(pid, _)| *pid)
+                        .collect();
+                    let mut moved = 0u64;
+                    let mut failures = 0usize;
+                    let mut last_failure = String::new();
+                    for pid in &candidates {
+                        match native::trim_working_set(*pid) {
+                            Ok((before, after)) => moved += before.saturating_sub(after),
+                            Err(message) => { failures += 1; last_failure = message; }
+                        }
+                    }
+                    session.relief_last = Some(now);
+                    session.relief_last_moved = moved;
+                    if moved > 0 {
+                        session.relief_runs += 1;
+                        session.relief_moved += moved;
+                        session.relief_shown_moved = moved;
+                        session.relief_shown_ms = now_ms();
+                    }
+                    // One app closing mid-run is normal; every app failing is a real problem.
+                    if !candidates.is_empty() && failures == candidates.len() {
+                        self.error("ram-relief".into(), format!("Could not move idle background apps out of RAM: {last_failure}"));
+                    }
+                }
+            }
+
+            // Fast and efficiency cores: slowed background apps go to the
+            // efficiency cores so they do not share a fast core with the game.
+            let mut failure: Option<String> = None;
+            if let Some(ids) = self.cores.as_ref().map(|layout| layout.efficiency_ids.clone()) {
+                let states: Vec<(u32, bool, Option<bool>)> = self.background.iter().map(|(pid, b)| (*pid, b.lowered, b.steered)).collect();
+                for (pid, lowered, steered) in states {
+                    let next = if lowered && steered.is_none() {
+                        // A core choice made with another tool stays as it is.
+                        match native::default_cpu_sets(pid) {
+                            Ok(current) if current.is_empty() => match native::set_default_cpu_sets(pid, Some(&ids)) {
+                                Ok(()) => Some(true),
+                                Err(message) => {
+                                    if native::get_priority(pid).is_ok() { failure = Some(message); }
+                                    Some(false)
+                                }
+                            },
+                            _ => Some(false),
+                        }
+                    } else if !lowered && steered == Some(true) {
+                        // Now carrying music or a stream: back on every core.
+                        if let Err(message) = release_efficiency_cores(pid, &ids) {
+                            if native::get_priority(pid).is_ok() { failure = Some(message); }
+                        }
+                        None
+                    } else {
+                        continue;
+                    };
+                    if let Some(background) = self.background.get_mut(&pid) { background.steered = next; }
+                }
+                self.sync_steered();
+            }
+            if let Some(message) = failure {
+                self.error("cores".into(), format!("Could not change which cores a background app runs on: {message}"));
+            }
+
+            let (available, total) = memory.unwrap_or((0, 0));
+            self.status.fivem = Some(GamingModeFivem {
+                pid: game.pid,
+                samples: session.samples,
+                ram_total_bytes: total,
+                ram_free_bytes: available,
+                game_ram_bytes: game.working_set,
+                busiest_thread_pct: session.busiest.average(),
+                game_cores: session.game_cores.average(),
+                hard_faults_per_sec: session.faults.average(),
+                other_cores: session.other.average(),
+                other_top: session.other_top.clone(),
+                logical_processors: self.logical_processors,
+                relief_below_bytes: if total > 0 { fivem::relief_threshold(total) } else { 0 },
+                relief_runs: session.relief_runs,
+                relief_moved_mb: (session.relief_moved / fivem::MIB) as u32,
+                relief_last_moved_mb: (session.relief_shown_moved / fivem::MIB) as u32,
+                relief_last_ms: session.relief_shown_ms,
+                hybrid: self.cores.is_some(),
+                fast_threads: self.cores.as_ref().map_or(0, |layout| layout.fast_threads),
+                efficiency_threads: self.cores.as_ref().map_or(0, |layout| layout.efficiency_threads),
+                steered: self.background.values().filter(|b| b.steered == Some(true)).count() as u32,
+                ..Default::default()
+            });
+            self.fivem = Some(session);
+        }
+
+        /// FiveM closed while another game keeps running: its extras stop.
+        fn end_fivem_session(&mut self) {
+            self.fivem = None;
+            self.status.fivem = None;
+            let Some(ids) = self.cores.as_ref().map(|layout| layout.efficiency_ids.clone()) else { return };
+            let steered: Vec<(u32, String)> = self.background.iter()
+                .filter(|(_, b)| b.steered == Some(true))
+                .map(|(pid, b)| (*pid, b.name.clone()))
+                .collect();
+            for (pid, name) in steered {
+                if let Err(message) = release_efficiency_cores(pid, &ids) {
+                    if native::get_priority(pid).is_ok() {
+                        self.error(format!("cores-restore:{pid}"), format!("Could not put {name} back on every core: {message}"));
+                    }
+                }
+                if let Some(background) = self.background.get_mut(&pid) { background.steered = None; }
+            }
+            self.sync_steered();
+        }
+
+        /// Keeps the list of steered processes on disk in step with what was done.
+        fn sync_steered(&mut self) {
+            let mut current: Vec<(u32, String)> = self.background.iter()
+                .filter(|(_, b)| b.steered == Some(true))
+                .map(|(pid, b)| (*pid, b.name.clone()))
+                .collect();
+            current.sort();
+            if current == self.steered_recorded { return; }
+            write_steered_file(self.cores.as_ref().map(|layout| layout.efficiency_ids.as_slice()).unwrap_or(&[]), &current);
+            self.steered_recorded = current;
         }
 
         fn boost(&mut self, pid: u32, name: &str, how: &str) {
@@ -1079,7 +1512,7 @@ mod agent {
         }
 
         fn apply_background(&mut self, pid: u32, name: &str, want_lower: bool, want_throttle: Option<native::Throttle>, want_memory_low: bool, refresh_throttle: bool) {
-            let entry = self.background.entry(pid).or_insert_with(|| Background { name: name.to_string(), lowered: false, throttle: None, memory_low: false, already_low: false });
+            let entry = self.background.entry(pid).or_insert_with(|| Background { name: name.to_string(), lowered: false, throttle: None, memory_low: false, already_low: false, steered: None });
             let (lowered, throttle, memory_low) = (entry.lowered, entry.throttle, entry.memory_low);
             let mut errors = Vec::new();
 
@@ -1135,6 +1568,7 @@ mod agent {
         fn restore_background(&mut self) {
             self.restore_discord();
             self.status.discord_call = None;
+            let efficiency_ids = self.cores.as_ref().map(|layout| layout.efficiency_ids.clone());
             for (pid, background) in std::mem::take(&mut self.background) {
                 if background.lowered && native::get_priority(pid) == Ok(native::BELOW_NORMAL) {
                     if let Err(message) = native::set_priority(pid, native::NORMAL) {
@@ -1147,7 +1581,15 @@ mod agent {
                 if background.memory_low {
                     let _ = native::set_memory_priority(pid, false);
                 }
+                if background.steered == Some(true) {
+                    if let Some(Err(message)) = efficiency_ids.as_ref().map(|ids| release_efficiency_cores(pid, ids)) {
+                        if native::get_priority(pid).is_ok() {
+                            self.error(format!("cores-restore:{pid}"), format!("Could not put {} back on every core: {message}", background.name));
+                        }
+                    }
+                }
             }
+            self.sync_steered();
         }
 
         fn restore_all(&mut self) {
@@ -1202,7 +1644,14 @@ mod agent {
             busy_tabs: HashMap::new(),
             fullscreen_games: HashMap::new(),
             last_memory_cleanup: None,
+            fivem: None,
+            snapshot_buffer: Vec::new(),
+            cores: native::efficiency_cores(),
+            logical_processors: std::thread::available_parallelism().map(|count| count.get() as u32).unwrap_or(1),
+            steered_recorded: Vec::new(),
         };
+        // An agent that was stopped abruptly may have left background apps on the efficiency cores.
+        release_recorded_cores();
         if let Err(message) = native::enable_profile_privilege() {
             agent.error("memory-privilege".into(), message);
         }
@@ -1219,6 +1668,7 @@ mod agent {
                 agent.status.music.clear();
                 agent.status.efficiency_mode = 0;
                 agent.status.apps.clear();
+                agent.status.fivem = None;
                 agent.write_status();
                 return;
             }
@@ -1237,6 +1687,93 @@ mod agent {
             }
         }
     }
+}
+
+/// Background apps Gaming Mode is keeping on the efficiency cores, kept on
+/// disk so the setting can be removed even if the agent stops abruptly.
+#[cfg(windows)]
+#[derive(Serialize, Deserialize, Default)]
+struct SteeredFile {
+    ids: Vec<u32>,
+    processes: Vec<(u32, String)>,
+}
+
+#[cfg(windows)]
+fn write_steered_file(ids: &[u32], processes: &[(u32, String)]) {
+    let path = data_dir().join("cores.json");
+    if processes.is_empty() {
+        let _ = std::fs::remove_file(path);
+    } else if let Ok(json) = serde_json::to_vec(&SteeredFile { ids: ids.to_vec(), processes: processes.to_vec() }) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+/// Hands the choice of cores back to Windows, only when the setting is still
+/// the one Gaming Mode made.
+#[cfg(windows)]
+fn release_efficiency_cores(pid: u32, ids: &[u32]) -> Result<(), String> {
+    let mut current = native::default_cpu_sets(pid)?;
+    let mut ours = ids.to_vec();
+    current.sort_unstable();
+    ours.sort_unstable();
+    if current == ours { native::set_default_cpu_sets(pid, None) } else { Ok(()) }
+}
+
+/// Removes core settings left by an agent that did not stop cleanly.
+#[cfg(windows)]
+fn release_recorded_cores() {
+    let path = data_dir().join("cores.json");
+    let Some(file) = std::fs::read(&path).ok().and_then(|bytes| serde_json::from_slice::<SteeredFile>(&bytes).ok()) else { return };
+    let running = native::list().unwrap_or_default();
+    for (pid, name) in &file.processes {
+        if running.iter().any(|p| p.pid == *pid && p.name.eq_ignore_ascii_case(name)) {
+            let _ = release_efficiency_cores(*pid, &file.ids);
+        }
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+/// Adds what only the app reads (graphics card load) and words the result.
+#[cfg(windows)]
+fn complete_fivem_reading(reading: &mut GamingModeFivem) {
+    struct Gpu { read_at: Option<std::time::Instant>, misses: u8, load: fivem::Rolling }
+    static GPU: parking_lot::Mutex<Gpu> = parking_lot::const_mutex(Gpu { read_at: None, misses: 0, load: fivem::Rolling::new() });
+    let gpu_load = {
+        let mut gpu = GPU.lock();
+        let now = std::time::Instant::now();
+        let age = gpu.read_at.map(|at| now.duration_since(at));
+        // The panel asks twice a second; the driver is read every 2 s.
+        if age.map_or(true, |age| age >= std::time::Duration::from_secs(2)) {
+            // After a pause (panel closed, FiveM closed) old readings no longer describe the game.
+            if age.map_or(false, |age| age >= std::time::Duration::from_secs(10)) { gpu.load = fivem::Rolling::new(); }
+            gpu.read_at = Some(now);
+            match crate::commands::performance::read_nvidia_load() {
+                Some(load) => { gpu.misses = 0; gpu.load.push(load); }
+                None => {
+                    gpu.misses = gpu.misses.saturating_add(1);
+                    if gpu.misses >= 3 { gpu.load = fivem::Rolling::new(); }
+                }
+            }
+        }
+        gpu.load.average()
+    };
+    reading.gpu_load_pct = gpu_load;
+    let verdict = fivem::verdict(&fivem::Reading {
+        samples: reading.samples,
+        ram_total: reading.ram_total_bytes,
+        ram_available: reading.ram_free_bytes,
+        game_ram: reading.game_ram_bytes,
+        busiest_thread_pct: reading.busiest_thread_pct,
+        hard_faults_per_sec: reading.hard_faults_per_sec,
+        other_cores: reading.other_cores,
+        other_top: reading.other_top.clone(),
+        logical_processors: reading.logical_processors,
+        gpu_load_pct: gpu_load,
+    });
+    reading.health = verdict.health.into();
+    reading.headline = verdict.headline;
+    reading.detail = verdict.detail;
+    reading.limit = verdict.limit;
 }
 
 /// Fresh media hint from the Opti Gods app, or None when the app is closed.
@@ -1292,6 +1829,8 @@ fn read_status() -> GamingModeStatus {
     status.agent_running = status.state != "stopped"
         && status.heartbeat_ms > 0
         && now_ms().saturating_sub(status.heartbeat_ms) < HEARTBEAT_FRESH_MS;
+    // Readings from an agent that stopped reporting no longer describe the game.
+    if !status.agent_running { status.fivem = None; }
     status
 }
 
@@ -1318,6 +1857,7 @@ fn kill_agents() {
 /// App-side restore when the agent could not do it itself.
 #[cfg(windows)]
 fn fallback_restore() {
+    release_recorded_cores();
     let Ok(list) = native::list() else { return };
     for process in list {
         let lower = process.name.to_ascii_lowercase();
@@ -1393,6 +1933,7 @@ pub async fn gaming_mode_status() -> GamingModeStatus {
             if let Some(message) = AGENT_REFRESH_ERROR.lock().clone() {
                 status.errors.push(GamingModeError { at_ms: now_ms(), message });
             }
+            if let Some(reading) = status.fivem.as_mut() { complete_fivem_reading(reading); }
             status
         }).await.unwrap_or_default()
     }
