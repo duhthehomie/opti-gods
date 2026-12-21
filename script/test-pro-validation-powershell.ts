@@ -93,7 +93,7 @@ if ($script:writes -ne ${expectedWrites} -or $script:backups -ne ${expectedBacku
 `;
   runCase("already configured Game Mode is concise and does not write", modeMocks, modeBody + verifyMode(0, 0), 0, output => {
     assert(output.includes("[OK] Already configured."));
-    assert(output.includes("No settings changed."));
+    assert(output.includes("No settings changed;"));
     assert(!output.includes("DWord=") && !output.includes("C:\\Games"), "User result must not contain registry dumps");
   });
   runCase("Game Mode changes only mismatches and reports actual changes", modeMocks + `
