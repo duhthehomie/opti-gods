@@ -4,6 +4,9 @@ import { buildSafePreset, MANUAL_ONLY_TWEAK_IDS } from "../shared/preset-builder
 import { NATIVE_TWEAK_ID_SET } from "../shared/native-tweak-ids";
 import { TWEAK_REGISTRY } from "../client/src/lib/tweak-registry";
 import { buildSafeWindowsCommandOverride } from "../server/windows-tweak-commands";
+import { buildSingleTweakPowerShell } from "../server/native-script-delivery";
+import { getTweakUndoEntry } from "../server/tweak-undo-map";
+import { isPermanentSkipMessage } from "../client/src/lib/not-applicable-tweaks";
 
 const defender = buildSafeWindowsCommandOverride("CodDefenderExclusion");
 assert.ok(defender);
@@ -15,6 +18,74 @@ assert.match(defender, /Newly added exclusions were rolled back/);
 assert.match(defender, /\[SKIP\] Microsoft Defender is unavailable or removed/);
 assert.match(defender, /No exclusion was changed/);
 assert.match(defender, /Defender exclusions were not fully verified/);
+
+// 5.2.211: every "skipped" outcome of the rebuilt Call of Duty Defender exclusion and of the
+// new low-RAM memory compression tweak must be one the app treats as permanently not for this
+// PC, so the tweak leaves the Opti Gods score instead of staying "missing".
+function skippedOutcomes(script: string): string[] {
+  const written = Array.from(script.matchAll(/^\s*Write-(?:Host|Output) (["'])(\[SKIP\].*)\1\s*$/gm), match => match[2]);
+  const thrown = Array.from(script.matchAll(/throw "(Not for this system:[^"]*)"/g), match => `[SKIP] ${match[1]}`);
+  return [...written, ...thrown];
+}
+// The native runner reports a skip as: "Skipped: <the [SKIP] line> No success was recorded."
+const asReported = (line: string) => `Skipped: ${line.replace("$restored", "The previous SysMain service setting was restored.")} No success was recorded.`;
+
+const defenderSkips = skippedOutcomes(defender);
+assert.equal(defenderSkips.length, 5, "Defender exclusion: four Defender-unavailable outcomes and the game-not-found outcome");
+assert.match(defender, /Call of Duty was found at \$foundText/);
+assert.match(defender, /libraryfolders\.vdf/);
+assert.match(defender, /Battle\.net\\Agent\\product\.db/);
+assert.match(defender, /\.GamingRoot/);
+assert.match(defender, /function Test-CodFolder/);
+// Opti Gods never installs, enables or re-enables an antivirus.
+assert.doesNotMatch(defender, /Set-MpPreference|Start-Service|Set-Service|DisableRealtimeMonitoring|sc(\.exe)? (config|start)/i);
+
+const lowRam = buildSafeWindowsCommandOverride("MemLowRamCompression");
+assert.ok(lowRam);
+const lowRamSkips = skippedOutcomes(lowRam);
+assert.equal(lowRamSkips.length, 6, "low-RAM compression: five Windows-cannot-do-this outcomes and the 32 GB+ outcome");
+for (const line of [...defenderSkips, ...lowRamSkips]) {
+  assert.ok(isPermanentSkipMessage(asReported(line)), `this skip must leave the score for good: ${line}`);
+}
+assert.match(lowRam, /if \(\$ramGB -ge 32\) \{ throw "Not for this system:/);
+assert.match(lowRam, /Set-Service -Name 'SysMain' -StartupType Automatic/);
+assert.match(lowRam, /Enable-MMAgent -MemoryCompression/);
+assert.doesNotMatch(lowRam, /Disable-MMAgent/);
+assert.match(lowRam, /HKCU:\\Software\\OptiGods\\MemoryUndo/);
+// The result is read back from Windows, and a refused change puts the service back.
+assert.match(lowRam, /Windows did not keep the change/);
+assert.match(lowRam, /function Restore-SysMain/);
+const lowRamUndo = getTweakUndoEntry("MemLowRamCompression")?.commands.join("\n") ?? "";
+assert.match(lowRamUndo, /HKCU:\\Software\\OptiGods\\MemoryUndo/);
+assert.match(lowRamUndo, /No saved setting was found for this tweak, so nothing was changed/);
+assert.match(lowRamUndo, /Set-Service -Name 'SysMain' -StartupType \$type/);
+assert.ok(TWEAK_REGISTRY.some(tweak => tweak.id === "MemLowRamCompression" && tweak.safety === "safe"));
+
+// The installer carries exactly the scripts built here (a stale bundle would ship the old tweak).
+const bundledScripts = JSON.parse(readFileSync(new URL("../src-tauri/resources/native-tweak-scripts.json", import.meta.url), "utf8")) as Record<string, string>;
+for (const id of ["CodDefenderExclusion", "MemLowRamCompression"]) {
+  assert.equal(bundledScripts[id], buildSingleTweakPowerShell(id, buildSafeWindowsCommandOverride(id)), `${id}: run scripts/sync-reviewed-native-scripts.ts`);
+}
+
+// Presets: under 32 GB the new tweak is included and nothing that switches compression or SysMain off is.
+const compressionOffIds = [
+  "DisableMemoryCompression", "MemDisableCompression", "FiveMDisableMemCompression", "DisableMMAgentMemoryCompression",
+  "MemDisableSuperfetch", "ServiceSysMain", "ProcSvc_SysMain", "IGpu_DisableSysMain",
+];
+const sixteenGbPc = { gpuVendor: "nvidia", gpuName: "GeForce RTX 5060", cpuBrand: "intel", cpuLabel: "Core i5-14400F", cpuCores: 10, osVersion: "win11" } as const;
+const sixteenGbPreset = buildSafePreset({ ...sixteenGbPc, ramGB: 16 }, "fps", ["DisableMemoryCompression", "MemDisableCompression"]);
+assert.ok(sixteenGbPreset.core.includes("MemLowRamCompression"), "a 16 GB PC gets the low-RAM compression tweak");
+for (const id of compressionOffIds) {
+  assert.ok(!sixteenGbPreset.core.includes(id) && !sixteenGbPreset.expert.includes(id), `${id} is not for a 16 GB PC`);
+}
+for (const id of ["DisableMemoryCompression", "MemDisableCompression", "MemDisableSuperfetch", "ServiceSysMain", "ProcSvc_SysMain"]) {
+  assert.match(sixteenGbPreset.blocked.find(row => row.id === id)?.reason ?? "", /^Not for this PC — it has 16 GB of RAM/, `${id} must say why it is left out`);
+}
+const thirtyTwoGbPreset = buildSafePreset({ ...sixteenGbPc, ramGB: 32 }, "fps");
+assert.ok(!thirtyTwoGbPreset.core.includes("MemLowRamCompression"), "32 GB and more: the low-RAM tweak is left out");
+assert.ok(thirtyTwoGbPreset.core.includes("MemDisableSuperfetch"), "32 GB and more keeps the existing SysMain tweak");
+const unknownRamPreset = buildSafePreset(sixteenGbPc, "fps");
+assert.ok(!unknownRamPreset.core.includes("MemLowRamCompression"), "RAM size unknown: the low-RAM tweak is left out");
 
 const ryzen = buildSafeWindowsCommandOverride("FiveM3500PerfPlan");
     assert.ok(ryzen);

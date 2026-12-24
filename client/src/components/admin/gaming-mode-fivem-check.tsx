@@ -101,12 +101,21 @@ export function FivemFrameCheck({ reading, detailed = false }: { reading: Native
       </div>
 
       {reading.limit && <div className="mt-2 text-[11px] text-zinc-200" data-testid="text-gaming-mode-fivem-limit">{reading.limit}</div>}
+      {reading.other_top && (
+        <div className="mt-1 text-[11px] text-zinc-400" data-testid="text-gaming-mode-fivem-other-programs">
+          Busiest other programs (threads each): {reading.other_top}
+        </div>
+      )}
+      {reading.fivem_helper_cores != null && reading.fivem_helper_cores >= 0.1 && (
+        <div className="mt-1 text-[11px] text-zinc-400" data-testid="text-gaming-mode-fivem-helpers">
+          FiveM's own helper programs (in-game browser and launcher): {reading.fivem_helper_cores.toFixed(1)} threads, not counted as other programs
+        </div>
+      )}
       {relief && <div className="mt-1 text-[11px] text-zinc-400" data-testid="text-gaming-mode-fivem-relief">{relief}</div>}
       {cores && <div className="mt-1 text-[11px] text-zinc-400" data-testid="text-gaming-mode-fivem-cores">{cores}</div>}
       {detailed && (
         <div className="mt-1 text-[10px] text-zinc-500" data-testid="text-gaming-mode-fivem-raw">
           PID {reading.pid} · {reading.samples} readings · memory read back from the drive {reading.hard_faults_per_sec != null ? `${reading.hard_faults_per_sec.toFixed(0)} times/s` : "measuring"}
-          {reading.other_top ? ` · busiest other program ${reading.other_top}` : ""}
           {reading.hybrid ? ` · ${reading.fast_threads} fast + ${reading.efficiency_threads} efficiency threads` : " · one kind of core"}
         </div>
       )}

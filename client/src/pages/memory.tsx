@@ -62,6 +62,7 @@ function getRamProfile(ram: number): RamProfile {
       MemDisablePagefile: false,
       MemDisableCompression: false,
       MemDisableSuperfetch: false,
+      MemLowRamCompression: true,
       MemDisableKernelPaging: true,
       MemTrimStandbyList: false,
       MemSystemCacheBoost: true,
@@ -89,6 +90,7 @@ function getRamProfile(ram: number): RamProfile {
       MemDisablePagefile: false,
       MemDisableCompression: false,
       MemDisableSuperfetch: false,
+      MemLowRamCompression: true,
       MemDisableKernelPaging: true,
       MemTrimStandbyList: true,
       MemSystemCacheBoost: true,
@@ -102,11 +104,11 @@ function getRamProfile(ram: number): RamProfile {
   if (ram <= 16) return {
     label: "Standard Gaming Profile",
     color: "text-green-400",
-    desc: "16GB — Keep Memory Compression ON. Focus on fixed pagefile, disable Superfetch, trim standby list.",
+    desc: "16GB — Keep Memory Compression ON (with the SysMain service that runs it). Focus on fixed pagefile and trimming the standby list.",
     recommendations: [
       "Keep memory compression ON — at 16GB, compression prevents disk paging when RAM fills under load",
       "Set fixed pagefile (prevents mid-game resizing stutter)",
-      "Disable Superfetch — NVMe/SSD loads are already instant",
+      "Keep Superfetch/SysMain ON — it is the service that runs memory compression",
       "Keep kernel in RAM at all times (disable kernel paging)",
       "Aggressive standby list trimming — frees cached RAM for the active game",
       "Reduce background processes via the Processes Reduction tab before gaming",
@@ -117,7 +119,8 @@ function getRamProfile(ram: number): RamProfile {
       MemClearPagefileShutdown: true,
       MemDisablePagefile: false,
       MemDisableCompression: false,
-      MemDisableSuperfetch: true,
+      MemDisableSuperfetch: false,
+      MemLowRamCompression: true,
       MemDisableKernelPaging: true,
       MemTrimStandbyList: true,
       MemSystemCacheBoost: true,
@@ -225,19 +228,29 @@ const PAGEFILE_TWEAKS: Tweak[] = [
 
 const COMPRESSION_TWEAKS: Tweak[] = [
   {
+    id: "MemLowRamCompression",
+    title: "Keep Memory Compression On (under 32 GB RAM)",
+    desc: "Turns Windows memory compression back on, together with the SysMain service that runs it. When RAM is nearly full, compression keeps more of the game in memory instead of reading it back from the drive, which is what causes stutter. Older Superfetch / SysMain tweaks switched it off. Undo restores the setting this PC had.",
+    badge: "UNDER 32GB",
+    impact: "HIGH",
+    recommended: true,
+    maxRamGB: 31,
+  },
+  {
     id: "MemDisableCompression",
     title: "Disable Memory Compression",
     desc: "Stops Windows from compressing memory pages in RAM. Only recommended at 32GB+ — at 16GB, compression prevents disk paging when RAM fills under gaming load.",
     badge: "32GB+ RAM",
     impact: "HIGH",
-    warnBelow: 32,
+    minRamGB: 32,
   },
   {
     id: "MemDisableSuperfetch",
     title: "Disable Superfetch / SysMain",
-    desc: "Stops Windows pre-loading apps into RAM. Beneficial on SSD/NVMe where cold loads are already fast.",
+    desc: "Stops Windows pre-loading apps into RAM. The same service runs memory compression, so this is only for PCs with 32GB+ where compression is not needed.",
+    badge: "32GB+ RAM",
     impact: "MED",
-    warnBelow: 8,
+    minRamGB: 32,
   },
   {
     id: "MemTrimStandbyList",
@@ -359,6 +372,9 @@ export default function Memory() {
     if (!ram) return { locked: false, reason: "" };
     if (tweak.minRamGB && ram < tweak.minRamGB) {
       return { locked: true, reason: `Requires ${tweak.minRamGB}GB+ RAM (you have ${ram}GB)` };
+    }
+    if (tweak.maxRamGB && ram > tweak.maxRamGB) {
+      return { locked: true, reason: `Only for PCs with less than ${tweak.maxRamGB + 1}GB RAM (you have ${ram}GB)` };
     }
     if (tweak.warnBelow && ram < tweak.warnBelow) {
       return { locked: false, reason: `Not recommended below ${tweak.warnBelow}GB RAM` };

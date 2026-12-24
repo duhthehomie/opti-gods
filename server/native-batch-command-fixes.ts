@@ -154,7 +154,15 @@ foreach ($adapter in $adapters) {
   $before = @(Get-NetAdapterLso -Name $adapter.Name -ErrorAction Ignore)
   if (-not $before.Count) { $unsupported += $adapter.Name; continue }
   if ($before[0].IPv4Enabled -or $before[0].IPv6Enabled) {
-    Disable-NetAdapterLso -Name $adapter.Name -NoRestart -Confirm:$false -ErrorAction Stop
+    try {
+      Disable-NetAdapterLso -Name $adapter.Name -NoRestart -Confirm:$false -ErrorAction Stop
+    } catch {
+      if ($_.Exception.Message -match 'No (?:matching )?MSFT_NetAdapterLsoSettingData objects found') {
+        $unsupported += $adapter.Name
+        continue
+      }
+      throw
+    }
   }
   $after = @(Get-NetAdapterLso -Name $adapter.Name -ErrorAction Ignore)
   if (-not $after.Count) { throw "LSO setting disappeared before readback on $($adapter.Name)." }

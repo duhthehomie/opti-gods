@@ -30,6 +30,9 @@ export function getCompatibilitySkipMessage(
   if (/OG-(?:CACHE|GAMEMODE)-GAME_RUNNING/i.test(detail)) {
     return "[SKIP] Close FiveM/GTA before running this action; no files or settings were changed.";
   }
+  if (/No (?:matching )?MSFT_NetAdapterLsoSettingData objects found/i.test(detail)) {
+    return "[SKIP] This network adapter does not expose Large Send Offload (LSO); nothing was changed.";
+  }
   return /\bnot for this system\b|legacy NVIDIA capture-disabling action is unavailable/i.test(detail) ? detail : null;
 }
 

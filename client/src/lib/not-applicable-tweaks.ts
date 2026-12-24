@@ -42,11 +42,14 @@ const TRANSIENT_SKIP = /\b(close|launch|re-?run)\b|open \S+ once|could not|is (o
 const PERMANENT_SKIP = new RegExp([
   "already debloated", "not installed", "already absent", "not on startup",
   "per-user services", "does not apply to this (cpu|gpu)", "windows (did|does) not expose",
-  "not exposed by windows", "is not present", "does not have this setting", "windows protects",
+  "not exposed by windows", "is not present", "does not have this setting", "does not expose (large send offload|lso)",
+  "windows protects",
   "is not enabled on", "no connected wi-fi adapter", "no active network adapter",
   "is not registered for this windows user", "not detected", "not supported by the active",
   "call of duty installation folder was not found", "appx deployment service is disabled or unavailable",
-  "requires 16gb\\+ ram", "unavailable or removed", "defender is unavailable", "not installed for this windows user", "windows 11 setting", "does not apply to this gpu", "driver key not found", "no discord cache folders",
+  "requires \\d+ ?gb\\+ ram", "unavailable or removed", "defender is unavailable", "not installed for this windows user", "windows 11 setting", "does not apply to this gpu", "driver key not found", "no discord cache folders",
+  // 5.2.211: a script that says "Not for this system" has checked this PC's hardware or Windows and ruled itself out.
+  "not for this system", "power(-plan)? settings (are )?unavailable", "service configuration is unavailable",
 ].join("|"), "i");
 
 interface RunItemLike { id: string; status: string; message?: string }

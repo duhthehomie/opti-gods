@@ -99,6 +99,15 @@ pub struct GamingModeStatus {
     pub errors: Vec<GamingModeError>,
 }
 
+/// One program's share of the processor while FiveM runs.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct GamingModeProgram {
+    pub name: String,
+    /// Processor cores, averaged over the last ~10 s.
+    pub cores: f32,
+}
+
 /// What Gaming Mode measured and did for the running FiveM game. Averages
 /// cover the last ~10 s. Only Windows readings: no frame rate is estimated.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -119,8 +128,13 @@ pub struct GamingModeFivem {
     pub hard_faults_per_sec: Option<f32>,
     /// Every other program together, in processor cores.
     pub other_cores: Option<f32>,
-    /// The other program using the most processor time.
+    /// The other programs using the most processor time, as text: "chrome.exe (2.1), dwm.exe (0.4)".
     pub other_top: String,
+    /// The same list as values, busiest first (processor cores each).
+    pub other_programs: Vec<GamingModeProgram>,
+    /// FiveM's own helper programs (launcher, in-game browser) together, in
+    /// processor cores. They are part of the game, not "other programs".
+    pub fivem_helper_cores: Option<f32>,
     pub logical_processors: u32,
     /// RAM relief runs when free RAM drops under this.
     pub relief_below_bytes: u64,
@@ -343,6 +357,8 @@ const BACKGROUND_EXES: &[&str] = &[
     "epicwebhelper.exe", "battle.net.exe", "eadesktop.exe", "origin.exe", "ubisoftconnect.exe",
     "upc.exe", "galaxyclient.exe", "onedrive.exe", "teams.exe", "ms-teams.exe", "slack.exe",
     "rockstarservice.exe", "soundcloud.exe",
+    // 5.2.211: local AI server and the Replit desktop app, seen running next to FiveM in a recording.
+    "ollama.exe", "ollama app.exe", "ollama_llama_server.exe", "replit.exe",
 ];
 
 /// Chromium browsers: their audio plays through one utility process whose
@@ -401,6 +417,8 @@ fn app_label(exe: &str) -> &'static str {
         "teams.exe" | "ms-teams.exe" => "Teams",
         "slack.exe" => "Slack",
         "rockstarservice.exe" => "Rockstar",
+        "ollama.exe" | "ollama app.exe" | "ollama_llama_server.exe" => "Ollama",
+        "replit.exe" => "Replit",
         _ => "App",
     }
 }
@@ -889,7 +907,10 @@ mod agent {
         game_cores: fivem::Rolling,
         faults: fivem::Rolling,
         other: fivem::Rolling,
-        other_top: String,
+        /// FiveM's own helper programs, in processor cores.
+        helpers: fivem::Rolling,
+        /// Processor use of every other program, by program name.
+        programs: fivem::ProgramWindow,
         relief_runs: u32,
         relief_moved: u64,
         /// Last attempt, and what it moved (decides the wait before the next).
@@ -905,7 +926,8 @@ mod agent {
             Self {
                 pid, sampled: None, threads: HashMap::new(), cpu: HashMap::new(), hard_faults: 0, samples: 0,
                 busiest: fivem::Rolling::new(), game_cores: fivem::Rolling::new(), faults: fivem::Rolling::new(),
-                other: fivem::Rolling::new(), other_top: String::new(), relief_runs: 0, relief_moved: 0,
+                other: fivem::Rolling::new(), helpers: fivem::Rolling::new(), programs: fivem::ProgramWindow::new(),
+                relief_runs: 0, relief_moved: 0,
                 relief_last: None, relief_last_moved: 0, relief_shown_moved: 0, relief_shown_ms: 0,
             }
         }
@@ -1098,21 +1120,24 @@ mod agent {
                         session.game_cores.push(usage.cores);
                     }
                     session.faults.push(game.hard_faults.wrapping_sub(session.hard_faults) as f32 / seconds as f32);
+                    let names: HashMap<u32, &str> = processes.iter().map(|p| (p.pid, p.name.as_str())).collect();
                     let mut other = 0.0f64;
-                    let mut top: Option<(u32, f64)> = None;
+                    let mut helpers = 0.0f64;
+                    let mut by_program: Vec<(&str, f64)> = Vec::new();
                     for process in &snapshot {
                         // Pid 0 is Windows' idle time, not a program.
                         if process.pid == 0 || process.pid == game.pid { continue; }
                         let Some(before) = session.cpu.get(&process.pid) else { continue };
                         let cores = process.cpu_time.saturating_sub(*before) as f64 / 10_000_000.0 / seconds;
+                        let name = names.get(&process.pid).copied().unwrap_or("");
+                        // FiveM's launcher and in-game browser belong to the game.
+                        if fivem::is_fivem_program(name) { helpers += cores; continue; }
                         other += cores;
-                        if top.map_or(true, |(_, most)| cores > most) { top = Some((process.pid, cores)); }
+                        by_program.push((name, cores));
                     }
                     session.other.push(other as f32);
-                    session.other_top = top
-                        .and_then(|(pid, _)| processes.iter().find(|p| p.pid == pid))
-                        .map(|p| p.name.clone())
-                        .unwrap_or_default();
+                    session.helpers.push(helpers as f32);
+                    session.programs.push(&by_program);
                     session.samples = session.samples.saturating_add(1);
                 }
                 session.threads = game.threads.iter().cloned().collect();
@@ -1193,6 +1218,7 @@ mod agent {
             }
 
             let (available, total) = memory.unwrap_or((0, 0));
+            let busiest_programs = session.programs.top(5);
             self.status.fivem = Some(GamingModeFivem {
                 pid: game.pid,
                 samples: session.samples,
@@ -1203,7 +1229,11 @@ mod agent {
                 game_cores: session.game_cores.average(),
                 hard_faults_per_sec: session.faults.average(),
                 other_cores: session.other.average(),
-                other_top: session.other_top.clone(),
+                other_top: fivem::program_list(&busiest_programs[..busiest_programs.len().min(3)]),
+                other_programs: busiest_programs.iter()
+                    .map(|(name, cores)| GamingModeProgram { name: name.clone(), cores: *cores })
+                    .collect(),
+                fivem_helper_cores: session.helpers.average(),
                 logical_processors: self.logical_processors,
                 relief_below_bytes: if total > 0 { fivem::relief_threshold(total) } else { 0 },
                 relief_runs: session.relief_runs,

@@ -281,6 +281,7 @@ export const DEFAULT_TWEAKS: Record<string, boolean> = {
   MemClearPagefileShutdown: false,
   MemMovePagefileFast: false,
   MemDisableCompression: false,
+  MemLowRamCompression: false,
   MemDisableSuperfetch: false,
   MemTrimStandbyList: false,
   MemDisableKernelPaging: false,

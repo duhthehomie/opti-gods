@@ -3,6 +3,7 @@ import type { OsInfo } from "@/hooks/use-os-detection";
 import { TWEAK_REGISTRY } from "@/lib/tweak-registry";
 import { MANUAL_ONLY_TWEAK_IDS } from "@shared/manual-only-tweak-ids";
 import { NVIDIA_CAPTURE_PROTECTED_IDS } from "@shared/preset-builder";
+import { readNotApplicableTweakIds } from "@/lib/not-applicable-tweaks";
 
 export interface SmartRecs {
   ids: Set<string>;
@@ -25,14 +26,16 @@ export interface SmartRecs {
 export function getEligibleSmartRecommendationIds(
   ids: Iterable<string>,
   isCompatible: (id: string) => boolean,
+  notApplicableIds: ReadonlySet<string> = readNotApplicableTweakIds(),
 ): string[] {
   const registryIds = new Set(TWEAK_REGISTRY.map(tweak => tweak.id));
   return Array.from(ids).filter(id => {
-    if (id === "NvidiaControlPanelSettings") return isCompatible(id);
+    if (id === "NvidiaControlPanelSettings") return isCompatible(id) && !notApplicableIds.has(id);
     const tweak = TWEAK_REGISTRY.find(candidate => candidate.id === id);
     return registryIds.has(id)
       && tweak?.safety !== "expert"
       && !MANUAL_ONLY_TWEAK_IDS.has(id)
+      && !notApplicableIds.has(id)
       // Capture-protected NVIDIA actions (Ansel, overlay, NVIDIA App telemetry) are opt-in only;
       // Full Optimize never applies them, so they must not count as recommended.
       && !NVIDIA_CAPTURE_PROTECTED_IDS.has(id)
@@ -380,22 +383,24 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
     reasons.push("32GB+ RAM — memory compression disabled, fixed pagefile (prevents runtime resize stutters), aggressive tweaks enabled");
   } else if (ram >= 8) {
     [
-      "DisablePrefetch","MemDisableSuperfetch","MemTrimStandbyList","MemTrimOnMinimize",
+      "DisablePrefetch","MemTrimStandbyList","MemTrimOnMinimize",
       "MemDisableKernelPaging","MemGPUOptimize","FiveMExtendedMemory","FiveMWorkingSet",
       // Fixed pagefile for 8-31GB: prevents Windows from resizing the pagefile mid-game (causes stutters)
       // MemFixedPagefile calculates 25% min / 100% max of actual RAM at runtime — safe for all configs
       "MemFixedPagefile",
+      // 5.2.211: under 32 GB, memory compression (and the SysMain service that runs it) stays on.
+      "MemLowRamCompression",
     ].forEach(id => ids.add(id));
     reasons.push(`${ram}GB RAM — fixed pagefile (prevents mid-game resize stutters), compression kept ON (requires 32GB+ to disable safely)`);
   } else if (ram >= 4) {
     [
       "DisablePrefetch","MemTrimStandbyList","MemTrimOnMinimize","MemDisableKernelPaging",
       // Fixed pagefile for 4-7GB: critical — low RAM means pagefile is actively used; fixed size prevents fragmentation
-      "MemFixedPagefile",
+      "MemFixedPagefile", "MemLowRamCompression",
     ].forEach(id => ids.add(id));
     reasons.push(`${ram}GB RAM — fixed pagefile applied (low RAM systems need stable swap space for crash prevention)`);
   } else if (ram > 0) {
-    ["MemTrimOnMinimize","MemSystemCacheBoost","MemFixedPagefile"].forEach(id => ids.add(id));
+    ["MemTrimOnMinimize","MemSystemCacheBoost","MemFixedPagefile","MemLowRamCompression"].forEach(id => ids.add(id));
     reasons.push(`Low RAM (${ram}GB) — fixed pagefile + minimal memory tweaks`);
   } else {
     ["DisablePrefetch","MemTrimStandbyList","MemDisableKernelPaging","MemFixedPagefile"].forEach(id => ids.add(id));

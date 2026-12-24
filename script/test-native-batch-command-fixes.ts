@@ -45,6 +45,8 @@ for (const id of ["FiveMDisableLSO", "NetDisableLargeSendOffload"]) {
   assert(command.includes("Get-NetAdapterLso -Name $adapter.Name -ErrorAction Ignore"));
   assert(command.includes("This network adapter does not have this setting"));
   assert(command.includes("Disable-NetAdapterLso -Name $adapter.Name -NoRestart"));
+  assert(command.includes("No (?:matching )?MSFT_NetAdapterLsoSettingData objects found"));
+  assert(command.includes("$unsupported += $adapter.Name"));
   assert(command.includes("LSO disable was not verified"));
   assert(command.includes("[OK] LSO is disabled and verified"));
   assert(!command.includes("Set-NetAdapterAdvancedProperty"));

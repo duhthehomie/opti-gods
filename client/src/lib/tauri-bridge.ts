@@ -502,7 +502,12 @@ export interface NativeGamingModeFivem {
   hard_faults_per_sec: number | null;
   /** Every other program together, in processor cores. */
   other_cores: number | null;
+  /** The busiest other programs as text: "chrome.exe (2.1), dwm.exe (0.4)". */
   other_top: string;
+  /** The same list as values, busiest first. Missing from agents older than 5.2.211. */
+  other_programs?: { name: string; cores: number }[];
+  /** FiveM's own helper programs (launcher, in-game browser), in processor cores. */
+  fivem_helper_cores?: number | null;
   logical_processors: number;
   /** RAM relief runs when free RAM drops under this. */
   relief_below_bytes: number;

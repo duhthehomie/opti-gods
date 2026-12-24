@@ -917,7 +917,7 @@ fn trusted_ps_snippet(id: &str, undo: bool) -> Option<&'static str> {
         ),
         (
             "DisableMemoryCompression",
-            "$ram=[math]::Round((Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory/1GB); if($ram -lt 16){throw \"Not for this system: disabling memory compression requires at least 16 GB RAM; detected $ram GB.\"}; Disable-MMAgent -MemoryCompression -ErrorAction Stop; if((Get-MMAgent).MemoryCompression){throw 'Windows left memory compression enabled.'}",
+            "$ram=[math]::Round((Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory/1GB); if($ram -lt 32){throw \"Not for this system: disabling memory compression requires at least 32 GB RAM; detected $ram GB.\"}; Disable-MMAgent -MemoryCompression -ErrorAction Stop; if((Get-MMAgent).MemoryCompression){throw 'Windows left memory compression enabled.'}",
             "Enable-MMAgent -MemoryCompression -ErrorAction Stop; if(-not (Get-MMAgent).MemoryCompression){throw 'Windows left memory compression disabled.'}",
         ),
     ];

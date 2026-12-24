@@ -38,6 +38,13 @@ for (const id of ["CpuEppPerformance", "CpuFastRampUp", "CpuActiveCooling"]) {
   if (!command) throw new Error(`Missing CPU power command: ${id}`);
   scripts[id] = buildSingleTweakPowerShell(id, command);
 }
+// 5.2.211: the under-32 GB memory compression tweak is new, so the live website
+// does not serve it yet. It is bundled and reads the service and setting back.
+{
+  const command = buildSafeWindowsCommandOverride("MemLowRamCompression");
+  if (!command) throw new Error("Missing low-RAM memory compression command.");
+  scripts.MemLowRamCompression = buildSingleTweakPowerShell("MemLowRamCompression", command);
+}
 // Keep the exact build-time allowlist aligned; never weaken or bypass it.
 // Cache refresh is individually reviewed and still requires live Pro authorization.
 // Bundle it so an older website cannot reintroduce the obsolete all-locked error.

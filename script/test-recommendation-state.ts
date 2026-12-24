@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { getMissingRecommendationIds, type MissingRecommendationOptions } from "../client/src/lib/missing-recommendations";
+import { getEligibleSmartRecommendationIds } from "../client/src/lib/smart-recommendations";
+import { isPermanentSkipMessage } from "../client/src/lib/not-applicable-tweaks";
+import { getCompatibilitySkipMessage } from "../client/src/lib/tweak-run-outcome";
 
 const ids = Array.from({ length: 411 }, (_, index) => `tweak-${index}`);
 const state: MissingRecommendationOptions = {
@@ -29,4 +32,28 @@ assert.deepEqual(getMissingRecommendationIds(["NvidiaControlPanelSettings"], sta
 assert.deepEqual(getMissingRecommendationIds(["NvidiaControlPanelSettings"], {
   ...state, appliedState: { NvidiaControlPanelSettings: true },
 }), []);
+assert.deepEqual(
+  getEligibleSmartRecommendationIds(
+    ["FiveMDisableLSO", "FiveMReduceShadowQuality"],
+    () => true,
+    new Set(["FiveMDisableLSO"]),
+  ),
+  ["FiveMReduceShadowQuality"],
+  "Not-applicable tweaks must not stay in recommendation/missing-button totals",
+);
+const lsoFailure = getCompatibilitySkipMessage(
+  undefined,
+  "PowerShell exited exit code: 1: No MSFT_NetAdapterLsoSettingData objects found with property 'Name' equal to 'Wi-Fi'.",
+);
+assert(lsoFailure?.includes("does not expose Large Send Offload"));
+assert(isPermanentSkipMessage(lsoFailure ?? undefined), "Unsupported Wi-Fi LSO must be remembered as not applicable");
+for (const message of [
+  "[SKIP] Spotify is not installed for this Windows user; nothing was changed.",
+  "[SKIP] Teams not on startup",
+  "[SKIP] Windows-managed per-user services; nothing was changed.",
+  "[SKIP] Windows protects this service on this build.",
+  "[SKIP] Already debloated / not installed: Roblox not installed",
+]) {
+  assert(isPermanentSkipMessage(message), `Expected permanent not-applicable skip: ${message}`);
+}
 console.log("Recommendation state checks passed: 411 - 45 = 366; unknown, skipped, failed, readback and NVIDIA paths.");

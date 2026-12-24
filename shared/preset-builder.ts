@@ -160,6 +160,16 @@ export function nvidiaGtxLabel(hw: PresetHardware): string {
  * (Win32PrioritySeparation, NetDNSCloudflare, etc.) are not gated by GPU
  * vendor — only the vendor-prefixed families are.
  */
+/**
+ * Tweaks that switch Windows memory compression off, directly or by disabling
+ * the SysMain service that runs it. Not for PCs with less than 32 GB of RAM.
+ */
+const LOW_RAM_KEEP_COMPRESSION_BLOCKED: ReadonlySet<string> = new Set([
+  "DisableMemoryCompression", "MemDisableCompression", "FiveMDisableMemCompression",
+  "DisableMMAgentMemoryCompression", "MemDisableSuperfetch", "ServiceSysMain",
+  "ProcSvc_SysMain", "IGpu_DisableSysMain",
+]);
+
 export function isHardwareCompatible(id: string, hw: PresetHardware): { ok: boolean; reason?: string } {
   const validation = validationActionCompatible(id, hw);
   if (validation) return validation;
@@ -268,6 +278,15 @@ export function isHardwareCompatible(id: string, hw: PresetHardware): { ok: bool
   }
   if (isIntelIgpuTweak && hw.gpuVendor !== "intel") {
     return { ok: false, reason: `Intel iGPU tweak skipped — vendor is ${hw.gpuVendor}` };
+  }
+  // 5.2.211: under 32 GB, Windows memory compression stays on. The SysMain
+  // service runs it, so tweaks that disable SysMain are not for these PCs either.
+  const ramKnown = typeof hw.ramGB === "number" && hw.ramGB > 0;
+  if (ramKnown && hw.ramGB! < 32 && LOW_RAM_KEEP_COMPRESSION_BLOCKED.has(id)) {
+    return { ok: false, reason: `Not for this PC — it has ${hw.ramGB} GB of RAM. Under 32 GB, Windows memory compression and the SysMain service that runs it stay on, so RAM that fills up is compressed instead of being read back from the drive.` };
+  }
+  if (id === "MemLowRamCompression" && ramKnown && hw.ramGB! >= 32) {
+    return { ok: false, reason: `Not for this PC — it has ${hw.ramGB} GB of RAM. This tweak is only for PCs with less than 32 GB.` };
   }
   // Laptop-gated tweaks (Lap_*) only on laptops
   if (id.startsWith("Lap_") && !hw.isLaptop) {
@@ -760,6 +779,14 @@ export function buildSafePreset(
   COD_EXTRA_UNIVERSAL.forEach(id => candidates.add(id));
 
   reasons.push(`${candidates.size} universal tweaks (core, memory, network, debloat, FiveM, Fortnite, Rust, Roblox, COD, game-detect, Discord, Spotify, services, ProcSvc, startup, WinTitus, input)`);
+
+  // 5.2.211: a PC known to have less than 32 GB keeps Windows memory compression on.
+  // With the RAM size unknown the tweak is left out, so a preset never holds it next
+  // to the tweaks that switch the SysMain service off.
+  if (typeof hw.ramGB === "number" && hw.ramGB > 0 && hw.ramGB < 32) {
+    candidates.add("MemLowRamCompression");
+    reasons.push(`${hw.ramGB} GB RAM — memory compression and the SysMain service that runs it are kept on; the tweaks that switch them off are left out`);
+  }
 
   if (hw.gpuVendor === "nvidia") {
     NVIDIA_CORE.forEach(id => candidates.add(id));

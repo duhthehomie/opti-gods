@@ -13,6 +13,7 @@ import {
 import { useAuth } from "@/hooks/use-auth";
 import { boundedWindowsRead } from "@/lib/applied-tweak-state";
 import { isCodGame, useGamingModeCodTweaks, type CodTweakState } from "@/hooks/use-gaming-mode-cod";
+import { busiestProgramsAcrossSamples } from "@/lib/busiest-programs";
 import {
   rememberServerName, resolveFiveMServerName, savedFiveMServerNameKey, serverNamePicks, type ConnectionServerName, type FiveMServerNaming,
 } from "@/lib/fivem-server-names";
@@ -138,6 +139,10 @@ type FiveMProfileSample = {
   gpu_load_pct: number | null;
   hard_faults_per_sec: number | null;
   other_cores: number | null;
+  /** The busiest other programs at this moment (program file names, threads each). */
+  other_programs: { name: string; cores: number }[];
+  /** FiveM's own helper programs (launcher, in-game browser), in threads. */
+  fivem_helper_cores: number | null;
   game_priority_verified: boolean;
 };
 
@@ -569,6 +574,8 @@ export function GamingModePanel({ fivem = null, variant = "admin" }: { fivem?: G
             gpu_load_pct: next.fivem.gpu_load_pct,
             hard_faults_per_sec: next.fivem.hard_faults_per_sec,
             other_cores: next.fivem.other_cores,
+            other_programs: next.fivem.other_programs ?? [],
+            fivem_helper_cores: next.fivem.fivem_helper_cores ?? null,
             game_priority_verified: Boolean(game.priority_verified),
           });
           capture.lastSampleAtMs = sampledAt;
@@ -795,11 +802,14 @@ export function GamingModePanel({ fivem = null, variant = "admin" }: { fivem?: G
         average_free_ram_gb: average(capture.samples.map(sample => sample.ram_free_bytes / (1024 ** 3))),
         average_hard_faults_per_sec: average(capture.samples.map(sample => sample.hard_faults_per_sec)),
         average_other_app_cores: average(capture.samples.map(sample => sample.other_cores)),
+        average_fivem_helper_cores: average(capture.samples.map(sample => sample.fivem_helper_cores)),
+        busiest_other_programs_average_cores: busiestProgramsAcrossSamples(capture.samples),
       },
       samples: capture.samples,
       privacy_and_limits: [
         "Saved locally to Downloads; this profile is not uploaded by the app.",
         "The report excludes server addresses, local server keys, raw logs, file paths, and resource names.",
+        "Other programs are listed by program file name only (for example chrome.exe), with the processor threads each used. FiveM's own helper programs are counted separately from other programs.",
         "The cache reading uses folder listings only. Cached assets can be from any server joined on this PC; client tools cannot read or change another owner's server scripts.",
         "FPS is included only when the user-enabled PresentMon counter measured the FiveM game process.",
       ],

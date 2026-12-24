@@ -56,7 +56,7 @@ export function getTweakCompatibility(id: string): { ok: boolean; reason?: strin
   if (id === "CodDefenderExclusion" && typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
     try {
       if (localStorage.getItem("optigods-defender-capability") === "unavailable") {
-        return { ok: false, reason: "Microsoft Defender is unavailable on this Windows installation. No exclusion is needed or claimed; restoring Defender is a separate choice." };
+        return { ok: false, reason: "Not for this PC — Microsoft Defender is not available on this Windows installation (custom builds such as KernelOS remove it, and another antivirus turns it off). Nothing from Defender scans the Call of Duty folder, so there is nothing to exclude. This tweak does not count against your Opti Gods score." };
       }
     } catch {}
   }

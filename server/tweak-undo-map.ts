@@ -11,6 +11,7 @@
 // ============================================================================
 
 import { CPU_POWER_TWEAKS, buildCpuPowerUndo } from "./cpu-power-tweaks";
+import { LOW_RAM_COMPRESSION_UNDO } from "./windows-tweak-commands";
 
 export interface UndoEntry {
   /** Human-readable description shown in the PS1 header. */
@@ -189,6 +190,8 @@ export const TWEAK_UNDO_MAP: Record<string, UndoEntry> = {
       OK("Memory compression enabled"),
     ],
   },
+  // 5.2.211: back to what the PC had before memory compression was turned on.
+  MemLowRamCompression: LOW_RAM_COMPRESSION_UNDO,
   MemDisableSuperfetch: {
     label: "SysMain (Superfetch) → Automatic",
     commands: [

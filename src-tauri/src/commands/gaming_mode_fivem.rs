@@ -316,6 +316,60 @@ pub fn thread_usage(previous: &HashMap<u32, u64>, current: &[(u32, u64)], second
     Some(ThreadUsage { busiest_pct: (busiest * 100.0).min(100.0) as f32, cores: total as f32 })
 }
 
+// ─── Other programs ───────────────────────────────────────────────────────────
+
+/// True for FiveM's own programs (its launcher, in-game browser and helpers).
+/// They belong to the game, so they are not counted as "other programs".
+pub fn is_fivem_program(name: &str) -> bool {
+    name.get(..5).is_some_and(|start| start.eq_ignore_ascii_case("fivem"))
+}
+
+/// Processor use per program over the last few readings, so the list of the
+/// busiest programs covers the same seconds as the "other programs" total.
+pub struct ProgramWindow(VecDeque<HashMap<String, (String, f32)>>);
+
+impl ProgramWindow {
+    pub const fn new() -> Self { Self(VecDeque::new()) }
+
+    /// One reading: (program name, processor cores) for each process.
+    /// Processes of the same program are added together.
+    pub fn push(&mut self, processes: &[(&str, f64)]) {
+        let mut reading: HashMap<String, (String, f32)> = HashMap::new();
+        for (name, cores) in processes {
+            if name.is_empty() { continue; }
+            let entry = reading.entry(name.to_ascii_lowercase()).or_insert_with(|| ((*name).to_string(), 0.0));
+            entry.1 += *cores as f32;
+        }
+        if self.0.len() >= WINDOW { self.0.pop_front(); }
+        self.0.push_back(reading);
+    }
+
+    /// The busiest programs first, averaged over the readings kept. Programs
+    /// under a twentieth of a core are left out.
+    pub fn top(&self, limit: usize) -> Vec<(String, f32)> {
+        if self.0.is_empty() { return Vec::new(); }
+        let mut totals: HashMap<&str, (&str, f32)> = HashMap::new();
+        for reading in &self.0 {
+            for (key, (name, cores)) in reading {
+                totals.entry(key.as_str()).or_insert((name.as_str(), 0.0)).1 += *cores;
+            }
+        }
+        let readings = self.0.len() as f32;
+        let mut list: Vec<(String, f32)> = totals.into_values()
+            .map(|(name, cores)| (name.to_string(), cores / readings))
+            .filter(|(_, cores)| *cores >= 0.05)
+            .collect();
+        list.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(&b.0)));
+        list.truncate(limit);
+        list
+    }
+}
+
+/// "chrome.exe (2.1), Discord.exe (0.6)": each program with the processor cores it uses.
+pub fn program_list(programs: &[(String, f32)]) -> String {
+    programs.iter().map(|(name, cores)| format!("{name} ({cores:.1})")).collect::<Vec<_>>().join(", ")
+}
+
 // ─── RAM relief ───────────────────────────────────────────────────────────────
 
 /// Free RAM below which idle background apps are moved out of RAM: one eighth
@@ -341,7 +395,7 @@ pub struct Reading {
     pub busiest_thread_pct: Option<f32>,
     pub hard_faults_per_sec: Option<f32>,
     pub other_cores: Option<f32>,
-    /// Program using the most processor time besides the game.
+    /// Programs using the most processor time besides the game, with the cores each uses.
     pub other_top: String,
     pub logical_processors: u32,
     pub gpu_load_pct: Option<f32>,
@@ -581,6 +635,28 @@ mod tests {
         assert!(!relief_due(0, 0, None, 0));
     }
 
+    #[test]
+    fn busiest_programs_are_added_by_name_and_averaged() {
+        let mut window = ProgramWindow::new();
+        assert!(window.top(3).is_empty());
+        window.push(&[("chrome.exe", 1.0), ("Chrome.exe", 0.5), ("dwm.exe", 0.2), ("quiet.exe", 0.01), ("", 3.0)]);
+        window.push(&[("chrome.exe", 0.5), ("Discord.exe", 0.4)]);
+        let top = window.top(3);
+        // chrome 1.5 then 0.5, Discord 0 then 0.4, dwm 0.2 then 0; averaged over both readings.
+        assert_eq!(program_list(&top), "chrome.exe (1.0), Discord.exe (0.2), dwm.exe (0.1)");
+        assert_eq!(window.top(1).len(), 1);
+        // Only the last few readings count.
+        for _ in 0..WINDOW { window.push(&[("obs64.exe", 2.0)]); }
+        assert_eq!(program_list(&window.top(3)), "obs64.exe (2.0)");
+
+        assert!(is_fivem_program("FiveM_ChromeBrowser"));
+        assert!(is_fivem_program("fivem.exe"));
+        assert!(is_fivem_program("FiveM_b3258_GTAProcess.exe"));
+        assert!(!is_fivem_program("five.exe"));
+        assert!(!is_fivem_program("chrome.exe"));
+        assert!(!is_fivem_program(""));
+    }
+
     fn healthy() -> Reading {
         Reading {
             samples: 5, ram_total: 16 * GIB, ram_available: 5 * GIB, game_ram: 8 * GIB,
@@ -614,6 +690,8 @@ mod tests {
         let busy = verdict(&Reading { other_cores: Some(5.2), other_top: "MsMpEng.exe".into(), ..healthy() });
         assert_eq!(busy.health, "cpu_busy");
         assert_eq!(busy.detail, "5.2 of 20 processor threads are busy with other programs, mostly MsMpEng.exe.");
+        let named = verdict(&Reading { other_cores: Some(6.8), other_top: "chrome.exe (3.1), Code.exe (1.2)".into(), logical_processors: 16, ..healthy() });
+        assert_eq!(named.detail, "6.8 of 16 processor threads are busy with other programs, mostly chrome.exe (3.1), Code.exe (1.2).");
         assert_eq!(verdict(&Reading { other_cores: Some(1.6), logical_processors: 6, ..healthy() }).health, "cpu_busy");
         assert_eq!(verdict(&Reading { other_cores: None, ..healthy() }).detail, "5.0 GB of RAM free.");
         // Free RAM unreadable: no verdict is made up.
