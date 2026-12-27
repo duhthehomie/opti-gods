@@ -4,7 +4,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { db, pool } from "../server/db";
 import { storage } from "../server/storage";
 import { nativeTweakTickets, performanceTweakAllowance, users } from "../shared/schema";
-import { selectBestInstantTweaks } from "../shared/native-tweak-ids";
+import { FREE_NATIVE_TWEAK_LIMIT, selectBestInstantTweaks } from "../shared/native-tweak-ids";
 
 async function cleanup(userId: string) {
   await db.delete(nativeTweakTickets).where(eq(nativeTweakTickets.discordUserId, userId));
@@ -43,9 +43,9 @@ async function main() {
       { discordId: reconcileUserId, username: "allowance-reconcile-test" },
     ]);
 
-    // Model 16 simultaneous clicks for 16 distinct eligible actions. The
-    // storage layer is the authoritative quota boundary used by the API.
-    const attempts = Array.from({ length: 16 }, (_, index) => ({
+    // Exceed the configured active-tweak quota by one simultaneous request.
+    // The storage layer is the authoritative quota boundary used by the API.
+    const attempts = Array.from({ length: FREE_NATIVE_TWEAK_LIMIT + 1 }, (_, index) => ({
       tweakId: `ConcurrencyTweak${index + 1}`,
       key: randomUUID().replaceAll("-", ""),
     }));
@@ -64,8 +64,8 @@ async function main() {
     if (accepted.length !== 15) {
       console.error(rejected.map(result => String((result as PromiseRejectedResult).reason)));
     }
-    assert.equal(accepted.length, 15, "exactly 15 simultaneous unique requests must be accepted");
-    assert.equal(rejected.length, 1, "the 16th simultaneous unique request must be rejected");
+    assert.equal(accepted.length, FREE_NATIVE_TWEAK_LIMIT, `exactly ${FREE_NATIVE_TWEAK_LIMIT} simultaneous unique requests must be accepted`);
+    assert.equal(rejected.length, 1, `the request above the ${FREE_NATIVE_TWEAK_LIMIT}-tweak limit must be rejected`);
     assert.match(String((rejected[0] as PromiseRejectedResult).reason), /FREE_ALLOWANCE_EXHAUSTED/);
 
     // Simulate the trusted native executor consuming and successfully
@@ -73,7 +73,7 @@ async function main() {
     const consumed = await Promise.all(
       accepted.map(({ ticket, tweakId }) => storage.consumeNativeTweakTicket(userId, ticket, tweakId)),
     );
-    assert.ok(consumed.every(Boolean), "all 15 reserved tickets must consume exactly once");
+    assert.ok(consumed.every(Boolean), "all reserved tickets must consume exactly once");
 
     const finalized = await Promise.all(
       accepted.map(({ ticket }, index) =>
@@ -89,22 +89,22 @@ async function main() {
     assert.ok(finalized.every(result => result.ok && result.status === "success"));
 
     const status = await storage.getPerformanceAllowance(userId);
-    assert.deepEqual(status, { used: 15, remaining: 0 });
+    assert.deepEqual(status, { used: FREE_NATIVE_TWEAK_LIMIT, remaining: 0 });
 
     await assert.rejects(
       storage.authorizeNativeTweakTicket(
         userId,
-        "ConcurrencyTweak17",
+        "ConcurrencyOverflowTweak",
         randomUUID().replaceAll("-", ""),
         true,
       ),
       /FREE_ALLOWANCE_EXHAUSTED/,
     );
     assert.equal(await storage.releasePerformanceTweak(userId, accepted[0]!.tweakId), true);
-    assert.deepEqual(await storage.getPerformanceAllowance(userId), { used: 14, remaining: 1 });
+    assert.deepEqual(await storage.getPerformanceAllowance(userId), { used: FREE_NATIVE_TWEAK_LIMIT - 1, remaining: 1 });
     const reusable = await storage.authorizeNativeTweakTicket(
       userId,
-      "ConcurrencyTweak17",
+      "ConcurrencyOverflowTweak",
       randomUUID().replaceAll("-", ""),
       true,
     );
@@ -124,7 +124,7 @@ async function main() {
       ),
     );
     assert.equal(new Set(duplicates.map(result => result.ticket)).size, 1);
-    assert.deepEqual(await storage.getPerformanceAllowance(duplicateUserId), { used: 1, remaining: 14 });
+    assert.deepEqual(await storage.getPerformanceAllowance(duplicateUserId), { used: 1, remaining: FREE_NATIVE_TWEAK_LIMIT - 1 });
 
     // Expiry cleanup and consumption share the account lock. Even with an
     // artificially stale reservation, exactly one operation wins: cleanup
@@ -145,13 +145,13 @@ async function main() {
     ]);
     void cleanupResult;
     if (cleanupConsume) {
-      assert.deepEqual(await storage.getPerformanceAllowance(lifecycleUserId), { used: 1, remaining: 14 });
+      assert.deepEqual(await storage.getPerformanceAllowance(lifecycleUserId), { used: 1, remaining: FREE_NATIVE_TWEAK_LIMIT - 1 });
       const protectedResult = await storage.finalizeNativeTweakTicket(
         lifecycleUserId, cleanupTicket.ticket, cleanupConsume.resultSecret, true, "CleanupRaceTweak",
       );
       assert.deepEqual(protectedResult, { ok: true, status: "success" });
     } else {
-      assert.deepEqual(await storage.getPerformanceAllowance(lifecycleUserId), { used: 0, remaining: 15 });
+      assert.deepEqual(await storage.getPerformanceAllowance(lifecycleUserId), { used: 0, remaining: FREE_NATIVE_TWEAK_LIMIT });
     }
 
     // Once consume marks execution begun, cancellation must not release the
@@ -173,25 +173,25 @@ async function main() {
       true,
     );
 
-    // Detector-confirmed Best 15 entries must reconcile into the same
-    // server-authoritative ledger even though native execution was skipped.
-    const confirmedIds = Array.from({ length: 15 }, (_, index) => `ConfirmedTweak${index + 1}`);
+    // Detector-confirmed entries reconcile into the same server-authoritative
+    // ledger even though native execution was skipped.
+    const confirmedIds = Array.from({ length: FREE_NATIVE_TWEAK_LIMIT }, (_, index) => `ConfirmedTweak${index + 1}`);
     const confirmedResults = await Promise.all(
       confirmedIds.map(id => storage.reconcileConfirmedPerformanceTweak(reconcileUserId, id)),
     );
-    assert.equal(confirmedResults.filter(result => result === "consumed").length, 15);
-    assert.deepEqual(await storage.getPerformanceAllowance(reconcileUserId), { used: 15, remaining: 0 });
+    assert.equal(confirmedResults.filter(result => result === "consumed").length, FREE_NATIVE_TWEAK_LIMIT);
+    assert.deepEqual(await storage.getPerformanceAllowance(reconcileUserId), { used: FREE_NATIVE_TWEAK_LIMIT, remaining: 0 });
     assert.equal(
-      await storage.reconcileConfirmedPerformanceTweak(reconcileUserId, "ConfirmedTweak16"),
+      await storage.reconcileConfirmedPerformanceTweak(reconcileUserId, `ConfirmedTweak${FREE_NATIVE_TWEAK_LIMIT + 1}`),
       "full",
     );
     assert.equal(await storage.releasePerformanceTweak(reconcileUserId, confirmedIds[0]!), true);
-    assert.deepEqual(await storage.getPerformanceAllowance(reconcileUserId), { used: 14, remaining: 1 });
+    assert.deepEqual(await storage.getPerformanceAllowance(reconcileUserId), { used: FREE_NATIVE_TWEAK_LIMIT - 1, remaining: 1 });
     assert.equal(
-      await storage.reconcileConfirmedPerformanceTweak(reconcileUserId, "ConfirmedTweak16"),
+      await storage.reconcileConfirmedPerformanceTweak(reconcileUserId, `ConfirmedTweak${FREE_NATIVE_TWEAK_LIMIT + 1}`),
       "consumed",
     );
-    assert.deepEqual(await storage.getPerformanceAllowance(reconcileUserId), { used: 15, remaining: 0 });
+    assert.deepEqual(await storage.getPerformanceAllowance(reconcileUserId), { used: FREE_NATIVE_TWEAK_LIMIT, remaining: 0 });
 
     // Competing success/failure reports are one-shot. Repeating the winning
     // result is idempotent; the opposite result can never overwrite it.
@@ -229,14 +229,14 @@ async function main() {
       { ok: false, status: winner },
     );
 
-    console.log("PASS: 16 simultaneous unique clicks accepted exactly 15 and rejected 1.");
-    console.log("PASS: successful finalization filled exactly 15 active free slots.");
+    console.log(`PASS: ${FREE_NATIVE_TWEAK_LIMIT + 1} simultaneous unique clicks accepted exactly ${FREE_NATIVE_TWEAK_LIMIT} and rejected 1.`);
+    console.log(`PASS: successful finalization filled exactly ${FREE_NATIVE_TWEAK_LIMIT} active free slots.`);
     console.log("PASS: 15 duplicate simultaneous clicks produced one ticket and one reservation.");
     console.log("PASS: cleanup and consumption cannot invalidate a begun execution.");
     console.log("PASS: cancellation cannot release a begun execution.");
     console.log("PASS: finalization is one-shot and repeated winning results are idempotent.");
     console.log("PASS: Undo releases an active slot for a different tweak.");
-    console.log("PASS: detector-confirmed Best 15 entries fill the ledger and Undo makes one slot reusable.");
+    console.log("PASS: detector-confirmed entries fill the active allowance and Undo makes one slot reusable.");
   } finally {
     await cleanup(userId);
     await cleanup(duplicateUserId);

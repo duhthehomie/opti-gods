@@ -186,6 +186,8 @@ pub fn run() {
             commands::task_manager::kill_app,
             commands::task_manager::disable_startup_app,
             commands::task_manager::get_startup_value,
+            commands::process_reducer::scan_process_reducer,
+            commands::process_reducer::request_process_close,
             commands::game_detection::detect_installed_games,
             commands::gaming_mode::gaming_mode_status,
             commands::gaming_mode::foreground_app,

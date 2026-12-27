@@ -110,7 +110,6 @@ const CATEGORIES: AppCategory[] = [
       { id: "tm_teams",       name: "Microsoft Teams",   processName: "Teams.exe",      startupKey: "Teams",                     description: "Teams runs 4-8 processes at idle, 300-500MB RAM. Kill before gaming.", impact: "HIGH", recommended: true, relatedProcesses: ["ms-teams.exe", "TeamsMeetingAddin.exe"] },
       { id: "tm_slack",       name: "Slack",             processName: "slack.exe",      startupKey: "com.squirrel.slack.slack",  description: "Electron app with GPU compositor. 200-400MB RAM at idle.", impact: "MED", recommended: true, relatedProcesses: ["slack-helper.exe"] },
       { id: "tm_zoom",        name: "Zoom",              processName: "Zoom.exe",       startupKey: "Zoom",                      description: "Background helper and crash monitor run even when not in a call.", impact: "LOW", recommended: true, relatedProcesses: ["ZoomNotus.exe", "Zoom_launcher.exe"] },
-      { id: "tm_teamviewer",  name: "TeamViewer",        processName: "TeamViewer.exe", startupKey: "TeamViewer",                description: "Maintains a remote access connection. Not needed during gaming.", impact: "LOW", recommended: true, relatedProcesses: ["TeamViewer_Service.exe"] },
     ],
   },
   {
@@ -150,7 +149,6 @@ const CATEGORIES: AppCategory[] = [
       { id: "tm_yourphone",    name: "Phone Link",            processName: "YourPhone.exe",       startupKey: "YourPhone",           description: "Phone sync daemon runs constantly. 80-120MB RAM at idle.", impact: "LOW", recommended: true, relatedProcesses: ["PhoneExperienceHost.exe"] },
       { id: "tm_xbox_app",     name: "Xbox App / Game Pass",  processName: "XboxPcApp.exe",       startupKey: "Microsoft.Xbox",      description: "Game Pass overlay + Xbox services. Not needed unless you use Game Pass.", impact: "MED", recommended: true, relatedProcesses: ["GamingServices.exe", "GamingServicesNet.exe"] },
       { id: "tm_searchindex",  name: "Windows Search Indexer",processName: "SearchIndexer.exe",              description: "Disk I/O spikes while indexing. Safe to kill before gaming — will restart.", impact: "HIGH", recommended: true, relatedProcesses: ["SearchFilterHost.exe", "SearchProtocolHost.exe"] },
-      { id: "tm_wuapihost",    name: "Windows Update Agent", processName: "wuapihost.exe",                description: "Background update downloader. Often active at bad times.", impact: "MED", recommended: true, relatedProcesses: ["usocoreworker.exe", "waasmedicagent.exe"] },
     ],
   },
   {
@@ -196,8 +194,7 @@ const DEBLOAT_BG_PROCESSES = new Set([
   // Rockstar
   "rockstarservice.exe", "rsganalyticsservice.exe",
   // Windows telemetry / bloat
-  "compattelrunner.exe", "musnotification.exe", "wuapihost.exe",
-  "usocoreworker.exe", "waasmedicagent.exe", "sihclient.exe",
+  "compattelrunner.exe", "musnotification.exe",
   "wsappx.exe", "wlidsvc.exe",
   // NVIDIA extras (not the driver itself)
   "nvspcaps64.exe", "nvsphelper64.exe", "nvcontainer.exe", "nvsync.exe",
@@ -1029,7 +1026,7 @@ export default function TaskManagerPage() {
               <motion.section initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.25 }}>
                 <div className="flex items-center gap-2 mb-2 px-1">
                   <List className="w-4 h-4 text-zinc-500" />
-                  <h2 className="text-sm font-bold uppercase tracking-wider text-zinc-500">Safe Background Process Types</h2>
+                  <h2 className="text-sm font-bold uppercase tracking-wider text-zinc-500">Other Background Processes</h2>
                   <span className="text-[10px] text-zinc-600">{bgProcesses.length} types · {totalProcessInstances} scanned instances</span>
                 </div>
 
@@ -1037,7 +1034,7 @@ export default function TaskManagerPage() {
                 <div className="mb-3 rounded-lg border border-emerald-500/15 bg-emerald-500/5 px-3 py-2 flex items-start gap-2">
                   <Shield className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
                   <p className="text-[11px] text-zinc-400 leading-relaxed">
-                    Windows Task Manager counts every process instance. Opti Gods groups duplicate executables and filters protected Windows services, so this list is intentionally smaller. Only entries marked <span className="text-emerald-400 font-semibold">Safe to Kill</span> can be closed here.
+                    This older view groups duplicate executables. Use Process Reducer to review each PID, its RAM use, and file path before closing it. Windows update, security, driver, game, and remote-support processes are protected.
                   </p>
                 </div>
 
@@ -1091,21 +1088,11 @@ export default function TaskManagerPage() {
                             <span className="text-[10px] text-zinc-700 font-mono hidden sm:block">PID {proc.pid}</span>
                             {proc.can_kill ? (
                               <button
-                                data-testid={`button-kill-bg-${key}`}
-                                onClick={() => handleKillBgProcess(proc.name)}
-                                disabled={isKillPending || isKillDone}
-                                className={cn(
-                                  "px-2 py-1 rounded text-[9px] font-bold uppercase tracking-wider border transition-all flex items-center gap-1 whitespace-nowrap",
-                                  isKillDone
-                                    ? "bg-emerald-600/20 border-emerald-500/30 text-emerald-400 cursor-default"
-                                    : isKillPending
-                                    ? "bg-zinc-800 border-zinc-700 text-zinc-500 cursor-wait"
-                                    : "bg-emerald-600/80 border-emerald-500/60 text-white hover:bg-emerald-600 shadow-sm shadow-emerald-600/20"
-                                )}
+                                data-testid={`button-review-bg-${key}`}
+                                onClick={() => { window.location.href = "/process-reducer"; }}
+                                className="px-2 py-1 rounded text-[9px] font-bold uppercase tracking-wider border border-red-500/30 bg-red-500/10 text-red-300 hover:bg-red-500/20 transition-all whitespace-nowrap"
                               >
-                                {isKillPending ? <Loader2 className="w-2 h-2 animate-spin" />
-                                : isKillDone   ? "✓ Killed"
-                                : <><Zap className="w-2 h-2" /> Safe to Kill</>}
+                                Review by PID
                               </button>
                             ) : (
                               <span className="text-[9px] font-bold px-2 py-1 rounded border border-red-500/30 bg-red-500/10 text-red-400 flex items-center gap-1 whitespace-nowrap">

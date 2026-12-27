@@ -22,6 +22,7 @@ pub mod performance;
 pub mod actions;
 pub mod misc;
 pub mod process_lasso;
+pub mod process_reducer;
 pub mod power;
 pub mod restore;
 pub mod splash;

@@ -143,6 +143,7 @@ const GetCode        = lazy(() => import("@/pages/get-code"));
 const PaymentSuccess = lazy(() => import("@/pages/payment-success"));
 const PaymentCancel  = lazy(() => import("@/pages/payment-cancel"));
 const ProcessesPage  = lazy(() => import("@/pages/processes"));
+const ProcessReducerPage = lazy(() => import("@/pages/process-reducer"));
 const HelpPage       = lazy(() => import("@/pages/help"));
 const TaskManagerPage    = lazy(() => import("@/pages/task-manager"));
 const FivemGraphicsPage  = lazy(() => import("@/pages/fivem-graphics"));
@@ -285,6 +286,7 @@ function Router() {
         <Route path="/game-detection" component={GameProfilesPage} />
         <Route path="/game-profiles/:slug" component={GameProfilesPage} />
         <Route path="/processes" component={ProcessesPage} />
+        <Route path="/process-reducer" component={ProcessReducerPage} />
         <Route path="/help" component={HelpPage} />
         <Route path="/support" component={HelpPage} />
         <Route path="/updates" component={UpdatesPage} />

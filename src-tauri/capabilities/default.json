@@ -58,6 +58,7 @@
     "allow-open-msi-utility",
     "allow-import-nvidia-preset",
     "allow-scan-task-manager",
+    "allow-process-reducer",
     "allow-detect-installed-games",
     "allow-kill-app",
     "allow-disable-startup-app",

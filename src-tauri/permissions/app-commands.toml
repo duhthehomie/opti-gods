@@ -179,6 +179,11 @@ description = "Scan running processes and startup entries."
 commands.allow = ["scan_task_manager"]
 
 [[permission]]
+identifier = "allow-process-reducer"
+description = "Read process details and request a non-forced close for a verified process."
+commands.allow = ["scan_process_reducer", "request_process_close"]
+
+[[permission]]
 identifier = "allow-detect-installed-games"
 description = "Discover supported installed games from trusted native sources."
 commands.allow = ["detect_installed_games"]
@@ -301,6 +306,7 @@ permissions = [
    "allow-open-msi-utility",
    "allow-import-nvidia-preset",
   "allow-scan-task-manager",
+  "allow-process-reducer",
   "allow-kill-app",
   "allow-disable-startup-app",
   "allow-get-startup-value",

@@ -40,6 +40,7 @@ type NavItem = {
   { title: "Dashboard", url: "/dashboard", icon: Home },
   { title: "AI Optimize", url: "/ai-optimize", icon: ScanLine },
   { title: "Tweaks", url: "/tweaks", icon: Settings2 },
+  { title: "Process Reducer", url: "/process-reducer", icon: Cpu },
   { title: "Applied Tweaks", url: "/applied-tweaks", icon: Undo2 },
   { title: "Power Plans", url: "/power-plans", icon: BatteryCharging },
   { title: "Game Profiles", url: "/game-profiles", icon: Library },

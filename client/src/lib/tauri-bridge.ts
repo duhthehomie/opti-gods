@@ -1125,6 +1125,45 @@ export interface NativeActionResult {
   message: string;
 }
 
+export interface ProcessReducerItem {
+  name: string;
+  pid: number;
+  working_set_bytes: number;
+  image_path: string | null;
+  foreground: boolean;
+  can_close: boolean;
+  recommended: boolean;
+  classification: string;
+  reason: string;
+}
+
+export interface ProcessReducerSnapshot {
+  processes: ProcessReducerItem[];
+  available_physical_bytes: number;
+  total_physical_bytes: number;
+}
+
+export async function scanProcessReducer(): Promise<ProcessReducerSnapshot> {
+  return invoke<ProcessReducerSnapshot>("scan_process_reducer");
+}
+
+export async function requestProcessClose(process: ProcessReducerItem): Promise<NativeActionResult> {
+  if (!process.image_path) {
+    return {
+      ok: false,
+      message: "The executable path is unavailable; this process cannot be safely verified.",
+      requires_reboot: false,
+    };
+  }
+  return invoke<NativeActionResult>("request_process_close", {
+    args: {
+      pid: process.pid,
+      process_name: process.name,
+      expected_image_path: process.image_path,
+    },
+  });
+}
+
 /**
  * Scan the system for running processes and startup entries matching the
  * supplied maps. Returns two lists of matching app IDs.
