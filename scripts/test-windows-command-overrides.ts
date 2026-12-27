@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { buildSafePreset, MANUAL_ONLY_TWEAK_IDS } from "../shared/preset-builder";
+import { buildSafePreset, FORBIDDEN_AUTO_TWEAKS, MANUAL_ONLY_TWEAK_IDS, RETIRED_TWEAK_IDS } from "../shared/preset-builder";
 import { NATIVE_TWEAK_ID_SET } from "../shared/native-tweak-ids";
 import { TWEAK_REGISTRY } from "../client/src/lib/tweak-registry";
 import { buildSafeWindowsCommandOverride } from "../server/windows-tweak-commands";
@@ -51,6 +51,7 @@ assert.match(lowRam, /if \(\$ramGB -ge 32\) \{ throw "Not for this system:/);
 assert.match(lowRam, /Set-Service -Name 'SysMain' -StartupType Automatic/);
 assert.match(lowRam, /Enable-MMAgent -MemoryCompression/);
 assert.doesNotMatch(lowRam, /Disable-MMAgent/);
+assert.ok(isPermanentSkipMessage(asReported("[SKIP] This network adapter does not have this setting; Windows did not change it. No success was recorded.")), "unsupported LSO must leave the score instead of remaining a failure");
 assert.match(lowRam, /HKCU:\\Software\\OptiGods\\MemoryUndo/);
 // The result is read back from Windows, and a refused change puts the service back.
 assert.match(lowRam, /Windows did not keep the change/);
@@ -72,20 +73,50 @@ const compressionOffIds = [
   "DisableMemoryCompression", "MemDisableCompression", "FiveMDisableMemCompression", "DisableMMAgentMemoryCompression",
   "MemDisableSuperfetch", "ServiceSysMain", "ProcSvc_SysMain", "IGpu_DisableSysMain",
 ];
+const retiredSysMainPrefetchIds = [
+  "DisablePrefetch", "MemDisableSuperfetch", "ServiceSysMain", "ProcSvc_SysMain", "IGpu_DisableSysMain",
+];
 const sixteenGbPc = { gpuVendor: "nvidia", gpuName: "GeForce RTX 5060", cpuBrand: "intel", cpuLabel: "Core i5-14400F", cpuCores: 10, osVersion: "win11" } as const;
 const sixteenGbPreset = buildSafePreset({ ...sixteenGbPc, ramGB: 16 }, "fps", ["DisableMemoryCompression", "MemDisableCompression"]);
 assert.ok(sixteenGbPreset.core.includes("MemLowRamCompression"), "a 16 GB PC gets the low-RAM compression tweak");
 for (const id of compressionOffIds) {
   assert.ok(!sixteenGbPreset.core.includes(id) && !sixteenGbPreset.expert.includes(id), `${id} is not for a 16 GB PC`);
 }
-for (const id of ["DisableMemoryCompression", "MemDisableCompression", "MemDisableSuperfetch", "ServiceSysMain", "ProcSvc_SysMain"]) {
+for (const id of ["DisableMemoryCompression", "MemDisableCompression"]) {
   assert.match(sixteenGbPreset.blocked.find(row => row.id === id)?.reason ?? "", /^Not for this PC — it has 16 GB of RAM/, `${id} must say why it is left out`);
+}
+for (const id of retiredSysMainPrefetchIds) {
+  assert.ok(!sixteenGbPreset.core.includes(id) && !sixteenGbPreset.expert.includes(id), `${id} stays retired on a 16 GB PC`);
 }
 const thirtyTwoGbPreset = buildSafePreset({ ...sixteenGbPc, ramGB: 32 }, "fps");
 assert.ok(!thirtyTwoGbPreset.core.includes("MemLowRamCompression"), "32 GB and more: the low-RAM tweak is left out");
-assert.ok(thirtyTwoGbPreset.core.includes("MemDisableSuperfetch"), "32 GB and more keeps the existing SysMain tweak");
+for (const id of retiredSysMainPrefetchIds) {
+  assert.ok(!thirtyTwoGbPreset.core.includes(id) && !thirtyTwoGbPreset.expert.includes(id), `${id} stays retired at 32 GB too`);
+}
+assert.ok(RETIRED_TWEAK_IDS.has("DisablePrefetch"), "Prefetch changes are retired");
+assert.ok(!NATIVE_TWEAK_ID_SET.has("DisablePrefetch"), "the Windows executor no longer accepts the retired Prefetch action");
+for (const id of retiredSysMainPrefetchIds) {
+  assert.ok(RETIRED_TWEAK_IDS.has(id), `${id} is globally retired`);
+}
+const retiredOptInPreset = buildSafePreset({ ...sixteenGbPc, ramGB: 32 }, "fps", retiredSysMainPrefetchIds);
+for (const id of retiredSysMainPrefetchIds) {
+  assert.ok(!retiredOptInPreset.core.includes(id) && !retiredOptInPreset.expert.includes(id), `${id} cannot be restored through explicit opt-in`);
+  assert.match(retiredOptInPreset.blocked.find(row => row.id === id)?.reason ?? "", /^retired/);
+}
+const routesSource = readFileSync(new URL("../server/routes.ts", import.meta.url), "utf8");
+for (const id of retiredSysMainPrefetchIds) {
+  assert.doesNotMatch(routesSource, new RegExp(`^\\s*${id}:`, "m"), `${id} has no generated PowerShell action`);
+}
+assert.doesNotMatch(routesSource.match(/ProcSvc_ApplyAll:\s*`([^`]*)`/)?.[1] ?? "", /SysMain/, "Apply All must leave SysMain unchanged");
+const processOptimizerServices = routesSource.match(/\$allServices\s*=\s*@\(([\s\S]*?)\n\)/)?.[1] ?? "";
+assert.doesNotMatch(processOptimizerServices, /SysMain/, "the process optimizer must not stop or change SysMain");
+const largePageHeapAction = routesSource.match(/RegistryLargePageHeap:\s*`([^`]*)`/)?.[1] ?? "";
+assert.doesNotMatch(largePageHeapAction, /PrefetchParameters|EnablePrefetcher|EnableSuperfetch/, "the cache-hint action must not write Prefetch settings");
 const unknownRamPreset = buildSafePreset(sixteenGbPc, "fps");
 assert.ok(!unknownRamPreset.core.includes("MemLowRamCompression"), "RAM size unknown: the low-RAM tweak is left out");
+for (const dnsId of ["NetDNSGoogle", "NetDNSQuad9"]) {
+  assert.ok(!unknownRamPreset.core.includes(dnsId) && !unknownRamPreset.expert.includes(dnsId), `${dnsId} remains a manual DNS choice`);
+}
 
 const ryzen = buildSafeWindowsCommandOverride("FiveM3500PerfPlan");
     assert.ok(ryzen);

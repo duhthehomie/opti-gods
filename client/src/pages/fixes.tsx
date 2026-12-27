@@ -506,6 +506,17 @@ export default function Fixes() {
     }
   };
 
+  const restoreFiveMCheckEssentials = () => {
+    if (!isNative()) {
+      toast({
+        title: "Open the Windows app",
+        description: "This restore runs inside Opti Gods and does not create a .bat file.",
+      });
+      return;
+    }
+    void restoreInApp(["memory", "services"]);
+  };
+
   return (
     <AppLayout>
       <div className="space-y-3 w-full pb-10">
@@ -929,6 +940,33 @@ export default function Fixes() {
             </p>
           </div>
         </motion.div>
+
+        <section className="rounded-xl border border-cyan-500/30 bg-cyan-950/20 p-4 flex flex-wrap items-center gap-4">
+          <div className="w-10 h-10 rounded-lg bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center shrink-0">
+            <RotateCcw className="w-5 h-5 text-cyan-400" />
+          </div>
+          <div className="flex-1 min-w-[220px]">
+            <p className="text-sm font-bold text-white">FiveM PC Check Restore</p>
+            <p className="text-xs text-zinc-400 leading-snug mt-0.5">
+              Restores the Memory and Windows Services defaults, including SysMain, Prefetch/Superfetch,
+              Memory Compression, automatic pagefile, Windows Search, Windows Update, and Defender.
+              It does not change GPU, network, boot, or game files. Server checks vary, so this cannot guarantee a pass.
+            </p>
+          </div>
+          <Button
+            data-testid="button-fivem-pc-check-restore"
+            onClick={restoreFiveMCheckEssentials}
+            disabled={!isNative() || restoring || nativeAction === "restore"}
+            className="bg-cyan-700 hover:bg-cyan-600 text-white shrink-0"
+          >
+            <Settings2 className="w-4 h-4 mr-2" />
+            {restoring || nativeAction === "restore"
+              ? "Restoring…"
+              : isNative()
+                ? "Run PC Check Restore"
+                : "Open Windows App to Restore"}
+          </Button>
+        </section>
 
         {/* Select all / none bar */}
         <div className="flex items-center justify-between px-1">

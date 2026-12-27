@@ -229,14 +229,6 @@ const BACKGROUND_SERVICES: ServiceTweak[] = [
     recommended: true,
   },
   {
-    id: "ProcSvc_SysMain",
-    title: "SysMain — Superfetch / Prefetch",
-    desc: "Pre-loads frequently used apps into RAM. Useful on HDDs, wasteful on NVMe/SSD systems. Set Manual if you have SSD + 16GB+ RAM.",
-    impact: "HIGH",
-    recommended: true,
-    badge: "16GB+ SSD",
-  },
-  {
     id: "ProcSvc_RemoteReg",
     title: "RemoteRegistry — Remote Registry",
     desc: "Allows remote editing of this PC's registry over the network. Security risk — no home user needs this.",

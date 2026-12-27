@@ -167,7 +167,6 @@ Write-Output "[OK] Removed and verified $deleted cache files. $note Game files w
 const GAME_MODE = String.raw`
 $stage = 'DISCOVERY'
 $executables = @(Get-GameExecutables)
-if (-not $executables.Count) { throw 'No installed FiveM/GTA executable was found. Launch FiveM once, then retry while it is running.' }
 $bar = 'HKCU:\Software\Microsoft\GameBar'
 $gpu = 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'
 $entries = @(
@@ -222,7 +221,9 @@ foreach ($entry in $entries) {
 }
 $stage = 'REPORT'
 Save-ValidationReport 'WindowsGameModeAlignment' $details
-if (-not $changes.Count) {
+if (-not $executables.Count) {
+  Write-Output "[OK] Game Mode and capture settings are aligned and verified. No installed FiveM/GTA executable was detected; no per-game graphics preference was changed."
+} elseif (-not $changes.Count) {
   Write-Output "[OK] Already configured. Game Mode was on, Windows background capture was off, and all $($executables.Count) detected FiveM/GTA apps were set to High performance. No settings changed; no game files were touched."
 } else {
   $systemChanges = @($changes | Where-Object { $_.Path -ne $gpu }).Count

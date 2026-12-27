@@ -23,7 +23,7 @@ const ALL_IGPU_IDS = [
   "IGpu_DisableXboxGameBar","IGpu_DisableFullscreenOpt",
   "IGpu_UltimatePerformancePlan","IGpu_MaxProcessorState","IGpu_DisableCoreParking",
   "IGpu_GameModeOn","IGpu_SetTimerResolution","IGpu_NetworkThrottling",
-  "IGpu_DisableSysMain","IGpu_CloseBrowserGPU","IGpu_DisableDWMColorSpace",
+  "IGpu_CloseBrowserGPU","IGpu_DisableDWMColorSpace",
   "IGpu_DisableHAGSForIGpu",
   "IGpu_Intel_MaxFreq","IGpu_Intel_DisableFreqScaling",
   "IGpu_Intel_TDR","IGpu_Intel_PanelFitter","IGpu_Intel_QSVOff",
@@ -36,7 +36,7 @@ const AMD_RECOMMENDED = [
   "IGpu_DisableTransparency","IGpu_DisableAnimations",
   "IGpu_UltimatePerformancePlan","IGpu_MaxProcessorState","IGpu_DisableCoreParking",
   "IGpu_GameModeOn","IGpu_DisableHAGSForIGpu","IGpu_NetworkThrottling",
-  "IGpu_DisableSysMain","IGpu_DisableXboxGameBar","IGpu_SetTimerResolution",
+  "IGpu_DisableXboxGameBar","IGpu_SetTimerResolution",
 ];
 
 const INTEL_RECOMMENDED = [
@@ -44,7 +44,7 @@ const INTEL_RECOMMENDED = [
   "IGpu_Intel_PanelFitter","IGpu_Intel_QSVOff","IGpu_DisableTransparency",
   "IGpu_DisableAnimations","IGpu_UltimatePerformancePlan","IGpu_MaxProcessorState",
   "IGpu_DisableCoreParking","IGpu_GameModeOn","IGpu_NetworkThrottling",
-  "IGpu_DisableSysMain","IGpu_DisableXboxGameBar","IGpu_SetTimerResolution",
+  "IGpu_DisableXboxGameBar","IGpu_SetTimerResolution",
   "IGpu_DisableHAGSForIGpu",
 ];
 
@@ -203,13 +203,6 @@ const SYSTEM_TWEAKS: TweakDef[] = [
     id: "IGpu_DisableCoreParking",
     title: "Disable CPU Core Parking",
     desc: "Forces all 4 Ryzen 2200G cores to stay active. On iGPU systems, parked cores affect both CPU performance AND iGPU compute — the Vega 8's shader array shares scheduling resources with the CPU cores on the same die. Unparking all cores maximizes available compute bandwidth.",
-    badge: "RECOMMENDED",
-    impact: "HIGH",
-  },
-  {
-    id: "IGpu_DisableSysMain",
-    title: "Disable SysMain (Superfetch)",
-    desc: "SysMain pre-loads frequently-used application data into RAM to speed up launches. On systems with 8GB total RAM where the iGPU steals 512MB–2GB as VRAM, SysMain competes for the remaining RAM. Disabling it frees memory directly for the iGPU frame buffer and game assets.",
     badge: "RECOMMENDED",
     impact: "HIGH",
   },

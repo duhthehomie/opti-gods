@@ -403,6 +403,17 @@ test("HAGS is allowed on Windows 10 2004+ for RTX cards, not on older Windows 10
   assert.equal(isHardwareCompatible("EnableHAGS", { ...rtx, gpuName: "NVIDIA GeForce GTX 1650 SUPER" }).ok, false);
 });
 
+test("RTX 5060-specific tweaks exclude RTX 5070 and 5060 Ti models", () => {
+  const standard5060: PresetHardware = { gpuVendor: "nvidia", gpuName: "NVIDIA GeForce RTX 5060" };
+  for (const id of ["FiveM5060VRAMBudget", "FiveM5060LowLatency", "FiveM5060EnableHAGS"]) {
+    assert.equal(isHardwareCompatible(id, standard5060).ok, true, `${id} should match the standard RTX 5060`);
+    assert.equal(isHardwareCompatible(id, { ...standard5060, gpuName: "NVIDIA GeForce RTX 5070" }).ok, false, `${id} must not match RTX 5070`);
+    assert.equal(isHardwareCompatible(id, { ...standard5060, gpuName: "NVIDIA GeForce RTX 5060 Ti 16GB" }).ok, false, `${id} must not match RTX 5060 Ti`);
+  }
+  const dnsChoices = buildSafePreset({ ...standard5060, ramGB: 32 }, "balanced");
+  assert.ok(!dnsChoices.core.includes("NetDNSGoogle") && !dnsChoices.core.includes("NetDNSQuad9"), "DNS providers must remain user-selected");
+});
+
 test("Intel 4th–8th generation power tweak skips newer and non-Intel CPUs", () => {
   const hw: PresetHardware = { gpuVendor: "nvidia", cpuBrand: "intel", cpuLabel: "Intel Core i7-14700KF" };
   assert.equal(isHardwareCompatible("IntelOldGenPowerOpt", hw).ok, false);

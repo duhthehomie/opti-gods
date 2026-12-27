@@ -65,6 +65,15 @@ export const FORBIDDEN_AUTO_TWEAKS = [
   "SetTimerResolution",
 ] as const;
 
+/** Removed actions that must never re-enter presets, including by explicit opt-in. */
+export const RETIRED_TWEAK_IDS: ReadonlySet<string> = new Set([
+  "DisablePrefetch",
+  "MemDisableSuperfetch",
+  "ServiceSysMain",
+  "ProcSvc_SysMain",
+  "IGpu_DisableSysMain",
+]);
+
 /**
  * Tweaks that need user understanding before applying. The AI generators must
  * NEVER auto-include these; they belong in `expert` only.
@@ -238,8 +247,8 @@ export function isHardwareCompatible(id: string, hw: PresetHardware): { ok: bool
   if (id === "FiveM2060VRAMBudget" && (!/\b(?:rtx|gtx)\s*2060\b/i.test(gpuName) || /2060\s*super/i.test(gpuName))) {
     return { ok: false, reason: "GTX/RTX 2060 6GB VRAM tweak skipped — this PC does not have a 6GB GeForce 2060." };
   }
-  if (id.startsWith("FiveM5060") && !/\brtx\s*50[6-9]\d\b/i.test(gpuName)) {
-    return { ok: false, reason: "RTX 5060-class tweak skipped — an RTX 5060 or higher RTX 50-series GPU was not detected." };
+  if (id.startsWith("FiveM5060") && (!/\brtx\s*5060\b/i.test(gpuName) || /\brtx\s*5060\s*ti\b/i.test(gpuName))) {
+    return { ok: false, reason: "This tweak is for the standard RTX 5060 8 GB model; a different GPU was detected." };
   }
   if (id === "NvidiaRTXVideoOff" && !/\brtx\b/i.test(gpuName)) {
     return { ok: false, reason: "RTX Video tweak skipped — RTX Video Super Resolution/HDR only exist on RTX GPUs." };
@@ -311,7 +320,7 @@ const UNIVERSAL_CORE: string[] = [
   "SysVisualBestPerf", "SysHibernateOff", "DisableFastStartup",
   "DisableWindowsError", "SetHighPerformancePlan", "DisableUSBSuspend",
   "DisableCoreParking", "DisableDynamicTick", "OptimizeRAMUsage",
-  "DisablePrefetch", "MemTrimStandbyList", "MemTrimOnMinimize",
+  "MemTrimStandbyList", "MemTrimOnMinimize",
   "NetDNSCloudflare", "NetDisableQoS", "NetInterruptModeration",
   "NetRSSQueues", "NetAdapterPowerSave",
   "ProcGPUSchedulerHigh", "PrivacyTelemetry", "PrivacyAdvertisingID",
@@ -329,7 +338,7 @@ const NET_EXTRA: string[] = [
 const MEMORY_EXTRA: string[] = [
   "MemFixedPagefile", "MemSystemCacheBoost", "MemSetWorkingSetSize",
   "MemDisableHeapTermination", "MemGPUOptimize", "EnableLargeSystemCache",
-  "MemGPUSchedulerTweak", "MemDisableKernelPaging", "MemDisableSuperfetch",
+  "MemGPUSchedulerTweak", "MemDisableKernelPaging",
   "MemLargePageSupport",
 ];
 
@@ -361,7 +370,7 @@ const SERVICE_SAFE: string[] = [
   "ServiceRetailDemo", "ServiceMapsBroker", "ServiceTrkWks",
   "ServiceLltdsvc", "ServiceAeLookupSvc", "ServiceWbioSrvc",
   "ServiceFDHost", "ServiceDusmSvc", "ServicePcaSvc",
-  "ServiceDPS", "ServiceSysMain", "ServiceRemoteReg",
+  "ServiceDPS", "ServiceRemoteReg",
   "ServiceTabletInput", "ServiceWerSvc",
   "ServicePrintSpooler",
 ];
@@ -508,11 +517,6 @@ const WINTITUS_TWEAKS: string[] = [
   "WinTitusRazerBlock",
 ];
 
-/** Extra network DNS options */
-const NET_DNS_EXTRA: string[] = [
-  "NetDNSGoogle", "NetDNSQuad9",
-];
-
 /** ProcSvc_ service batch tweaks */
 const PROCSVC_TWEAKS: string[] = [
   "ProcSvc_DiagTrack", "ProcSvc_WerSvc", "ProcSvc_DPS", "ProcSvc_DusmSvc",
@@ -523,7 +527,7 @@ const PROCSVC_TWEAKS: string[] = [
   "ProcSvc_MapsBroker", "ProcSvc_lfsvc", "ProcSvc_PhoneSvc",
   "ProcSvc_RetailDemo", "ProcSvc_WMPNet", "ProcSvc_TrkWks",
   "ProcSvc_W32Time", "ProcSvc_BITS",
-  "ProcSvc_SysMain", "ProcSvc_RemoteReg", "ProcSvc_OneSyncSvc",
+  "ProcSvc_RemoteReg", "ProcSvc_OneSyncSvc",
   "ProcSvc_CDPSvc", "ProcSvc_WpnService", "ProcSvc_cbdhsvc",
   "ProcSvc_dmwappushsvc", "ProcSvc_PushToInstall", "ProcSvc_AJRouter",
   "ProcSvc_SharedRealitySvc", "ProcSvc_icssvc", "ProcSvc_WFDSConMgr",
@@ -565,9 +569,9 @@ const AMD_RX9000: string[] = [
 const AMD_IGPU_EXTRA: string[] = [
   "IGpu_CloseBrowserGPU", "IGpu_DisableAnimations",
   "IGpu_DisableDWMColorSpace", "IGpu_DisableFullscreenOpt",
-  "IGpu_DisableHDR", "IGpu_DisableNightLight", "IGpu_DisableSysMain",
+  "IGpu_DisableHDR", "IGpu_DisableNightLight",
   "IGpu_DisableTransparency", "IGpu_DisableXboxGameBar",
-  "IGpu_SetTimerResolution", "IGpu_DisableSysMain",
+  "IGpu_SetTimerResolution",
 ];
 
 /** Intel Arrow Lake / lunar lake CPU extras */
@@ -752,7 +756,6 @@ export function buildSafePreset(
 
   // Universal category packs — safe for any Windows gaming PC
   NET_EXTRA.forEach(id => candidates.add(id));
-  NET_DNS_EXTRA.forEach(id => candidates.add(id));
   MEMORY_EXTRA.forEach(id => candidates.add(id));
   REGISTRY_SYSTEM.forEach(id => candidates.add(id));
   PRIVACY_EXTRA.forEach(id => candidates.add(id));
@@ -890,6 +893,13 @@ export function buildSafePreset(
   //    rejected — they must never reach `core`.
   const FORBIDDEN_LIST = FORBIDDEN_AUTO_TWEAKS as readonly string[];
   for (const optedId of Array.from(optIn)) {
+    if (RETIRED_TWEAK_IDS.has(optedId)) {
+      blocked.push({
+        id: optedId,
+        reason: "retired — Opti Gods no longer changes SysMain or Prefetch settings",
+      });
+      continue;
+    }
     if (MANUAL_ONLY_TWEAK_IDS.has(optedId)) {
       blocked.push({
         id: optedId,

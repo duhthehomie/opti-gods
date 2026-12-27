@@ -19,8 +19,8 @@ const GPU_TWEAKS = [
   "AmdOptimizeLatency", "AmdDisableULPS", "AmdMaxClockState", "AmdShaderCache",
 ];
 const MEMORY_TWEAKS = [
-  "DisableMemoryCompression", "DisablePrefetch", "OptimizeRAMUsage",
-  "MemDisableHeapTermination", "MemDisableSuperfetch",
+  "DisableMemoryCompression", "OptimizeRAMUsage",
+  "MemDisableHeapTermination",
 ];
 const NETWORK_TWEAKS = [
   "NetworkThrottling", "InputLagTCP", "DisableNagle", "SetDNSPriority",
@@ -31,7 +31,7 @@ const PROCESS_TWEAKS = [
   "ProcessAutoKillHung", "ProcessTrimWorkingSet",
 ];
 const SERVICE_TWEAKS = [
-  "ServiceDiagTrack", "ServiceSysMain",
+  "ServiceDiagTrack",
   "DebloatCortana", "DebloatOneDrive",
 ];
 

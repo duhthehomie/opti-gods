@@ -1603,7 +1603,6 @@ function AdminPresetGenerator({
         "MemDisableCompression",
         "MemTrimStandbyList",
         "ServiceDiagTrack",
-        "ServiceSysMain",
         "PrivacyTelemetry",
         "PrivacyAdvertisingID",
         "PrivacyLocationTracking"

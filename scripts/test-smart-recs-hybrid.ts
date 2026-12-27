@@ -105,6 +105,24 @@ test("NVIDIA overlay and capture controls are not automatic recommendations", ()
   }
 });
 
+test("RTX 5060-specific recommendations only appear for the standard 8 GB RTX 5060", () => {
+  for (const gpu of ["NVIDIA GeForce RTX 5070", "NVIDIA GeForce RTX 5060 Ti 16GB"]) {
+    const ids = computeSmartRecs(makeHw([gpu]), win11).ids;
+    assert.ok(!ids.has("FiveM5060VRAMBudget"), `${gpu} must not get the RTX 5060 VRAM-budget action`);
+    assert.ok(!ids.has("FiveM5060LowLatency"), `${gpu} must not get the RTX 5060 low-latency action`);
+  }
+  const standard5060 = computeSmartRecs(makeHw(["NVIDIA GeForce RTX 5060"]), win11).ids;
+  assert.ok(standard5060.has("FiveM5060VRAMBudget"));
+  assert.ok(standard5060.has("FiveM5060LowLatency"));
+});
+
+test("DNS alternatives stay manual while Cloudflare remains the default recommendation", () => {
+  const ids = computeSmartRecs(makeHw(["NVIDIA GeForce RTX 5060"]), win11).ids;
+  assert.ok(ids.has("NetDNSCloudflare"), "Cloudflare remains the default DNS recommendation");
+  assert.ok(!ids.has("NetDNSGoogle"), "Google DNS must stay user-selected");
+  assert.ok(!ids.has("NetDNSQuad9"), "Quad9 DNS must stay user-selected");
+});
+
 test("Hybrid laptop (Intel UHD + NVIDIA RTX 3060) yields BOTH Lap_NVIDIA_* and Lap_Intel_*", () => {
   const hw = makeHw(
     ["Intel(R) UHD Graphics 630", "NVIDIA GeForce RTX 3060 Laptop GPU"],

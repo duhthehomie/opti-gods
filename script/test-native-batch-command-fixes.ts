@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { buildNativeBatchCommandFix, guardAppxDebloatCommand } from "../server/native-batch-command-fixes";
 import { buildSingleTweakPowerShell } from "../server/native-script-delivery";
+import { isPermanentSkipMessage } from "../client/src/lib/not-applicable-tweaks";
 import { writeFileSync } from "node:fs";
 
 const fix = (id: string, original = "") => {
@@ -39,18 +40,27 @@ assert(appxGuard.endsWith("Remove-AppxPackage -ErrorAction Stop"));
 assert.equal(guardAppxDebloatCommand("UnknownAction", "Remove-AppxPackage"), "Remove-AppxPackage");
 assert(fix("PrivacyDiagFeedback").includes("Get-ItemPropertyValue"));
 assert(fix("DisablePowerThrottlingAdv").includes("New-Item -Path $p"));
-for (const id of ["FiveMDisableLSO", "NetDisableLargeSendOffload"]) {
+for (const id of ["FiveMDisableLSO", "CodDisableLSO", "NetDisableLargeSendOffload"]) {
   const command = fix(id);
   assert(command.includes("Get-NetAdapter -Physical"));
   assert(command.includes("Get-NetAdapterLso -Name $adapter.Name -ErrorAction Ignore"));
   assert(command.includes("This network adapter does not have this setting"));
   assert(command.includes("Disable-NetAdapterLso -Name $adapter.Name -NoRestart"));
   assert(command.includes("No (?:matching )?MSFT_NetAdapterLsoSettingData objects found"));
+  assert(command.includes("System Error 50") || command.includes("system error|error)\\s*50"));
+  assert(command.includes("$afterFailure"));
   assert(command.includes("$unsupported += $adapter.Name"));
   assert(command.includes("LSO disable was not verified"));
   assert(command.includes("[OK] LSO is disabled and verified"));
   assert(!command.includes("Set-NetAdapterAdvancedProperty"));
 }
+const quad9 = fix("NetDNSQuad9");
+assert(quad9.includes("-InterfaceIndex $adapter.ifIndex"));
+assert(quad9.includes("Get-DnsClientServerAddress"));
+assert(quad9.includes("did not read back"));
+assert(!quad9.includes("-InterfaceAlias"));
+assert(isPermanentSkipMessage("Skipped: [SKIP] This network adapter does not have this setting; Windows did not change it. No success was recorded."));
+assert(quad9.includes("[SKIP] No active physical network adapter has a DNS client interface"));
 assert(fix("NetTCPAutotuneAggressive").includes("set supplemental template=internet"));
 assert(!fix("NetTCPAutotuneAggressive").includes("set global congestionprovider"));
 assert(fix("DiscordClearCache").includes("Close Discord before"));
@@ -58,6 +68,11 @@ assert(fix("NvidiaTripleBufferOff").includes("[SKIP]"));
 assert(fix("AmdCpuCapabilities").includes("[SKIP]"));
 assert(fix("FiveMi5CoreAffinity", "Write-Output '[OK]'").includes("Intel.*i5-"));
 assert(fix("FiveM5060LowLatency", "Write-Output '[OK]'").includes("RTX\\s*5060"));
+assert(fix("FiveM5060LowLatency", "Write-Output '[OK]'").includes("RTX\\s*5060\\s*Ti"));
+assert(fix("NetDNSQuad9").includes("-InterfaceIndex $adapter.ifIndex"));
+assert(fix("NetDNSQuad9").includes("Get-DnsClientServerAddress"));
+assert(fix("NetDNSQuad9").includes("did not read back"));
+assert(!fix("NetDNSQuad9").includes("-InterfaceAlias"));
 assert.equal(buildNativeBatchCommandFix("UnknownId", "throw 'do not run'"), undefined);
 
 const cases = [

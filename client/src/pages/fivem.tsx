@@ -77,7 +77,8 @@ export default function Fivem() {
     ...(hw.nvidiaIsLowEnd && hw.gpuName.toLowerCase().includes("1650") ? ["FiveM1650VRAMBudget","FiveM1650LowLatencyMode"] : []),
     ...(hw.gpuName.toLowerCase().includes("2060") ? ["FiveM2060VRAMBudget"] : []),
     ...(hw.isIntelCore && hw.cpuGeneration >= 12 ? ["FiveMIntel14PcoreAffinity","FiveMIntel14PowerPlan"] : []),
-    ...(hw.nvidiaIsRTX && hw.gpuName.toLowerCase().includes("5060") ? ["FiveM5060VRAMBudget","FiveM5060LowLatency"] : []),
+    ...(hw.nvidiaIsRTX && /\brtx\s*5060\b/i.test(hw.gpuName) && !/\brtx\s*5060\s*ti\b/i.test(hw.gpuName)
+      ? ["FiveM5060VRAMBudget","FiveM5060LowLatency"] : []),
   ];
 
   const PROCESS_TWEAKS: Tweak[] = [

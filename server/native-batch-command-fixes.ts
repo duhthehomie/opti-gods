@@ -83,6 +83,36 @@ export function buildNativeBatchCommandFix(id: string, original: string): string
     const match = original.match(/(?:Get-Service|Stop-Service|Set-Service)(?:\s+-Name)?\s+['"]([^'"]+)['"]/);
     if (match) return servicesCommand([match[1]], "Manual");
   }
+  if (id === "NetDNSQuad9") {
+    return String.raw`$ErrorActionPreference = 'Stop'
+$servers = @('9.9.9.9','149.112.112.112')
+$adapters = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object Status -eq 'Up')
+if (-not $adapters.Count) { Write-Output '[SKIP] No active physical network adapter was found; DNS was not changed.'; return }
+$verified = 0
+$unavailable = @()
+foreach ($adapter in $adapters) {
+  try {
+    $before = @(Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction Stop)
+  } catch {
+    if ($_.Exception.Message -match 'No MSFT_DNSClientServerAddress objects found|No matching .*DNSClientServerAddress') {
+      $unavailable += $adapter.Name
+      if ($global:Error.Count) { $global:Error.RemoveAt(0) }
+      continue
+    }
+    throw
+  }
+  if (-not $before.Count) { $unavailable += $adapter.Name; continue }
+  Set-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -ServerAddresses $servers -ErrorAction Stop
+  $after = @(Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4 -ErrorAction Stop)
+  if (-not $after.Count -or (@($after[0].ServerAddresses) -join ',') -cne ($servers -join ',')) {
+    throw "Quad9 DNS did not read back on adapter $($adapter.Name)."
+  }
+  $verified++
+}
+if (-not $verified) { Write-Output '[SKIP] No active physical network adapter has a DNS client interface; DNS was not changed.'; return }
+if ($unavailable.Count) { Write-Output "[INFO] No DNS client interface was available on: $($unavailable -join ', ')." }
+Write-Output "[OK] Quad9 DNS (9.9.9.9 / 149.112.112.112) was applied and verified by interface index on $verified active adapter(s)."`
+  }
   if (id === "ServiceFax") return servicesCommand(["Fax"], "Disabled");
   if (id === "ServiceTabletInput") return servicesCommand(["TabletInputService"], "Disabled");
   if (id === "ServiceAeLookupSvc") return servicesCommand(["AeLookupSvc"], "Disabled");
@@ -143,7 +173,7 @@ New-ItemProperty -LiteralPath $p -Name 'PowerThrottlingOff' -Value 1 -PropertyTy
 if ((Get-ItemPropertyValue -LiteralPath $p -Name 'PowerThrottlingOff' -ErrorAction Stop) -ne 1) { throw 'Power throttling policy did not read back as disabled.' }
 Write-Output '[OK] Power throttling policy disabled and verified. Restart Windows to activate the policy.'`;
   }
-  if (id === "FiveMDisableLSO" || id === "NetDisableLargeSendOffload") {
+  if (id === "FiveMDisableLSO" || id === "CodDisableLSO" || id === "NetDisableLargeSendOffload") {
     return String.raw`$adapters = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object Status -eq 'Up')
 if (-not $adapters.Count) { Write-Output '[SKIP] No active network adapter is available; no LSO setting was changed.'; return }
 $verified = 0
@@ -160,6 +190,17 @@ foreach ($adapter in $adapters) {
       if ($_.Exception.Message -match 'No (?:matching )?MSFT_NetAdapterLsoSettingData objects found') {
         $unsupported += $adapter.Name
         continue
+      }
+      if ($_.Exception.Message -match '(?i)(?:system error|error)\s*50|request is not supported|not supported by (?:the )?(?:driver|adapter)') {
+        if ($global:Error.Count) { $global:Error.RemoveAt(0) }
+        $afterFailure = @(Get-NetAdapterLso -Name $adapter.Name -ErrorAction Ignore)
+        if (-not $afterFailure.Count) { $unsupported += $adapter.Name; continue }
+        if (-not $afterFailure[0].IPv4Enabled -and -not $afterFailure[0].IPv6Enabled) { $verified++; continue }
+        if ($afterFailure[0].IPv4Enabled -eq $before[0].IPv4Enabled -and $afterFailure[0].IPv6Enabled -eq $before[0].IPv6Enabled) {
+          $unsupported += $adapter.Name
+          continue
+        }
+        throw "Windows partially changed LSO on $($adapter.Name) before reporting that the setting is unsupported. Current settings were not counted as successful."
       }
       throw
     }
@@ -211,7 +252,7 @@ if ($cpu -notmatch '(?i)Intel.*i5-') { Write-Output '[SKIP] This Intel i5 affini
   }
   if (id === "FiveM5060LowLatency") {
     return String.raw`$gpus = @(Get-CimInstance Win32_VideoController -ErrorAction Stop)
-if (-not ($gpus | Where-Object Name -Match '(?i)RTX\s*5060')) { Write-Output '[SKIP] This RTX 5060-specific action does not apply to this GPU.'; return }
+if (-not ($gpus | Where-Object { $_.Name -match '(?i)\bRTX\s*5060\b' -and $_.Name -notmatch '(?i)\bRTX\s*5060\s*Ti\b' })) { Write-Output '[SKIP] This tweak applies only to the standard RTX 5060 8 GB model; no changes were made.'; return }
 ` + original;
   }
   return undefined;

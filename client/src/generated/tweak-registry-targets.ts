@@ -805,22 +805,6 @@ export const TWEAK_REGISTRY_TARGETS: Record<string, TweakRegistryTarget[]> = {
    "value": 1
   }
  ],
- "DisablePrefetch": [
-  {
-   "hive": "HKLM",
-   "path": "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters",
-   "name": "EnablePrefetcher",
-   "type": "dword",
-   "value": 0
-  },
-  {
-   "hive": "HKLM",
-   "path": "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters",
-   "name": "EnableSuperfetch",
-   "type": "dword",
-   "value": 0
-  }
- ],
  "DisableTelemetry": [
   {
    "hive": "HKLM",
@@ -1434,16 +1418,6 @@ export const TWEAK_REGISTRY_TARGETS: Record<string, TweakRegistryTarget[]> = {
    "value": 5
   }
  ],
- "IGpu_DisableSysMain": [
-  {
-   "hive": "HKLM",
-   "path": "SYSTEM\\CurrentControlSet\\Services\\SysMain",
-   "name": "Start",
-   "type": "dword",
-   "value": 4,
-   "absentOk": true
-  }
- ],
  "IGpu_DisableTransparency": [
   {
    "hive": "HKCU",
@@ -1838,16 +1812,6 @@ export const TWEAK_REGISTRY_TARGETS: Record<string, TweakRegistryTarget[]> = {
    "name": "AutomaticManagedPagefile",
    "type": "dword",
    "value": 0
-  }
- ],
- "MemDisableSuperfetch": [
-  {
-   "hive": "HKLM",
-   "path": "SYSTEM\\CurrentControlSet\\Services\\SysMain",
-   "name": "Start",
-   "type": "dword",
-   "value": 4,
-   "absentOk": true
   }
  ],
  "MemFixedPagefile": [
@@ -2637,16 +2601,6 @@ export const TWEAK_REGISTRY_TARGETS: Record<string, TweakRegistryTarget[]> = {
    "absentOk": true
   }
  ],
- "ProcSvc_SysMain": [
-  {
-   "hive": "HKLM",
-   "path": "SYSTEM\\CurrentControlSet\\Services\\SysMain",
-   "name": "Start",
-   "type": "dword",
-   "value": 3,
-   "absentOk": true
-  }
- ],
  "ProcSvc_TabletInput": [
   {
    "hive": "HKLM",
@@ -3259,16 +3213,6 @@ export const TWEAK_REGISTRY_TARGETS: Record<string, TweakRegistryTarget[]> = {
   {
    "hive": "HKLM",
    "path": "SYSTEM\\CurrentControlSet\\Services\\RetailDemo",
-   "name": "Start",
-   "type": "dword",
-   "value": 4,
-   "absentOk": true
-  }
- ],
- "ServiceSysMain": [
-  {
-   "hive": "HKLM",
-   "path": "SYSTEM\\CurrentControlSet\\Services\\SysMain",
    "name": "Start",
    "type": "dword",
    "value": 4,

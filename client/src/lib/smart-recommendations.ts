@@ -104,13 +104,13 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
     // Power plan
     "SetHighPerformancePlan","DisableUSBSuspend",
     // Memory — core safe tweaks
-    "OptimizeRAMUsage","DisablePagefileEncryption","DisablePrefetch",
-    "MemDisableSuperfetch","MemTrimStandbyList","MemTrimOnMinimize",
+    "OptimizeRAMUsage","DisablePagefileEncryption",
+    "MemTrimStandbyList","MemTrimOnMinimize",
     "MemDisableKernelPaging","MemGPUOptimize","MemGPUSchedulerTweak",
     "MemSetWorkingSetSize","MemDisableHeapTermination","MemSystemCacheBoost",
     "MemLargePageSupport",
     // Services
-    "ServiceDiagTrack","ServiceSysMain","ServiceFax","ServiceRemoteReg","ServiceRetailDemo",
+    "ServiceDiagTrack","ServiceFax","ServiceRemoteReg","ServiceRetailDemo",
     "ServiceDPS","ServiceDusmSvc","ServiceLltdsvc","ServiceMapsBroker","ServicePcaSvc",
     "ServiceTrkWks","ServiceWbioSrvc","ServiceWerSvc","ServiceWMPNetworkSvc",
     "ServiceFDHost","ServicePrintSpooler","ServiceTabletInput",
@@ -184,7 +184,7 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
     "ProcSvc_Lltdsvc","ProcSvc_MapsBroker","ProcSvc_OneSyncSvc","ProcSvc_p2pimsvc",
     "ProcSvc_PcaSvc","ProcSvc_PhoneSvc","ProcSvc_PrintNotify","ProcSvc_PushToInstall",
     "ProcSvc_RemoteReg","ProcSvc_RetailDemo","ProcSvc_SCardSvr","ProcSvc_seclogon",
-    "ProcSvc_SharedAccess","ProcSvc_SharedRealitySvc","ProcSvc_SSDP","ProcSvc_SysMain",
+    "ProcSvc_SharedAccess","ProcSvc_SharedRealitySvc","ProcSvc_SSDP",
     "ProcSvc_TabletInput","ProcSvc_TrkWks","ProcSvc_W32Time","ProcSvc_WbioSrvc",
     "ProcSvc_WerSvc","ProcSvc_WFDSConMgr","ProcSvc_WinRM","ProcSvc_WMPNet",
     "ProcSvc_WpnService","ProcSvc_XblAuth","ProcSvc_XblGame",
@@ -303,9 +303,9 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
     } else if (hw.nvidiaIsRTX) {
       ids.add("NvidiaRTXVideoOff");
       // RTX 5000 series — specific VRAM and low-latency tweaks
-      if (hw.gpuName && /506[0-9]|507[0-9]|508[0-9]|509[0-9]|50[7-9][0-9]/i.test(hw.gpuName)) {
+      if (hw.gpuName && /\brtx\s*5060\b/i.test(hw.gpuName) && !/\brtx\s*5060\s*ti\b/i.test(hw.gpuName)) {
         ["FiveM5060VRAMBudget","FiveM5060LowLatency"].forEach(id => ids.add(id));
-        reasons.push(`RTX 5000 series (${hw.gpuName}) — HAGS setting preserved, VRAM budget maximised, Low Latency Ultra`);
+        reasons.push(`RTX 5060 8 GB (${hw.gpuName}) — targeted VRAM budget and Low Latency options`);
       } else {
         reasons.push(`NVIDIA RTX GPU (${hw.gpuName}) — HAGS setting preserved, full RTX optimization suite + DPC latency reduction`);
       }
@@ -343,7 +343,7 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
       "IGpu_DisableTransparency","IGpu_DisableAnimations","IGpu_DisableXboxGameBar",
       "IGpu_DisableFullscreenOpt","IGpu_MaxProcessorState",
       "IGpu_DisableCoreParking","IGpu_GameModeOn","IGpu_SetTimerResolution",
-      "IGpu_NetworkThrottling","IGpu_DisableSysMain",
+      "IGpu_NetworkThrottling",
       "IGpu_AmdDisableHDCP","IGpu_AmdVegaAudioOff",
       "IGpu_CloseBrowserGPU","IGpu_DisableDWMColorSpace","IGpu_DisableHDR","IGpu_DisableNightLight",
     ].forEach(id => ids.add(id));
@@ -360,7 +360,7 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
         "IGpu_ForcePerformancePower","IGpu_DisableTransparency","IGpu_DisableAnimations",
         "IGpu_DisableXboxGameBar","IGpu_DisableFullscreenOpt",
         "IGpu_MaxProcessorState","IGpu_DisableCoreParking","IGpu_GameModeOn",
-        "IGpu_SetTimerResolution","IGpu_NetworkThrottling","IGpu_DisableSysMain",
+        "IGpu_SetTimerResolution","IGpu_NetworkThrottling",
         "IGpu_CloseBrowserGPU","IGpu_DisableDWMColorSpace","IGpu_DisableHDR","IGpu_DisableNightLight",
       ].forEach(id => ids.add(id));
       const intelName = intelIntegrated?.name || hw.gpuName;
@@ -376,14 +376,14 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
   if (ram >= 32) {
     [
       "DisableMemoryCompression","MemDisableCompression","FiveMDisableMemCompression",
-      "DisablePrefetch","MemDisableSuperfetch","MemTrimStandbyList","MemTrimOnMinimize",
+      "MemTrimStandbyList","MemTrimOnMinimize",
       "MemDisableKernelPaging","MemGPUOptimize","FiveMExtendedMemory","FiveMWorkingSet",
       "MemDisableGPUPagefile","MemMovePagefileFast","MemFixedPagefile",
     ].forEach(id => ids.add(id));
     reasons.push("32GB+ RAM — memory compression disabled, fixed pagefile (prevents runtime resize stutters), aggressive tweaks enabled");
   } else if (ram >= 8) {
     [
-      "DisablePrefetch","MemTrimStandbyList","MemTrimOnMinimize",
+      "MemTrimStandbyList","MemTrimOnMinimize",
       "MemDisableKernelPaging","MemGPUOptimize","FiveMExtendedMemory","FiveMWorkingSet",
       // Fixed pagefile for 8-31GB: prevents Windows from resizing the pagefile mid-game (causes stutters)
       // MemFixedPagefile calculates 25% min / 100% max of actual RAM at runtime — safe for all configs
@@ -394,7 +394,7 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
     reasons.push(`${ram}GB RAM — fixed pagefile (prevents mid-game resize stutters), compression kept ON (requires 32GB+ to disable safely)`);
   } else if (ram >= 4) {
     [
-      "DisablePrefetch","MemTrimStandbyList","MemTrimOnMinimize","MemDisableKernelPaging",
+      "MemTrimStandbyList","MemTrimOnMinimize","MemDisableKernelPaging",
       // Fixed pagefile for 4-7GB: critical — low RAM means pagefile is actively used; fixed size prevents fragmentation
       "MemFixedPagefile", "MemLowRamCompression",
     ].forEach(id => ids.add(id));
@@ -403,7 +403,7 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
     ["MemTrimOnMinimize","MemSystemCacheBoost","MemFixedPagefile","MemLowRamCompression"].forEach(id => ids.add(id));
     reasons.push(`Low RAM (${ram}GB) — fixed pagefile + minimal memory tweaks`);
   } else {
-    ["DisablePrefetch","MemTrimStandbyList","MemDisableKernelPaging","MemFixedPagefile"].forEach(id => ids.add(id));
+    ["MemTrimStandbyList","MemDisableKernelPaging","MemFixedPagefile"].forEach(id => ids.add(id));
     reasons.push("RAM unknown — fixed pagefile + safe memory defaults applied");
   }
 
@@ -484,6 +484,11 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
     "CodMMCSS", // legacy game-pack writer; universal Games profile owns these values
     "FiveMMMCSSAudio", // sets SystemResponsiveness=0 and conflicts with the universal value of 10
     "Lap_MMCSS_Games", // laptop duplicate of universal GameModeTweaks
+    "FiveM5060VRAMBudget", // explicitly add only for the standard RTX 5060 8 GB model above
+    "FiveM5060LowLatency", // explicitly add only for the standard RTX 5060 8 GB model above
+    "FiveM5060EnableHAGS", // manual-only and specific to the standard RTX 5060 8 GB model
+    "NetDNSGoogle", // DNS provider alternatives must remain user-selected
+    "NetDNSQuad9", // DNS provider alternatives must remain user-selected
   ]);
   for (const tweak of TWEAK_REGISTRY) {
     if (ids.has(tweak.id)) continue;

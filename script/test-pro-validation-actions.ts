@@ -64,7 +64,7 @@ assert(!cache.includes("Remove-Item -LiteralPath $root"));
 const mode = PRO_VALIDATION_COMMANDS.WindowsGameModeAlignment;
 const modeBody = mode.slice(mode.indexOf("$stage = 'DISCOVERY'"), mode.lastIndexOf("\n} catch {"));
 assert(!modeBody.includes("Assert-GameClosed"), "Game Mode alignment must run while FiveM/GTA is open");
-assert(mode.includes("while it is running"), "Game Mode must detect the game without requiring it to be closed");
+assert(mode.includes("No installed FiveM/GTA executable was detected"), "Game Mode must handle PCs without a detected game without failing");
 assert(mode.includes("GpuPreference=2"));
 assert(mode.includes("AutoGameModeEnabled"));
 assert(mode.includes("GameDVR_Enabled"));

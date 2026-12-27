@@ -87,7 +87,6 @@ const WHATS_KEPT = [
 
 const SERVICES_DISABLED = [
   "DiagTrack — Connected User Experiences",
-  "SysMain — Superfetch",
   "RemoteRegistry — remote access",
   "WMPNetworkSvc — Media sharing",
   "Fax — fax service",

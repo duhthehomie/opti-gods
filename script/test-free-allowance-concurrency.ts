@@ -17,7 +17,7 @@ async function main() {
     "Win32PrioritySeparation", "GameModeTweaks", "SetResponsiveness",
     "NetworkThrottling", "DisableNagle", "InputLagTCP", "EnableHAGS",
     "DisableGameDVR", "DisablePointerPrecision", "DisableFastStartup",
-    "DisablePrefetch", "DisableNDU", "SysVisualBestPerf",
+    "DisableNDU", "SysVisualBestPerf",
     "DisableTelemetry", "SysHibernateOff", "SetDNSPriority",
   ];
   const partiallyUsed = new Set(candidates.slice(0, 7));

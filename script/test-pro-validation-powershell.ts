@@ -69,7 +69,7 @@ $script:values = @{
   AutoGameModeEnabled=1; AllowAutoGameMode=1; GameDVR_Enabled=0; AppCaptureEnabled=0
   'C:\\Games\\GTA5.exe'='GpuPreference=2;'
 }
-$script:writes=0; $script:backups=0; $script:reports=0
+$script:writes=0; $script:backups=0; $script:reports=0; $script:expectedReportCount=5
 function Assert-GameClosed { throw 'Game Mode alignment must not require FiveM to close' }
 function Get-GameExecutables { 'C:\\Games\\GTA5.exe' }
 function Test-Path { param($LiteralPath) return $true }
@@ -86,7 +86,7 @@ function Set-ItemProperty {
   $script:values[$Name]=$Value; $script:writes++
 }
 function Save-RegistrySnapshot { param($Entries,$Action) $script:backups++ }
-function Save-ValidationReport { param($Action,$Details) $script:reports++; if (@($Details).Count -ne 5) { throw 'Missing before/after details' } }
+function Save-ValidationReport { param($Action,$Details) $script:reports++; if (@($Details).Count -ne $script:expectedReportCount) { throw 'Missing before/after details' } }
 `;
   const verifyMode = (expectedWrites: number, expectedBackups: number) => `
 if ($script:writes -ne ${expectedWrites} -or $script:backups -ne ${expectedBackups} -or $script:reports -ne 1) { throw 'Incorrect mutation/backup/report count' }
@@ -102,6 +102,16 @@ $script:values['C:\\Games\\GTA5.exe']='GpuPreference=0;'
 `, modeBody + verifyMode(2, 1), 0, output => {
     assert(output.includes("1 Game Mode/capture settings updated; 1 of 1"));
     assert(output.includes("Applied and verified"));
+  });
+  runCase("Game Mode aligns global state when no FiveM/GTA executable is installed", modeMocks + `
+function Get-GameExecutables { @() }
+$script:values.AutoGameModeEnabled=0
+$script:values.GameDVR_Enabled=1
+$script:expectedReportCount=4
+`, modeBody + verifyMode(2, 1), 0, output => {
+    assert(output.includes("Game Mode and capture settings are aligned and verified."));
+    assert(output.includes("No installed FiveM/GTA executable was detected"));
+    assert(output.includes("__OG_RESULT:APPLIED"));
   });
   console.log(`[PowerShell regression] ${count} non-destructive runtime cases passed`);
 }

@@ -151,7 +151,7 @@ const MAX_FPS_TWEAKS = [
   // Visual overhead
   "DisableAnimations",
   // Windows background services — individually safe, collectively frees significant CPU/RAM
-  "ServiceSysMain", "ServiceRemoteReg", "ServiceWMPNetworkSvc", "ServiceFax",
+  "ServiceRemoteReg", "ServiceWMPNetworkSvc", "ServiceFax",
   "ServiceRetailDemo", "ServiceTabletInput", "ServiceMapsBroker", "ServiceWerSvc",
   "ServiceDPS", "ServiceDusmSvc", "ServiceTrkWks", "ServiceLltdsvc",
   "ServiceFDHost", "ServiceWbioSrvc", "ServicePcaSvc", "ServiceAeLookupSvc",
@@ -159,7 +159,7 @@ const MAX_FPS_TWEAKS = [
   "WinTitusServicesManual", "WinTitusPosh7Telemetry", "WinTitusShowHidden",
   "WinTitusWPBT", "WinTitusRazerBlock",
   // Memory deep tuning
-  "DisablePrefetch", "MemFixedPagefile",
+  "MemFixedPagefile",
   // FiveM full pack (no-op if not installed)
   "FiveMHighPriority", "FiveMFullPerfStack", "FiveMGTAProcessPerfOptions", "FiveMRenderingBoost",
   "FiveMGPUPriorityStack", "FiveMReduceNPCDensity", "FiveMCommandLineTweaks",

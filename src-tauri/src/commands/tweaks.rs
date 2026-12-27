@@ -871,11 +871,6 @@ fn trusted_ps_snippet(id: &str, undo: bool) -> Option<&'static str> {
             "$paths=@(Get-ChildItem 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces' -ErrorAction Stop); foreach($k in $paths){Remove-ItemProperty $k.PSPath TcpAckFrequency,TCPNoDelay -ErrorAction SilentlyContinue}",
         ),
         (
-            "DisablePrefetch",
-            "$p='HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters'; Set-ItemProperty $p EnablePrefetcher 0 -Type DWord -Force; Set-ItemProperty $p EnableSuperfetch 0 -Type DWord -Force; $x=Get-ItemProperty $p; if($x.EnablePrefetcher -ne 0 -or $x.EnableSuperfetch -ne 0){throw 'Windows did not verify Prefetch and Superfetch were disabled.'}",
-            "$p='HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management\\PrefetchParameters'; Set-ItemProperty $p EnablePrefetcher 3 -Type DWord -Force; Set-ItemProperty $p EnableSuperfetch 3 -Type DWord -Force",
-        ),
-        (
             "DisablePointerPrecision",
             "$p='HKCU:\\Control Panel\\Mouse'; Set-ItemProperty $p MouseSpeed '0' -Force; Set-ItemProperty $p MouseThreshold1 '0' -Force; Set-ItemProperty $p MouseThreshold2 '0' -Force; $x=Get-ItemProperty $p; if($x.MouseSpeed -ne '0' -or $x.MouseThreshold1 -ne '0' -or $x.MouseThreshold2 -ne '0'){throw 'Windows did not verify all pointer precision values.'}",
             "$p='HKCU:\\Control Panel\\Mouse'; Set-ItemProperty $p MouseSpeed '1' -Force; Set-ItemProperty $p MouseThreshold1 '6' -Force; Set-ItemProperty $p MouseThreshold2 '10' -Force",

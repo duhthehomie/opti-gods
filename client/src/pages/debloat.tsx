@@ -19,7 +19,7 @@ const ALL_DEBLOAT_IDS = [
   "DebloatSkype","DebloatZune","DebloatGrooveMusic","DebloatOfficeHub","DebloatFeedback",
   "DebloatGetHelp","DebloatMSPaint3D","DebloatWindowsCamera","DebloatYourPhone","DebloatClipchamp",
   "DebloatPowerAutomate","DebloatQuickAssist","DebloatTeamsConsumer","DebloatAlarmsAndClock",
-  "ServiceDiagTrack","ServiceSysMain","ServiceRemoteReg","ServiceWMPNetworkSvc",
+  "ServiceDiagTrack","ServiceRemoteReg","ServiceWMPNetworkSvc",
   "ServiceFax","ServiceRetailDemo","ServiceTabletInput","ServiceMapsBroker",
   "ServiceWerSvc","ServiceDPS","ServicePrintSpooler","ServiceDusmSvc","ServiceTrkWks",
   "ServiceLltdsvc","ServiceFDHost","ServiceWbioSrvc","ServicePcaSvc","ServiceAeLookupSvc",
@@ -29,7 +29,7 @@ const ALL_DEBLOAT_IDS = [
 ];
 const DEBLOAT_RECOMMENDED_IDS = [
   "DebloatCortana","DebloatOneDrive","DebloatXboxGameBar","DebloatBing","DebloatTeamsConsumer",
-  "ServiceDiagTrack","ServiceSysMain","ServiceRemoteReg","ServiceFax","ServiceRetailDemo",
+  "ServiceDiagTrack","ServiceRemoteReg","ServiceFax","ServiceRetailDemo",
   "PrivacyTelemetry","PrivacyActivityHistory","PrivacyAdvertisingID",
   "Win11Copilot","Win11AdsInStart","Win11BingSearch","Win11ChatIcon","Win11Widgets",
 ];
@@ -90,7 +90,6 @@ const WIN10_APPS: DebloatItem[] = [
 const SERVICES: DebloatItem[] = [
   { id: "ServiceDiagTrack", title: "Disable DiagTrack (Telemetry Service)", desc: "Stops Connected User Experiences and Telemetry — blocks all data uploads.", status: "preinstalled" },
   { id: "DisableSearchIndexing", title: "Disable Windows Search Indexer", desc: "Stops and disables background file indexing. Re-enable it with the Windows Search Indexing Recovery fix.", status: "preinstalled", warning: "Start Menu and File Explorer searches may be incomplete until you re-enable indexing with the Windows Search Indexing Recovery fix." },
-  { id: "ServiceSysMain", title: "Disable SysMain (Superfetch)", desc: "Disables Superfetch — beneficial for NVMe/SSD users.", status: "preinstalled", warning: "On systems with a traditional hard drive (HDD), Superfetch actively pre-loads apps you use regularly into RAM, significantly speeding up launch times. Disabling it on an HDD system can make common apps feel slower to open. Only recommended if your system has an SSD or NVMe drive." },
   { id: "ServiceRemoteReg", title: "Disable Remote Registry", desc: "Prevents remote modification of registry — security win.", status: "likely", warning: "Some enterprise software, IT management tools, and certain applications rely on the Remote Registry service to function correctly. If you use work-managed software, domain-joined PCs, or remote IT support tools, disabling this may cause them to break or fail silently." },
   { id: "ServiceWMPNetworkSvc", title: "Disable WMP Network Sharing", desc: "Stops Windows Media Player network sharing service.", status: "preinstalled" },
   { id: "ServiceFax", title: "Disable Fax Service", desc: "Disables the Fax service — no one uses this in 2025.", status: "preinstalled" },
@@ -255,7 +254,7 @@ export default function Debloat() {
           tips={[
             "DiagTrack (Telemetry) is the #1 privacy fix — it constantly uploads usage data to Microsoft servers.",
             "Win11: Disable Copilot, Widgets, and Bing Search for the biggest UI and RAM improvement.",
-            "SysMain (Superfetch) is fine to disable if you have an NVMe/SSD — it only helps on HDDs.",
+            "SysMain is left unchanged. Opti Gods no longer offers actions that disable it.",
           ]}
         />
 
