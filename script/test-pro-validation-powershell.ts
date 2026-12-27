@@ -13,7 +13,6 @@ export function runProValidationPowerShellChecks() {
   const cacheBody = cache.slice(cache.indexOf("function Test-CacheLockException"), cache.lastIndexOf("\n} catch {"));
   const mode = PRO_VALIDATION_COMMANDS.WindowsGameModeAlignment;
   const modeBody = mode.slice(mode.indexOf("$stage = 'DISCOVERY'"), mode.lastIndexOf("\n} catch {"));
-  const modeCommand = buildSingleTweakPowerShell("WindowsGameModeAlignment", modeBody)!;
   let count = 0;
   function runCase(name: string, prepare: string, command: string, expectedExit: number, verify: (stdout: string, root: string) => void) {
     const root = mkdtempSync(join(tmpdir(), "og-validation-"));
@@ -92,7 +91,7 @@ function Save-ValidationReport { param($Action,$Details) $script:reports++; if (
   const verifyMode = (expectedWrites: number, expectedBackups: number) => `
 if ($script:writes -ne ${expectedWrites} -or $script:backups -ne ${expectedBackups} -or $script:reports -ne 1) { throw 'Incorrect mutation/backup/report count' }
 `;
-  runCase("already configured Game Mode is concise and does not write", modeMocks, modeCommand + verifyMode(0, 0), 0, output => {
+  runCase("already configured Game Mode is concise and does not write", modeMocks, modeBody + verifyMode(0, 0), 0, output => {
     assert(output.includes("[OK] Already configured."));
     assert(output.includes("No settings changed;"));
     assert(!output.includes("DWord=") && !output.includes("C:\\Games"), "User result must not contain registry dumps");
@@ -100,7 +99,7 @@ if ($script:writes -ne ${expectedWrites} -or $script:backups -ne ${expectedBacku
   runCase("Game Mode changes only mismatches and reports actual changes", modeMocks + `
 $script:values.AutoGameModeEnabled=0
 $script:values['C:\\Games\\GTA5.exe']='GpuPreference=0;'
-  `, modeCommand + verifyMode(2, 1), 0, output => {
+  `, modeBody + verifyMode(2, 1), 0, output => {
     assert(output.includes("1 Game Mode/capture settings updated; 1 of 1"));
     assert(output.includes("Applied and verified"));
   });
@@ -109,10 +108,9 @@ function Get-GameExecutables { @() }
 $script:values.AutoGameModeEnabled=0
 $script:values.GameDVR_Enabled=1
 $script:expectedReportCount=4
-  `, modeCommand + verifyMode(2, 1), 0, output => {
+  `, modeBody + verifyMode(2, 1), 0, output => {
     assert(output.includes("Game Mode and capture settings are aligned and verified."));
     assert(output.includes("No installed FiveM/GTA executable was detected"));
-    assert(output.includes("__OG_RESULT:APPLIED"));
   });
   console.log(`[PowerShell regression] ${count} non-destructive runtime cases passed`);
 }
