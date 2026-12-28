@@ -9,6 +9,7 @@
  */
 import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import assert from "node:assert/strict";
 import { buildSafeWindowsCommandOverride } from "../server/windows-tweak-commands";
 import { buildNativeBatchCommandFix } from "../server/native-batch-command-fixes";
 import { PRO_VALIDATION_COMMANDS } from "../server/pro-validation-commands";
@@ -16,6 +17,7 @@ import { runProValidationPowerShellChecks } from "../script/test-pro-validation-
 import { REVIEWED_PERFORMANCE_COMMANDS, REVIEWED_PERFORMANCE_UNDO } from "../server/cs2-network-commands";
 import { extractTweakCommands } from "./tweak-command-source";
 import { buildRegistryTargets, REGISTRY_TARGETS_FILE, renderRegistryTargetsFile } from "./generate-tweak-registry-targets";
+import { getGameProfileTweakIds } from "../client/src/lib/game-profile-actions";
 
 const NVIDIA_REAPPLY = [
   "NvTextureFilterHighPerf","NvLowLatencyUltra","NvThreadedOptOn","NvPowerMgmtMax",
@@ -28,6 +30,24 @@ const AMD_REAPPLY = [
 
 const TWEAK_COMMANDS = extractTweakCommands();
 console.log(`[smoke-test] extracted ${Object.keys(TWEAK_COMMANDS).length} tweak commands`);
+const fortniteCommand = TWEAK_COMMANDS.game_fortnite;
+assert.ok(fortniteCommand, "Fortnite game-detection script must be present");
+assert.match(fortniteCommand, /Get-CimInstance Win32_Process/, "detect Fortnite from its running executable path");
+assert.match(fortniteCommand, /EpicGamesLauncher\\Data\\Manifests/, "read current Epic launcher manifests");
+assert.match(fortniteCommand, /Get-AuthenticodeSignature/, "verify the Fortnite executable before changing settings");
+assert.match(fortniteCommand, /SignerCertificate\.Subject -match 'Epic Games'/, "only accept a valid Epic-signed executable");
+assert.match(fortniteCommand, /\$_pri=6/, "use Above Normal priority, never Realtime");
+const fortniteProfileIds = getGameProfileTweakIds({ id: "game_fortnite" });
+assert.ok(fortniteProfileIds.includes("FortniteUncapLobbyFPS"), "Fortnite Game Profiles must run the lobby FPS uncap");
+assert.ok(fortniteProfileIds.includes("FortniteUncapGameFPS"), "Fortnite Game Profiles must run the gameplay FPS uncap");
+assert.ok(!fortniteProfileIds.includes("game_fortnite"), "Fortnite Game Profiles must run mapped tweaks, not only the generic detector");
+for (const id of ["FortniteHighPriority", "FortniteDisableThrottling", "CpuFortniteIFEO"]) {
+  assert.ok(!fortniteProfileIds.includes(id), `${id} must wait until the live API uses the corrected priority value`);
+}
+for (const id of ["FortniteHighPriority", "FortniteDisableThrottling", "CpuFortniteIFEO"]) {
+  assert.match(TWEAK_COMMANDS[id], /\$_pri=6/, `${id} must use Above Normal priority, never High or Realtime`);
+}
+console.log("[smoke-test] Fortnite profile runs mapped FPS tweaks and excludes priority scripts until the live API is updated");
 
 const outDir = join(process.cwd(), ".local", "ps1-smoke");
 mkdirSync(outDir, { recursive: true });
@@ -65,6 +85,8 @@ const fixtures: Array<[string, string[]]> = [
   ["mixed-cross-category", MIXED_SAMPLE],
   ["verified-failure-paths", ["CodDefenderExclusion", "FiveM3500PerfPlan", "IntelOldGenPowerOpt", "EnableNvidiaMSIPro", "DisableSearchIndexing"]],
   ["ryzen-2600-failure-corrections", ["DisableCoreParking", "Win11ParkingCoreOverride", "Win11ProcessorIdleMin", "su_chrome", "FiveMSteamOverlayOff", "Win11Widgets", "ProcSvc_cbdhsvc", "ProcSvc_OneSyncSvc", "ProcSvc_ApplyAll", "WinTitusAdobeBlock", "WinTitusEdgeRemove"]],
+  ["fortnite-game-detection", ["game_fortnite"]],
+  ["fortnite-profile", fortniteProfileIds],
 ];
 
 let total = 0;

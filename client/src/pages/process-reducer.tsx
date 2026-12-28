@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Lock,
   Loader2,
+  Power,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -15,18 +16,38 @@ import {
 } from "lucide-react";
 import { AppLayout } from "@/components/layout/app-layout";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
 import {
   isNative,
   requestProcessClose,
+  getProcessReducerModeStatus,
   scanProcessReducer,
+  setProcessReducerMode,
   type ProcessReducerItem,
+  type ProcessReducerModeStatus,
   type ProcessReducerSnapshot,
 } from "@/lib/tauri-bridge";
+import {
+  notifyProcessReducerModeChanged,
+  readProcessReducerEvents,
+  subscribeProcessReducerEvents,
+  type BackgroundProcessEvent,
+} from "@/components/process-reducer-background-monitor";
 import { cn } from "@/lib/utils";
 
 type ProcessFilter = "all" | "recommended" | "review" | "protected";
+type PendingReducerAction =
+  | { kind: "close"; processes: ProcessReducerItem[] }
+  | { kind: "mode"; enable: boolean; retryRestore: boolean; processes: ProcessReducerItem[]; services: string[] };
 
 function formatBytes(value: number): string {
   if (!Number.isFinite(value) || value <= 0) return "—";
@@ -80,6 +101,10 @@ export default function ProcessReducerPage() {
     ok: boolean;
     message: string;
   }>>([]);
+  const [modeStatus, setModeStatus] = useState<ProcessReducerModeStatus | null>(null);
+  const [modeBusy, setModeBusy] = useState(false);
+  const [backgroundEvents, setBackgroundEvents] = useState<BackgroundProcessEvent[]>([]);
+  const [pendingAction, setPendingAction] = useState<PendingReducerAction | null>(null);
 
   const refresh = useCallback(async () => {
     if (!native) return;
@@ -104,6 +129,41 @@ export default function ProcessReducerPage() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    if (!native) return;
+    void getProcessReducerModeStatus().then(setModeStatus).catch((error) => {
+      toast({
+        title: "Background mode status unavailable",
+        description: error instanceof Error ? error.message : "The saved service state could not be read.",
+        variant: "destructive",
+      });
+    });
+    setBackgroundEvents(readProcessReducerEvents());
+    return subscribeProcessReducerEvents(setBackgroundEvents);
+  }, [native, toast]);
+
+  useEffect(() => {
+    if (!native || !modeStatus?.enabled) return;
+    let active = true;
+    const updateSnapshot = async () => {
+      try {
+        const result = await scanProcessReducer();
+        if (!active) return;
+        setSnapshot(result);
+        setSelectedPids((current) => new Set(
+          Array.from(current).filter((pid) => result.processes.some((process) => process.pid === pid && process.can_close)),
+        ));
+      } catch {
+        // The background log records actual close failures; do not toast each polling error.
+      }
+    };
+    const timer = window.setInterval(() => { void updateSnapshot(); }, 15_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [native, modeStatus?.enabled]);
 
   const processes = snapshot?.processes ?? [];
   const recommendedCount = processes.filter((process) => process.can_close && process.recommended).length;
@@ -141,46 +201,109 @@ export default function ProcessReducerPage() {
     ));
   };
 
-  const closeSelected = async () => {
+  const closeSelected = () => {
     if (!selectedProcesses.length || closing) return;
-    const names = selectedProcesses
-      .slice(0, 12)
-      .map((process) => `• ${process.name} (PID ${process.pid}, ${formatBytes(process.working_set_bytes)})`)
-      .join("\n");
-    const remaining = selectedProcesses.length > 12 ? `\n• and ${selectedProcesses.length - 12} more` : "";
-    const confirmed = window.confirm(
-      `Ask Windows to close ${selectedProcesses.length} selected process${selectedProcesses.length === 1 ? "" : "es"}?\n\n` +
-      `Save work first. Opti Gods will not force-kill them. Protected Windows, security, driver, game, and remote-support processes cannot be selected.\n\n` +
-      `${names}${remaining}`,
-    );
-    if (!confirmed) return;
+    setPendingAction({ kind: "close", processes: [...selectedProcesses] });
+  };
 
+  const closeProcesses = async (processesToClose: ProcessReducerItem[]) => {
     setClosing(true);
     setLastResults([]);
-    const results: Array<{ pid: number; name: string; ok: boolean; message: string }> = [];
-    for (const process of selectedProcesses) {
+    setPendingAction(null);
+    const results = await Promise.all(processesToClose.map(async (process) => {
       try {
         const result = await requestProcessClose(process);
-        results.push({ pid: process.pid, name: process.name, ...result });
+        return { pid: process.pid, name: process.name, ...result };
       } catch (error) {
-        results.push({
+        return {
           pid: process.pid,
           name: process.name,
           ok: false,
           message: error instanceof Error ? error.message : "Windows could not process this close request.",
-        });
+        };
       }
-      setLastResults([...results]);
-    }
+    }));
+    setLastResults(results);
     setSelectedPids(new Set());
     setClosing(false);
     const accepted = results.filter((result) => result.ok).length;
     toast({
-      title: accepted ? "Close requests sent" : "No processes closed",
-      description: `${accepted} of ${results.length} requests were accepted. Rescan to confirm which apps exited.`,
+      title: accepted ? "Close results verified" : "No processes closed",
+      description: `${accepted} of ${results.length} selected processes exited. Check each result for any app that stayed open.`,
       variant: accepted ? "default" : "destructive",
     });
     await refresh();
+  };
+
+  const toggleBackgroundMode = async () => {
+    if (!native || modeBusy) return;
+    setModeBusy(true);
+    try {
+      const retryingRestore = modeStatus?.restore_pending === true;
+      const enable = !modeStatus?.enabled && !retryingRestore;
+      let preview = processes;
+      if (enable) {
+        const fresh = await scanProcessReducer();
+        preview = fresh.processes;
+        setSnapshot(fresh);
+      }
+      const autoTargets = preview.filter((process) => process.can_close && process.background_mode_auto);
+      setPendingAction({
+        kind: "mode",
+        enable,
+        retryRestore: retryingRestore,
+        processes: autoTargets,
+        services: modeStatus?.services ?? [],
+      });
+    } catch (error) {
+      toast({
+        title: "Could not prepare the background-mode review",
+        description: error instanceof Error ? error.message : "The process list could not be refreshed safely.",
+        variant: "destructive",
+      });
+    } finally {
+      setModeBusy(false);
+    }
+  };
+
+  const applyBackgroundMode = async (action: Extract<PendingReducerAction, { kind: "mode" }>) => {
+    setPendingAction(null);
+    setModeBusy(true);
+    try {
+      const next = await setProcessReducerMode(action.enable);
+      setModeStatus(next);
+      notifyProcessReducerModeChanged();
+      if (next.restore_pending) {
+        toast({
+          title: "Some services still need restoration",
+          description: next.events.filter((event) => event.startsWith("RESTORE FAILED")).join(" · ") || "The saved backup remains. Turn the mode off again to retry.",
+          variant: "destructive",
+        });
+      } else {
+        toast({
+          title: next.enabled ? "Background app control is ON" : "Background app control is OFF",
+          description: next.enabled
+            ? "The allowlisted app monitor is active while Opti Gods is open. Saved updater services will remain disabled until you turn this off."
+            : "Saved service settings were restored. Closed apps may reopen only if Windows or their own startup settings launch them.",
+        });
+      }
+      await refresh();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Windows did not complete the background-mode change.";
+      toast({ title: "Background mode change failed", description: message, variant: "destructive" });
+      try { setModeStatus(await getProcessReducerModeStatus()); } catch { /* preserve the last readable state */ }
+    } finally {
+      setModeBusy(false);
+    }
+  };
+
+  const confirmPendingAction = () => {
+    if (!pendingAction) return;
+    if (pendingAction.kind === "close") {
+      void closeProcesses(pendingAction.processes);
+      return;
+    }
+    void applyBackgroundMode(pendingAction);
   };
 
   return (
@@ -194,7 +317,7 @@ export default function ProcessReducerPage() {
             </div>
             <h1 className="text-2xl font-display font-black text-white md:text-3xl">Process Reducer</h1>
             <p className="mt-1 max-w-3xl text-sm text-zinc-400">
-              See every process and its RAM use. Select apps you recognize and do not need open; Opti Gods asks Windows to close each selected PID without force-killing it.
+              See every process and its RAM use. Select reviewed apps you do not need open; Opti Gods tries a normal close first and force-closes only verified headless helpers after five seconds.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -240,10 +363,79 @@ export default function ProcessReducerPage() {
                 <div className="space-y-1 text-sm">
                   <p className="font-semibold text-amber-100">Safe by review, not by a target count</p>
                   <p className="text-xs leading-relaxed text-zinc-400">
-                    Windows, update, security, driver, known game, foreground and remote-support processes are locked. Known optional apps can be selected as a starting point; unknown third-party processes require manual review and are never preselected. Closing an app may lose unsaved work. Process RAM totals are estimates, and a 100-process target is not guaranteed or used as the safety rule.
+                    Windows, update, security, driver, active browser/Opti Gods WebView, NVIDIA/AMD capture, device, known game and foreground processes are locked. Only a parentless Microsoft-signed WebView helper with its expected runtime path can enter cleanup. Parsec can be selected only through the confirmed one-time close list; it is never automatically closed. Unknown third-party processes require manual review. Process RAM totals are estimates, not a promised target.
                   </p>
                 </div>
               </div>
+            </section>
+
+            <section className="rounded-2xl border border-red-500/25 bg-gradient-to-r from-red-950/35 to-zinc-950/80 p-4 md:p-5">
+              <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+                <div className="max-w-3xl">
+                  <div className="flex items-center gap-2">
+                    <Power className={cn("h-4 w-4", modeStatus?.enabled ? "text-red-300" : "text-zinc-500")} />
+                    <h2 className="font-bold text-white">Disable background apps</h2>
+                    <span className={cn(
+                      "rounded-full border px-2 py-0.5 text-[9px] font-black uppercase tracking-widest",
+                      modeStatus?.enabled
+                        ? "border-red-400/40 bg-red-500/15 text-red-200"
+                        : modeStatus?.restore_pending
+                          ? "border-amber-400/40 bg-amber-500/10 text-amber-200"
+                          : "border-white/10 bg-black/30 text-zinc-500",
+                    )}>
+                      {modeStatus?.restore_pending ? "Restore pending" : modeStatus?.enabled ? "ON" : "OFF"}
+                    </span>
+                  </div>
+                  <p className="mt-2 text-xs leading-relaxed text-zinc-400">
+                    {modeStatus?.enabled
+                      ? "The signed bloat allowlist is rechecked every 15 seconds across the app. Verified updater services stay disabled across restarts until you turn this OFF."
+                      : modeStatus?.restore_pending
+                        ? "At least one service did not restore. The saved backup is still available; use the button to retry."
+                        : "When ON, Opti Gods monitors the reviewed bloat list across tabs and restores the exact saved service state when you turn it OFF."}
+                  </p>
+                  <p className="mt-2 text-[10px] leading-relaxed text-zinc-500">
+                    Service targets are fixed to Intel DSA/SUR/Collector and Logitech updater services. Each must match its approved file path and publisher. Intel PresentMon and device services stay protected. Windows asks for administrator approval only when this button changes service state.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  onClick={() => void toggleBackgroundMode()}
+                  disabled={!native || !modeStatus || modeBusy || closing}
+                  aria-pressed={modeStatus?.enabled ?? false}
+                  className={cn(
+                    "min-w-48 font-black",
+                    modeStatus?.enabled
+                      ? "bg-red-600 text-white hover:bg-red-500"
+                      : modeStatus?.restore_pending
+                        ? "bg-amber-600 text-black hover:bg-amber-500"
+                        : "border border-white/15 bg-zinc-900 text-zinc-100 hover:bg-zinc-800",
+                  )}
+                  data-testid="button-toggle-background-apps"
+                >
+                  {modeBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Power className="mr-2 h-4 w-4" />}
+                  {modeBusy
+                    ? "Applying…"
+                    : modeStatus?.restore_pending
+                      ? "Retry service restore"
+                      : modeStatus?.enabled
+                        ? "Turn OFF and restore"
+                        : "Turn ON background control"}
+                </Button>
+              </div>
+              {modeStatus?.services.length ? (
+                <p className="mt-3 border-t border-white/[0.07] pt-3 text-[10px] text-zinc-500">
+                  Saved service baseline: {modeStatus.services.join(", ")}
+                </p>
+              ) : null}
+              {modeStatus?.events.length ? (
+                <div className="mt-3 space-y-1 border-t border-white/[0.07] pt-3" aria-live="polite">
+                  {modeStatus.events.slice(-5).map((event, index) => (
+                    <p key={`${index}-${event}`} className={cn("text-[10px]", event.startsWith("RESTORE FAILED") || event.startsWith("ERROR:") ? "text-amber-300" : "text-zinc-500")}>
+                      {event}
+                    </p>
+                  ))}
+                </div>
+              ) : null}
             </section>
 
             <section className="overflow-hidden rounded-2xl border border-white/[0.08] bg-zinc-950/70">
@@ -386,8 +578,159 @@ export default function ProcessReducerPage() {
                 </div>
               </section>
             )}
+            {backgroundEvents.length > 0 && (
+              <section className="rounded-xl border border-white/[0.08] bg-zinc-950/60 p-4" aria-live="polite">
+                <h2 className="mb-2 text-xs font-bold uppercase tracking-wider text-zinc-400">Background cleanup log</h2>
+                <div className="space-y-2">
+                  {backgroundEvents.slice(-8).reverse().map((event, index) => (
+                    <div key={`${event.timestamp}-${event.pid}-${index}`} className="border-l border-white/10 pl-3">
+                      <p className={cn("text-xs", event.ok ? "text-emerald-300" : "text-amber-300")}>
+                        {event.ok ? <Check className="mr-1 inline h-3 w-3" /> : <X className="mr-1 inline h-3 w-3" />}
+                        {event.name}{event.pid ? ` (PID ${event.pid})` : ""}: {event.message}
+                      </p>
+                      {event.path ? <p className="mt-1 break-all font-mono text-[9px] text-zinc-600">{event.path}</p> : null}
+                      <p className="mt-1 text-[9px] text-zinc-600">{new Date(event.timestamp).toLocaleString()}</p>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
           </>
         )}
+        <Dialog
+          open={Boolean(pendingAction)}
+          onOpenChange={(open) => {
+            if (!open && !closing && !modeBusy) setPendingAction(null);
+          }}
+        >
+          <DialogContent className="max-h-[92vh] max-w-3xl overflow-hidden border-white/10 bg-[#090b0e] p-0 text-zinc-100">
+            <DialogHeader className="border-b border-white/[0.08] p-5">
+              <DialogTitle className="text-lg font-black text-white">
+                {pendingAction?.kind === "close"
+                  ? `Review ${pendingAction.processes.length} close target${pendingAction.processes.length === 1 ? "" : "s"}`
+                  : pendingAction?.retryRestore
+                    ? "Review service restore"
+                    : pendingAction?.enable
+                      ? "Review background app control"
+                      : "Review background mode shutdown"}
+              </DialogTitle>
+              <DialogDescription className="text-xs leading-relaxed text-zinc-400">
+                {pendingAction?.kind === "close"
+                  ? "Check every process, file location, and reason below. Opti Gods rechecks the PID and path before sending a close request."
+                  : pendingAction?.retryRestore
+                    ? "Opti Gods will retry restoring the exact saved service settings. Windows may request administrator approval."
+                    : pendingAction?.enable
+                      ? "Only these currently running allowlisted processes can be closed in this scan. The fixed verified services below may also be stopped and disabled."
+                      : "Opti Gods will restore the saved service startup, delayed-start, and running state. Closed applications cannot be reopened automatically."}
+              </DialogDescription>
+            </DialogHeader>
+
+            <div className="max-h-[58vh] space-y-4 overflow-y-auto px-5 py-4">
+              {pendingAction?.kind === "close" && pendingAction.processes.some((process) =>
+                process.name.toLowerCase().startsWith("parsec"),
+              ) && (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/[0.08] p-3 text-xs leading-relaxed text-amber-100">
+                  Closing Parsec ends the remote-control session. Continue only if you are ready to disconnect.
+                </div>
+              )}
+              {pendingAction?.kind === "close" && pendingAction.processes.some((process) =>
+                ["discord.exe", "obs64.exe", "obs32.exe", "streamlabs.exe", "streamlabs obs.exe"].includes(process.name.toLowerCase()),
+              ) && (
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/[0.08] p-3 text-xs leading-relaxed text-amber-100">
+                  One or more selected apps may interrupt a call, live stream, or recording.
+                </div>
+              )}
+              {pendingAction?.kind === "mode" && pendingAction.enable && (
+                <div className="rounded-lg border border-red-500/25 bg-red-500/[0.06] p-3 text-xs leading-relaxed text-zinc-300">
+                  Automatic cleanup runs every 15 seconds while Opti Gods is open. Parsec, browsers, active Opti Gods WebView, Discord, OBS, Streamlabs, unknown processes, Windows/security/drivers, GPU capture, and peripheral software are excluded. Only an orphaned Microsoft-signed WebView helper with no parent process and the expected runtime path can be added. The listed updater services stay disabled across restarts until you turn the mode OFF.
+                </div>
+              )}
+
+              {pendingAction?.kind === "mode" && pendingAction.enable && (
+                <div>
+                  <h3 className="mb-2 text-[10px] font-bold uppercase tracking-wider text-zinc-500">Fixed service candidates</h3>
+                  <p className="rounded-lg border border-white/[0.08] bg-black/30 p-3 font-mono text-[10px] leading-relaxed text-zinc-300">
+                    Intel: DSAService, DSAUpdateService, SurSvc, IntelCollectorService<br />
+                    Logitech: LGHUBUpdaterService, LogiOptionsPlusUpdaterService<br />
+                    Only installed services with an approved executable path and valid expected publisher are changed. Missing, unsigned, path-mismatched, or currently installing services are skipped and logged.
+                  </p>
+                </div>
+              )}
+              {pendingAction?.kind === "mode" && !pendingAction.enable && (
+                <div>
+                  <h3 className="mb-2 text-[10px] font-bold uppercase tracking-wider text-zinc-500">Saved service baseline</h3>
+                  <p className="rounded-lg border border-white/[0.08] bg-black/30 p-3 font-mono text-[10px] leading-relaxed text-zinc-300">
+                    {pendingAction.services.length
+                      ? pendingAction.services.join(", ")
+                      : "No saved service names are available; the operation will still check for a pending restore."}
+                  </p>
+                </div>
+              )}
+
+              <div>
+                <h3 className="mb-2 text-[10px] font-bold uppercase tracking-wider text-zinc-500">
+                  {pendingAction?.kind === "close"
+                    ? "Selected processes"
+                    : pendingAction?.kind === "mode" && pendingAction.enable
+                      ? `Processes eligible in this scan (${pendingAction.processes.length})`
+                      : "Process targets"}
+                </h3>
+                {pendingAction?.kind === "mode" && !pendingAction.enable ? (
+                  <p className="rounded-lg border border-white/[0.08] bg-black/30 p-3 text-xs text-zinc-500">
+                    Turning the mode off restores services. It does not launch or reopen applications that were closed.
+                  </p>
+                ) : pendingAction?.processes.length ? (
+                  <div className="divide-y divide-white/[0.07] rounded-lg border border-white/[0.08] bg-black/30">
+                    {pendingAction.processes.map((process) => (
+                      <div key={`${process.pid}-${process.name}`} className="p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-xs font-semibold text-zinc-200">{process.name} <span className="font-mono text-zinc-500">PID {process.pid}</span></p>
+                          <span className="font-mono text-[10px] text-zinc-400">{formatBytes(process.working_set_bytes)}</span>
+                        </div>
+                        <p className="mt-1 break-all font-mono text-[9px] text-zinc-500">{process.image_path ?? "Executable path unavailable"}</p>
+                        <p className="mt-1 text-[10px] leading-relaxed text-zinc-400">{process.reason}</p>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="rounded-lg border border-white/[0.08] bg-black/30 p-3 text-xs text-zinc-500">No currently running process matches the automatic allowlist.</p>
+                )}
+              </div>
+            </div>
+
+            <DialogFooter className="border-t border-white/[0.08] p-4">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={closing || modeBusy}
+                onClick={() => setPendingAction(null)}
+                className="border-white/10 bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                disabled={closing || modeBusy}
+                onClick={confirmPendingAction}
+                className={cn(
+                  "font-bold",
+                  pendingAction?.kind === "mode" && pendingAction.enable
+                    ? "bg-red-600 text-white hover:bg-red-500"
+                    : "bg-zinc-700 text-white hover:bg-zinc-600",
+                )}
+              >
+                {closing || modeBusy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+                {pendingAction?.kind === "close"
+                  ? `Close ${pendingAction.processes.length} selected`
+                  : pendingAction?.retryRestore
+                    ? "Retry restore"
+                    : pendingAction?.enable
+                      ? "Turn ON"
+                      : "Turn OFF and restore"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       </main>
     </AppLayout>
   );

@@ -1128,11 +1128,13 @@ export interface NativeActionResult {
 export interface ProcessReducerItem {
   name: string;
   pid: number;
+  parent_pid: number;
   working_set_bytes: number;
   image_path: string | null;
   foreground: boolean;
   can_close: boolean;
   recommended: boolean;
+  background_mode_auto: boolean;
   classification: string;
   reason: string;
 }
@@ -1141,6 +1143,13 @@ export interface ProcessReducerSnapshot {
   processes: ProcessReducerItem[];
   available_physical_bytes: number;
   total_physical_bytes: number;
+}
+
+export interface ProcessReducerModeStatus {
+  enabled: boolean;
+  restore_pending: boolean;
+  services: string[];
+  events: string[];
 }
 
 export async function scanProcessReducer(): Promise<ProcessReducerSnapshot> {
@@ -1162,6 +1171,14 @@ export async function requestProcessClose(process: ProcessReducerItem): Promise<
       expected_image_path: process.image_path,
     },
   });
+}
+
+export async function getProcessReducerModeStatus(): Promise<ProcessReducerModeStatus> {
+  return invoke<ProcessReducerModeStatus>("get_process_reducer_mode_status");
+}
+
+export async function setProcessReducerMode(enabled: boolean): Promise<ProcessReducerModeStatus> {
+  return invoke<ProcessReducerModeStatus>("set_process_reducer_mode", { enabled });
 }
 
 /**

@@ -19,6 +19,7 @@ import { AuthTransitionOverlay } from "@/components/branding/auth-transition-ove
 import { ProCelebration } from "@/components/branding/pro-celebration";
 import { bootstrapNative } from "@/lib/native-bootstrap";
 import { isNative, discordCachedToken } from "@/lib/tauri-bridge";
+import { ProcessReducerBackgroundMonitor } from "@/components/process-reducer-background-monitor";
 import { showLoginSuccess } from "@/lib/auth-feedback";
 import { NATIVE_TOKEN_KEY } from "@/lib/queryClient";
 import { useAuth } from "@/hooks/use-auth";
@@ -416,6 +417,7 @@ function App() {
         <NativeTokenHandler />
         <NativeCachedTokenHandler />
         <NativeBootstrap />
+        <ProcessReducerBackgroundMonitor />
         <SessionHeartbeat />
         <VisitTracker />
         <FriendUnlockHandler />

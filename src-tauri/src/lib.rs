@@ -188,6 +188,8 @@ pub fn run() {
             commands::task_manager::get_startup_value,
             commands::process_reducer::scan_process_reducer,
             commands::process_reducer::request_process_close,
+            commands::process_reducer::get_process_reducer_mode_status,
+            commands::process_reducer::set_process_reducer_mode,
             commands::game_detection::detect_installed_games,
             commands::gaming_mode::gaming_mode_status,
             commands::gaming_mode::foreground_app,

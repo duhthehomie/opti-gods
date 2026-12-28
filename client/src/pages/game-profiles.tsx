@@ -6,8 +6,8 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
 import { useOptimizationStore } from "@/store/use-optimization-store";
 import { detectInstalledGames, isNative, type NativeInstalledGame } from "@/lib/tauri-bridge";
-import { getTweakCompatibility } from "@/lib/tweak-compatibility";
-import { TWEAK_REGISTRY, type TweakCategory } from "@/lib/tweak-registry";
+import { type TweakCategory } from "@/lib/tweak-registry";
+import { getGameProfileTweakIds } from "@/lib/game-profile-actions";
 import { applyTweakBatch } from "@/lib/native-tweak-runner";
 import { playOptimizationActionSound, RESTART_TO_SEE_CHANGES } from "@/lib/action-sound";
 
@@ -77,25 +77,8 @@ const GAME_LIBRARY: GameProfile[] = [
   { id: "game_spotify", title: "Spotify While Gaming", publisher: "Spotify", cover: "https://cdn.simpleicons.org/spotify/1DB954", coverMode: "icon", gradient: "from-green-950 via-zinc-900 to-black", description: "Reduce GPU, CPU, startup, and bandwidth overhead while keeping music available." },
 ];
 
-// These are the common hardware and Windows optimizations that can be used
-// alongside any game. GPU-specific rows are included here and then filtered by
-// getTweakCompatibility, so AMD users do not get NVIDIA rows and vice versa.
-const SHARED_PROFILE_CATEGORIES: TweakCategory[] = [
-  "registry", "network", "memory", "processes", "process-lasso", "nvidia", "amd", "intgpu",
-];
-
 function compatibleTweakCount(profile: GameProfile): number {
-  if (profile.recommendationIds) {
-    return profile.recommendationIds.filter((id) => {
-      const tweak = TWEAK_REGISTRY.find((candidate) => candidate.id === id);
-      return Boolean(tweak && tweak.safety !== "expert" && getTweakCompatibility(id).ok);
-    }).length;
-  }
-  const allowed = new Set<TweakCategory>(SHARED_PROFILE_CATEGORIES);
-  if (profile.category) allowed.add(profile.category);
-  return TWEAK_REGISTRY.filter((tweak) =>
-    allowed.has(tweak.category) && tweak.safety !== "expert" && getTweakCompatibility(tweak.id).ok
-  ).length;
+  return getGameProfileTweakIds(profile).length;
 }
 
 function GameCard({
@@ -130,8 +113,8 @@ function GameCard({
       <div className="space-y-3 p-4">
         <p className="min-h-9 text-[11px] leading-relaxed text-zinc-500">{profile.description}</p>
         <div className="flex items-center justify-between border-t border-white/[0.06] pt-3">
-           <span className="text-[10px] uppercase tracking-wider text-zinc-600">
-             {count} {profile.recommendationIds ? "recommended FPS/stability tweaks" : "full hardware-compatible tweaks"}
+            <span className="text-[10px] uppercase tracking-wider text-zinc-600">
+              {count} compatible profile tweaks
            </span>
           <button
             type="button"
@@ -214,7 +197,12 @@ export default function GameProfiles() {
       return;
     }
     try {
-      const result = await applyTweakBatch(selectedGames.map((profile) => profile.id));
+      const tweakIds = [...new Set(selectedGames.flatMap((profile) => getGameProfileTweakIds(profile)))];
+      if (tweakIds.length === 0) {
+        toast({ title: "No compatible profile tweaks", description: "Run a hardware scan or choose a supported game profile.", variant: "destructive" });
+        return;
+      }
+      const result = await applyTweakBatch(tweakIds);
       if (result.failures.length || result.skippedIds.length || result.unsupportedIds.length) {
         throw new Error(result.failures.map(failure => failure.message).join("; ") || "Some selected profiles were skipped or unsupported. Check the Windows runner results.");
       }

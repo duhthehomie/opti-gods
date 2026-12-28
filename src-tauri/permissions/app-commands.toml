@@ -180,8 +180,8 @@ commands.allow = ["scan_task_manager"]
 
 [[permission]]
 identifier = "allow-process-reducer"
-description = "Read process details and request a non-forced close for a verified process."
-commands.allow = ["scan_process_reducer", "request_process_close"]
+description = "Scan processes, request reviewed closes, and manage reversible background-app mode."
+commands.allow = ["scan_process_reducer", "request_process_close", "get_process_reducer_mode_status", "set_process_reducer_mode"]
 
 [[permission]]
 identifier = "allow-detect-installed-games"
