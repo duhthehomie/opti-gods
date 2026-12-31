@@ -324,6 +324,7 @@ permissions = [
   "allow-uninstall-fivem-pack",
   "allow-open-fivem-folder",
   "allow-install-fivem-reshade",
+  "allow-install-fivem-reshade-assets",
   "allow-install-realistic-sky-variant",
   "allow-restore-realistic-sky",
    "allow-open-msi-utility",

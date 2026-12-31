@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { CheckCircle2, Cloud, Moon, RotateCw, Sparkles, Sun, Wind } from "lucide-react";
 import type { RealisticSkyVariant } from "@/lib/tauri-bridge";
+import { Slider } from "@/components/ui/slider";
 
 type StudioMode = "packs" | "builder";
 
@@ -55,8 +56,8 @@ export interface RealisticSkyPackStudioProps {
 
 function getPreviewColors(variant: RealisticSkyVariant, hour: number): [string, string, string] {
   const selected = PACKS.find((pack) => pack.id === variant) ?? PACKS[0];
-  if (hour >= 6 && hour < 18) return selected.colors;
-  if (hour >= 18 && hour < 21) return ["#3a4a62", "#917e79", "#d1ad90"];
+  if (hour >= 6 && hour < 17) return selected.colors;
+  if (hour >= 17 && hour < 21) return ["#263b58", "#66798c", "#a8a7a0"];
   return ["#101b32", "#24334d", "#69798d"];
 }
 
@@ -80,8 +81,11 @@ export default function RealisticSkyPackStudio({
 }: RealisticSkyPackStudioProps) {
   const selected = PACKS.find((pack) => pack.id === selectedVariant) ?? PACKS[0];
   const [previewHour, setPreviewHour] = useState(12);
+  const [previewClouds, setPreviewClouds] = useState(24);
+  const [previewContrails, setPreviewContrails] = useState(42);
   const [top, middle, horizon] = getPreviewColors(selectedVariant, previewHour);
   const isNight = previewHour < 6 || previewHour >= 21;
+  const hasDaylight = previewHour >= 6 && previewHour < 21;
 
   return (
     <section className="space-y-5 text-zinc-100">
@@ -164,24 +168,45 @@ export default function RealisticSkyPackStudio({
                 <p className="text-[9px] font-bold uppercase tracking-[0.15em] text-zinc-500">Color-study preview</p>
                 <h3 id="sky-preview-title" className="text-sm font-bold">{selected.title}</h3>
               </div>
-              <label className="flex items-center gap-2 text-[10px] text-zinc-400">
-                <span>Preview time</span>
-                <select
-                  aria-label="Preview time of day"
-                  value={previewHour}
-                  onChange={(event) => setPreviewHour(Number(event.currentTarget.value))}
-                  className="rounded-md border border-white/10 bg-zinc-950 px-2 py-1 text-xs text-zinc-200"
-                >
-                  <option value="7">Dawn</option>
-                  <option value="12">Day</option>
-                  <option value="19">Dusk</option>
-                  <option value="0">Night</option>
-                </select>
-              </label>
+            </div>
+            <div className="px-4 pt-3">
+              <div className="mb-1 flex justify-between text-[9px] text-zinc-500">
+                <span>00:00 · Night</span>
+                <span>{String(previewHour).padStart(2, "0")}:00</span>
+                <span>23:00 · Night</span>
+              </div>
+              <Slider
+                aria-label="Preview time of day"
+                value={[previewHour]}
+                onValueChange={([value]) => setPreviewHour(value)}
+                min={0}
+                max={23}
+                step={1}
+                className="w-full"
+                data-testid="slider-realistic-preview-hour"
+              />
             </div>
             <div data-sky-preview className="relative h-40 overflow-hidden transition-colors duration-300" style={{ background: `linear-gradient(180deg, ${top} 0%, ${middle} 58%, ${horizon} 100%)` }}>
               <div className="absolute inset-x-0 bottom-0 h-[34%] bg-gradient-to-t from-[#1b222a]/55 to-transparent" />
               <div className="absolute bottom-[28%] left-0 right-0 h-px bg-white/20" />
+              {previewClouds > 0 && hasDaylight && (
+                <div
+                  className="pointer-events-none absolute inset-x-[8%] top-[30%] h-[28%]"
+                  aria-hidden="true"
+                  style={{ opacity: previewClouds / 100 }}
+                >
+                  <div className="absolute left-[8%] top-[36%] h-5 w-20 rounded-full bg-[#dbe3e8]/60 blur-md" />
+                  <div className="absolute left-[12%] top-[24%] h-5 w-14 rounded-full bg-[#e7ecee]/55 blur-md" />
+                  <div className="absolute right-[9%] top-[46%] h-4 w-24 rounded-full bg-[#d4dfe7]/50 blur-md" />
+                  <div className="absolute right-[16%] top-[32%] h-5 w-16 rounded-full bg-[#e4e9ed]/45 blur-md" />
+                </div>
+              )}
+              {previewContrails > 0 && hasDaylight && (
+                <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true" style={{ opacity: previewContrails / 100 }}>
+                  <span className="absolute left-[27%] top-[21%] h-px w-[68%] origin-left rotate-[13deg] bg-white/80 shadow-[0_0_3px_rgba(255,255,255,0.55)]" />
+                  <span className="absolute left-[44%] top-[11%] h-px w-[53%] origin-left -rotate-[10deg] bg-white/75 shadow-[0_0_3px_rgba(255,255,255,0.5)]" />
+                </div>
+              )}
               {!isNight ? (
                 <>
                   <div className="absolute right-[22%] top-[23%] h-7 w-7 rounded-full bg-[#ded3c2]/15 blur-md" />
@@ -190,11 +215,36 @@ export default function RealisticSkyPackStudio({
               ) : (
                 <div className="absolute right-[22%] top-[23%] h-3 w-3 rounded-full border border-[#d8e0ea]/70 bg-[#d8e0ea]/15 shadow-[0_0_12px_rgba(216,224,234,0.12)]" aria-label="Moon preview" />
               )}
-              <span className="absolute bottom-2 left-3 rounded border border-white/15 bg-black/35 px-2 py-1 text-[8px] font-bold uppercase tracking-wider text-white/70">
-                Simulated color only · not an in-game capture
+              <span className="absolute bottom-2 left-3 rounded border border-white/15 bg-black/45 px-2 py-1 text-[8px] font-bold uppercase tracking-wider text-white/75">
+                Preview study only · not an in-game capture
               </span>
             </div>
           </section>
+          {mode === "builder" && (
+            <section aria-label="Custom sky preview controls" className="space-y-4 rounded-xl border border-white/[0.08] bg-zinc-900/55 p-4">
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-3">
+                  <label htmlFor="preview-clouds" className="flex items-center gap-2 text-xs font-semibold text-zinc-200">
+                    <Cloud className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" /> Clouds
+                  </label>
+                  <span className="text-[10px] tabular-nums text-zinc-500">{previewClouds}%</span>
+                </div>
+                <Slider id="preview-clouds" aria-label="Preview cloud amount" value={[previewClouds]} onValueChange={([value]) => setPreviewClouds(value)} min={0} max={100} step={1} data-testid="slider-preview-clouds" />
+              </div>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-3">
+                  <label htmlFor="preview-contrails" className="flex items-center gap-2 text-xs font-semibold text-zinc-200">
+                    <Wind className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" /> Contrails
+                  </label>
+                  <span className="text-[10px] tabular-nums text-zinc-500">{previewContrails}%</span>
+                </div>
+                <Slider id="preview-contrails" aria-label="Preview contrail visibility" value={[previewContrails]} onValueChange={([value]) => setPreviewContrails(value)} min={0} max={100} step={1} data-testid="slider-preview-contrails" />
+              </div>
+              <p className="text-[10px] leading-relaxed text-amber-100/70">
+                These two controls change this preview only. The installed safe color looks edit FiveM’s existing sky values; they do not install cloud or contrail models.
+              </p>
+            </section>
+          )}
           <div className="grid grid-cols-2 gap-2 text-[10px]">
             <div className="flex items-center gap-2 rounded-lg border border-white/[0.07] bg-zinc-900/55 px-3 py-2.5 text-zinc-400">
               <Cloud className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
@@ -206,7 +256,7 @@ export default function RealisticSkyPackStudio({
             </div>
           </div>
           <p className="text-[10px] leading-relaxed text-zinc-500">
-            Thin crossing contrails require verified cloud models and textures. The current safe color pack does not fake streaks or replace your other RPF mods.
+            Thin crossing contrails require a verified, redistributable cloud model and texture set. The safe color pack does not replace your other RPF mods.
           </p>
         </aside>
       </div>
