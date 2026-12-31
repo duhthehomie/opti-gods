@@ -1,11 +1,17 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use tauri::{AppHandle, Emitter};
 
 const OFFICIAL_RESHADE_PAGE: &str = "https://reshade.me/";
 const MAX_INSTALLER_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_SKY_XML_BYTES: usize = 2_000_000;
+const CLOUDS_XML_SIZE: usize = 12_151;
+const CLOUD_KEYFRAMES_XML_SIZE: usize = 95_654;
+const CONTRAILS_RPF_SIZE: usize = 49_356_800;
+const CLOUDS_XML_SHA256: &str = "e403cfae123bcba438807812d9cef71d2da39347bc4bea56c14454e228bcf0b8";
+const CLOUD_KEYFRAMES_XML_SHA256: &str = "616a136b50684f79502212d32da28aaf125bc66dec2d0aa589838f6384610cb4";
+const CONTRAILS_RPF_SHA256: &str = "de66a77e28e6886b84b0bf1ab4d0b15cc57e4818d2431a9b92faef4810ef2040";
 
 #[derive(Clone, Serialize)]
 pub struct ReShadeInstallProgress {
@@ -49,11 +55,38 @@ pub struct RealisticSkyResult {
     pub message: String,
 }
 
+#[derive(Clone, Serialize)]
+pub struct GraphicsPackInstallProgress {
+    pub stage: String,
+    pub percent: u8,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RealisticCloudPackResult {
+    pub ok: bool,
+    pub files_installed: usize,
+    pub message: String,
+}
+
 #[derive(Deserialize, Serialize)]
 struct SkyBackupManifest {
     original_sha256: String,
     installed_sha256: String,
     variant: String,
+}
+
+#[derive(Deserialize, Serialize)]
+struct CloudPackBackupManifest {
+    files: Vec<CloudPackBackupEntry>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct CloudPackBackupEntry {
+    relative_path: String,
+    original_sha256: Option<String>,
+    backup_name: Option<String>,
+    installed_sha256: String,
 }
 
 struct TempDirectory(PathBuf);
@@ -68,6 +101,16 @@ fn emit_progress(app: &AppHandle, stage: &str, percent: u8) {
     let _ = app.emit(
         "reshade-install-progress",
         ReShadeInstallProgress {
+            stage: stage.to_string(),
+            percent: percent.min(100),
+        },
+    );
+}
+
+fn emit_graphics_pack_progress(app: &AppHandle, stage: &str, percent: u8) {
+    let _ = app.emit(
+        "realistic-cloud-pack-progress",
+        GraphicsPackInstallProgress {
             stage: stage.to_string(),
             percent: percent.min(100),
         },
@@ -766,6 +809,431 @@ fn save_text_safely(path: &Path, content: &[u8]) -> Result<(), String> {
     std::fs::rename(&temp, path).map_err(|_| "Could not finish installing the FiveM sky file.".to_string())
 }
 
+fn save_binary_safely(path: &Path, content: &[u8]) -> Result<(), String> {
+    let parent = path.parent().ok_or_else(|| "The graphics file location is invalid.".to_string())?;
+    let file_name = path.file_name().and_then(|name| name.to_str()).unwrap_or("graphics-pack");
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temp = parent.join(format!(".{file_name}.optigods-{stamp}.tmp"));
+    std::fs::write(&temp, content).map_err(|_| "Could not stage a graphics-pack file.".to_string())?;
+    if path.exists() {
+        std::fs::remove_file(path).map_err(|_| "Could not replace a backed-up graphics-pack file.".to_string())?;
+    }
+    std::fs::rename(&temp, path).map_err(|_| "Could not finish writing a graphics-pack file.".to_string())
+}
+
+fn graphics_asset_url(api_base: &str, asset_id: &str) -> Result<reqwest::Url, String> {
+    if !matches!(asset_id, "clouds" | "cloud-keyframes" | "contrails") {
+        return Err("The requested Graphics Studio asset is not supported.".to_string());
+    }
+    let mut url = reqwest::Url::parse(api_base.trim_end_matches('/'))
+        .map_err(|_| "The Graphics Studio asset server address is invalid.".to_string())?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || !matches!(url.host_str(), Some("optigods.com" | "optigods.replit.app"))
+    {
+        return Err("The Graphics Studio asset server is not an approved Opti Gods host.".to_string());
+    }
+    url.set_path(&format!("/api/graphics-studio/assets/{asset_id}"));
+    url.set_query(None);
+    url.set_fragment(None);
+    Ok(url)
+}
+
+async fn download_graphics_asset(
+    client: &reqwest::Client,
+    app: &AppHandle,
+    api_base: &str,
+    asset_id: &str,
+    native_auth: Option<&str>,
+    admin_key: Option<&str>,
+    expected_size: usize,
+    expected_sha256: &str,
+    progress_start: u8,
+    progress_end: u8,
+) -> Result<Vec<u8>, String> {
+    let url = graphics_asset_url(api_base, asset_id)?;
+    let mut request = client.get(url);
+    for (header_name, value) in [
+        ("X-Native-Auth", native_auth),
+        ("X-Admin-Key", admin_key),
+    ] {
+        if let Some(value) = value.filter(|value| !value.is_empty()) {
+            if value.len() > 4096 || value.contains('\r') || value.contains('\n') {
+                return Err("The Graphics Studio sign-in token is invalid.".to_string());
+            }
+            request = request.header(header_name, value);
+        }
+    }
+    let mut response = request
+        .send()
+        .await
+        .map_err(|_| "Could not reach the Graphics Studio asset server. Check your connection and try again.".to_string())?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED
+        || response.status() == reqwest::StatusCode::FORBIDDEN
+    {
+        return Err("Graphics Studio access is required. Sign in to Discord and confirm your access is enabled.".to_string());
+    }
+    if !response.status().is_success() {
+        return Err("The Graphics Studio asset server could not provide this pack.".to_string());
+    }
+    if !matches!(response.url().host_str(), Some("optigods.com" | "optigods.replit.app")) {
+        return Err("The Graphics Studio asset download redirected to an unapproved host.".to_string());
+    }
+    if response.content_length() != Some(expected_size as u64) {
+        return Err("The downloaded Graphics Studio file has an unexpected size; nothing was installed.".to_string());
+    }
+
+    let mut contents = Vec::with_capacity(expected_size);
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| "The Graphics Studio download stopped before it finished.".to_string())?
+    {
+        contents.extend_from_slice(&chunk);
+        if contents.len() > expected_size {
+            return Err("The downloaded Graphics Studio file was larger than expected; nothing was installed.".to_string());
+        }
+        let ratio = contents.len() as f64 / expected_size as f64;
+        let percent = progress_start + ((progress_end - progress_start) as f64 * ratio) as u8;
+        emit_graphics_pack_progress(app, &format!("Downloading {asset_id}"), percent);
+    }
+    if contents.len() != expected_size || sha256(&contents) != expected_sha256 {
+        return Err("A Graphics Studio file failed its integrity check; nothing was installed.".to_string());
+    }
+    Ok(contents)
+}
+
+fn validate_cloud_pack_payloads(clouds: &[u8], keyframes: &[u8], contrails: &[u8]) -> Result<(), String> {
+    if clouds.len() != CLOUDS_XML_SIZE
+        || keyframes.len() != CLOUD_KEYFRAMES_XML_SIZE
+        || contrails.len() != CONTRAILS_RPF_SIZE
+        || sha256(clouds) != CLOUDS_XML_SHA256
+        || sha256(keyframes) != CLOUD_KEYFRAMES_XML_SHA256
+        || sha256(contrails) != CONTRAILS_RPF_SHA256
+    {
+        return Err("A Clouds or Contrails asset failed verification; no FiveM files were changed.".to_string());
+    }
+    let clouds_text = std::str::from_utf8(clouds)
+        .map_err(|_| "The Clouds configuration is not valid UTF-8.".to_string())?;
+    let keyframes_text = std::str::from_utf8(keyframes)
+        .map_err(|_| "The cloud keyframes configuration is not valid UTF-8.".to_string())?;
+    if !clouds_text.contains("<CloudHatManager>") || !clouds_text.contains("</CloudHatManager>")
+        || !keyframes_text.contains("<CloudSettingsMap>") || !keyframes_text.contains("</CloudSettingsMap>")
+        || !contrails.starts_with(b"7FPR")
+    {
+        return Err("The downloaded Clouds or Contrails file has an unsupported format; nothing was installed.".to_string());
+    }
+    Ok(())
+}
+
+fn cloud_pack_backup_paths(app_dir: &Path) -> (PathBuf, PathBuf) {
+    let backup_dir = app_dir.join(".optigods-backups").join("clouds-contrails");
+    (backup_dir.clone(), backup_dir.join("manifest.json"))
+}
+
+fn cloud_pack_target(app_dir: &Path, relative_path: &str) -> Option<PathBuf> {
+    match relative_path {
+        "citizen/common/data/clouds.xml" => Some(
+            app_dir.join("citizen").join("common").join("data").join("clouds.xml"),
+        ),
+        "citizen/common/data/cloudkeyframes.xml" => Some(
+            app_dir.join("citizen").join("common").join("data").join("cloudkeyframes.xml"),
+        ),
+        "mods/OptiGods-Contrails.rpf" => Some(app_dir.join("mods").join("OptiGods-Contrails.rpf")),
+        _ => None,
+    }
+}
+
+fn safe_regular_file(path: &Path) -> Result<Vec<u8>, String> {
+    let metadata = std::fs::symlink_metadata(path)
+        .map_err(|_| format!("The required FiveM file {} was not found.", path.file_name().unwrap_or_default().to_string_lossy()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("A Clouds or Contrails destination is not a normal file. Nothing was changed.".to_string());
+    }
+    if metadata.len() > (CONTRAILS_RPF_SIZE as u64) {
+        return Err("A Clouds or Contrails file is larger than the supported safety limit.".to_string());
+    }
+    std::fs::read(path).map_err(|_| "Could not read a Clouds or Contrails destination file.".to_string())
+}
+
+fn ensure_safe_parent_directories(root: &Path, file_path: &Path) -> Result<(), String> {
+    let root_metadata = std::fs::symlink_metadata(root)
+        .map_err(|_| "FiveM's application folder could not be inspected.".to_string())?;
+    if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
+        return Err("FiveM's application folder is not a normal directory.".to_string());
+    }
+    let parent = file_path.parent().ok_or_else(|| "A graphics-pack file path is invalid.".to_string())?;
+    let relative = parent.strip_prefix(root)
+        .map_err(|_| "A graphics-pack file path escaped the FiveM folder.".to_string())?;
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        if !matches!(component, Component::Normal(_)) {
+            return Err("A graphics-pack folder path is unsafe.".to_string());
+        }
+        current.push(component);
+        let metadata = std::fs::symlink_metadata(&current)
+            .map_err(|_| "A required FiveM graphics folder was not found.".to_string())?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err("A Clouds or Contrails folder is a link or not a normal directory.".to_string());
+        }
+    }
+    Ok(())
+}
+
+fn ensure_optional_plain_directory(path: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            Err("The Opti Gods backup location is not a normal folder.".to_string())
+        }
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err("The Opti Gods backup location could not be inspected.".to_string()),
+    }
+}
+
+fn validate_cloud_backup_contents(backup_dir: &Path) -> Result<(), String> {
+    let expected = [
+        "manifest.json",
+        "original-clouds.xml",
+        "original-cloudkeyframes.xml",
+    ];
+    let mut found = std::collections::HashSet::new();
+    for entry in std::fs::read_dir(backup_dir)
+        .map_err(|_| "Could not inspect the Clouds and Contrails backup folder.".to_string())?
+    {
+        let entry = entry.map_err(|_| "Could not inspect the Clouds and Contrails backup folder.".to_string())?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        let metadata = std::fs::symlink_metadata(entry.path())
+            .map_err(|_| "Could not inspect a Clouds and Contrails backup file.".to_string())?;
+        if !expected.contains(&name.as_str())
+            || !found.insert(name)
+            || metadata.file_type().is_symlink()
+            || !metadata.is_file()
+        {
+            return Err("The backup folder contains unexpected files. It was preserved.".to_string());
+        }
+    }
+    if expected.iter().any(|name| !found.contains(*name)) {
+        return Err("The Clouds and Contrails backup is incomplete. Nothing was changed.".to_string());
+    }
+    Ok(())
+}
+
+fn rollback_cloud_pack_changes(snapshots: &[(PathBuf, Option<Vec<u8>>)]) {
+    for (path, original) in snapshots.iter().rev() {
+        match original {
+            Some(contents) => {
+                let _ = save_binary_safely(path, contents);
+            }
+            None => {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+fn install_cloud_pack_files(
+    app_dir: &Path,
+    clouds: &[u8],
+    keyframes: &[u8],
+    contrails: &[u8],
+) -> Result<RealisticCloudPackResult, String> {
+    validate_cloud_pack_payloads(clouds, keyframes, contrails)?;
+    let app_metadata = std::fs::symlink_metadata(app_dir)
+        .map_err(|_| "FiveM's application folder could not be inspected.".to_string())?;
+    if app_metadata.file_type().is_symlink() || !app_metadata.is_dir() {
+        return Err("FiveM's application folder is not a normal directory.".to_string());
+    }
+    let mods_dir = app_dir.join("mods");
+    if let Ok(metadata) = std::fs::symlink_metadata(&mods_dir) {
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err("FiveM's mods folder is not a normal directory. Nothing was changed.".to_string());
+        }
+    } else {
+        std::fs::create_dir_all(&mods_dir)
+            .map_err(|_| "Could not create FiveM's mods folder. Nothing was changed.".to_string())?;
+    }
+
+    let targets = [
+        (
+            "citizen/common/data/clouds.xml",
+            cloud_pack_target(app_dir, "citizen/common/data/clouds.xml").unwrap(),
+            "original-clouds.xml",
+            clouds,
+        ),
+        (
+            "citizen/common/data/cloudkeyframes.xml",
+            cloud_pack_target(app_dir, "citizen/common/data/cloudkeyframes.xml").unwrap(),
+            "original-cloudkeyframes.xml",
+            keyframes,
+        ),
+        (
+            "mods/OptiGods-Contrails.rpf",
+            cloud_pack_target(app_dir, "mods/OptiGods-Contrails.rpf").unwrap(),
+            "",
+            contrails,
+        ),
+    ];
+
+    let (backup_dir, manifest_path) = cloud_pack_backup_paths(app_dir);
+    let backup_root = app_dir.join(".optigods-backups");
+    ensure_optional_plain_directory(&backup_root)?;
+    for (_, path, _, _) in &targets {
+        ensure_safe_parent_directories(app_dir, path)?;
+    }
+    if std::fs::symlink_metadata(&backup_dir).is_ok() {
+        return Err("A Clouds and Contrails backup already exists. Restore it before installing again.".to_string());
+    }
+    if std::fs::symlink_metadata(&manifest_path).is_ok() {
+        return Err("A Clouds and Contrails backup record already exists. Restore it before installing again.".to_string());
+    }
+
+    let mut originals = Vec::with_capacity(targets.len());
+    for (relative_path, path, _, _) in &targets {
+        match *relative_path {
+            "mods/OptiGods-Contrails.rpf" => {
+                if std::fs::symlink_metadata(path).is_ok() {
+                    return Err("OptiGods-Contrails.rpf already exists. It was left untouched.".to_string());
+                }
+                originals.push((path.clone(), None));
+            }
+            _ => {
+                let contents = safe_regular_file(path)?;
+                if contents.len() > MAX_SKY_XML_BYTES {
+                    return Err("A FiveM Clouds file is larger than the supported backup limit. Nothing was changed.".to_string());
+                }
+                originals.push((path.clone(), Some(contents)));
+            }
+        }
+    }
+
+    std::fs::create_dir_all(&backup_dir)
+        .map_err(|_| "Could not create a rollback backup. No FiveM files were changed.".to_string())?;
+    let mut manifest_files = Vec::with_capacity(targets.len());
+    for ((relative_path, _, backup_name, payload), (_, original)) in targets.iter().zip(originals.iter()) {
+        let backup_file = if backup_name.is_empty() { None } else { Some((*backup_name).to_string()) };
+        if let (Some(name), Some(contents)) = (backup_file.as_deref(), original.as_deref()) {
+            let backup_path = backup_dir.join(name);
+            if let Err(_) = std::fs::write(&backup_path, contents) {
+                let _ = std::fs::remove_dir_all(&backup_dir);
+                return Err("Could not save the original Clouds files. Nothing was changed.".to_string());
+            }
+        }
+        manifest_files.push(CloudPackBackupEntry {
+            relative_path: (*relative_path).to_string(),
+            original_sha256: original.as_deref().map(sha256),
+            backup_name: backup_file,
+            installed_sha256: sha256(payload),
+        });
+    }
+
+    for (index, (_, path, _, payload)) in targets.iter().enumerate() {
+        if let Err(error) = save_binary_safely(path, payload) {
+            rollback_cloud_pack_changes(&originals[..=index]);
+            let _ = std::fs::remove_dir_all(&backup_dir);
+            return Err(error);
+        }
+    }
+    let manifest = CloudPackBackupManifest { files: manifest_files };
+    let serialized = match serde_json::to_vec_pretty(&manifest) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            rollback_cloud_pack_changes(&originals);
+            let _ = std::fs::remove_dir_all(&backup_dir);
+            return Err("Could not create the Clouds and Contrails rollback record.".to_string());
+        }
+    };
+    if save_binary_safely(&manifest_path, &serialized).is_err() {
+        rollback_cloud_pack_changes(&originals);
+        let _ = std::fs::remove_dir_all(&backup_dir);
+        return Err("Could not save the rollback record; the original files were restored.".to_string());
+    }
+
+    Ok(RealisticCloudPackResult {
+        ok: true,
+        files_installed: targets.len(),
+        message: "Installed the reviewed Clouds XML files and OptiGods-Contrails.rpf. Existing RPF mods were left untouched; use Restore original to undo these three files.".to_string(),
+    })
+}
+
+fn restore_cloud_pack_files(app_dir: &Path) -> Result<RealisticCloudPackResult, String> {
+    let (backup_dir, manifest_path) = cloud_pack_backup_paths(app_dir);
+    ensure_optional_plain_directory(&app_dir.join(".optigods-backups"))?;
+    ensure_safe_parent_directories(app_dir, &manifest_path)?;
+    validate_cloud_backup_contents(&backup_dir)?;
+    let manifest: CloudPackBackupManifest = serde_json::from_slice(
+        &safe_regular_file(&manifest_path).map_err(|_| "No valid Opti Gods Clouds and Contrails backup was found.".to_string())?,
+    )
+    .map_err(|_| "The Clouds and Contrails backup record is invalid.".to_string())?;
+    if manifest.files.len() != 3 {
+        return Err("The Clouds and Contrails backup record has an unexpected file list. Nothing was changed.".to_string());
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut current_files = Vec::with_capacity(manifest.files.len());
+    let mut restore_files = Vec::with_capacity(manifest.files.len());
+    for entry in &manifest.files {
+        if !seen.insert(entry.relative_path.as_str()) {
+            return Err("The Clouds and Contrails backup record contains duplicate paths.".to_string());
+        }
+        let target = cloud_pack_target(app_dir, &entry.relative_path)
+            .ok_or_else(|| "The Clouds and Contrails backup record contains an unsupported path.".to_string())?;
+        let current = safe_regular_file(&target)?;
+        if sha256(&current) != entry.installed_sha256 {
+            return Err(format!(
+                "{} changed after Opti Gods installed it. Current files and backups were preserved.",
+                target.file_name().unwrap_or_default().to_string_lossy()
+            ));
+        }
+        let original = match (&entry.backup_name, &entry.original_sha256) {
+            (Some(name), Some(expected_hash))
+                if matches!(name.as_str(), "original-clouds.xml" | "original-cloudkeyframes.xml") =>
+            {
+                let backup = safe_regular_file(&backup_dir.join(name))?;
+                if backup.len() > MAX_SKY_XML_BYTES || sha256(&backup) != *expected_hash {
+                    return Err("An original Clouds backup failed its integrity check. Nothing was changed.".to_string());
+                }
+                Some(backup)
+            }
+            (None, None) if entry.relative_path == "mods/OptiGods-Contrails.rpf" => None,
+            _ => return Err("The Clouds and Contrails backup record is inconsistent. Nothing was changed.".to_string()),
+        };
+        current_files.push((target.clone(), Some(current)));
+        restore_files.push((target, original));
+    }
+    if seen.len() != 3
+        || !seen.contains("citizen/common/data/clouds.xml")
+        || !seen.contains("citizen/common/data/cloudkeyframes.xml")
+        || !seen.contains("mods/OptiGods-Contrails.rpf")
+    {
+        return Err("The Clouds and Contrails backup record is incomplete. Nothing was changed.".to_string());
+    }
+
+    for (index, (target, original)) in restore_files.iter().enumerate() {
+        let result = match original {
+            Some(contents) => save_binary_safely(target, contents),
+            None => std::fs::remove_file(target)
+                .map_err(|_| "Could not remove OptiGods-Contrails.rpf during restore.".to_string()),
+        };
+        if let Err(error) = result {
+            rollback_cloud_pack_changes(&current_files[..=index]);
+            return Err(error);
+        }
+    }
+    std::fs::remove_dir_all(&backup_dir)
+        .map_err(|_| "The original files were restored, but the backup folder could not be cleared.".to_string())?;
+    Ok(RealisticCloudPackResult {
+        ok: true,
+        files_installed: 0,
+        message: "Restored the original Clouds files and removed OptiGods-Contrails.rpf. Other FiveM mods were left untouched.".to_string(),
+    })
+}
+
 fn sky_backup_paths(app_dir: &Path) -> (PathBuf, PathBuf) {
     let backup_dir = app_dir.join(".optigods-backups").join("realistic-sky");
     (backup_dir.join("original.xml"), backup_dir.join("manifest.json"))
@@ -876,6 +1344,94 @@ pub fn restore_realistic_sky() -> Result<RealisticSkyResult, String> {
     #[cfg(not(windows))]
     {
         Err("Realistic FiveM pack rollback is available in the Windows app.".to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn install_realistic_cloud_contrail_pack(
+    app: AppHandle,
+    api_base: String,
+    native_auth: Option<String>,
+    admin_key: Option<String>,
+) -> Result<RealisticCloudPackResult, String> {
+    #[cfg(windows)]
+    {
+        emit_graphics_pack_progress(&app, "Checking FiveM and Graphics Studio access", 2);
+        ensure_fivem_closed()?;
+        let app_dir = five_m_app_dir()?;
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(180))
+            .build()
+            .map_err(|_| "Could not prepare a secure Graphics Studio download.".to_string())?;
+        let native_auth = native_auth.as_deref();
+        let admin_key = admin_key.as_deref();
+
+        emit_graphics_pack_progress(&app, "Downloading Contrails", 5);
+        let contrails = download_graphics_asset(
+            &client,
+            &app,
+            &api_base,
+            "contrails",
+            native_auth,
+            admin_key,
+            CONTRAILS_RPF_SIZE,
+            CONTRAILS_RPF_SHA256,
+            5,
+            86,
+        )
+        .await?;
+        let clouds = download_graphics_asset(
+            &client,
+            &app,
+            &api_base,
+            "clouds",
+            native_auth,
+            admin_key,
+            CLOUDS_XML_SIZE,
+            CLOUDS_XML_SHA256,
+            86,
+            90,
+        )
+        .await?;
+        let keyframes = download_graphics_asset(
+            &client,
+            &app,
+            &api_base,
+            "cloud-keyframes",
+            native_auth,
+            admin_key,
+            CLOUD_KEYFRAMES_XML_SIZE,
+            CLOUD_KEYFRAMES_XML_SHA256,
+            90,
+            94,
+        )
+        .await?;
+
+        emit_graphics_pack_progress(&app, "Verifying Clouds and Contrails", 96);
+        validate_cloud_pack_payloads(&clouds, &keyframes, &contrails)?;
+        emit_graphics_pack_progress(&app, "Installing Clouds and Contrails", 98);
+        let result = install_cloud_pack_files(&app_dir, &clouds, &keyframes, &contrails)?;
+        emit_graphics_pack_progress(&app, "Installed Clouds and Contrails", 100);
+        Ok(result)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, api_base, native_auth, admin_key);
+        Err("Clouds and Contrails installation is available in the Windows app.".to_string())
+    }
+}
+
+#[tauri::command]
+pub fn restore_realistic_cloud_contrail_pack() -> Result<RealisticCloudPackResult, String> {
+    #[cfg(windows)]
+    {
+        ensure_fivem_closed()?;
+        let app_dir = five_m_app_dir()?;
+        restore_cloud_pack_files(&app_dir)
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Clouds and Contrails rollback is available in the Windows app.".to_string())
     }
 }
 

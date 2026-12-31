@@ -57,3 +57,6 @@ ZERNIO_PROFILE_ID = "6aa0ea4eecb23f483b79d0d6"
 [postMerge]
 path = "scripts/post-merge.sh"
 timeoutMs = 20000
+
+[objectStorage]
+defaultBucketID = "replit-objstore-73321c93-8518-4f70-8c33-039be88ba233"

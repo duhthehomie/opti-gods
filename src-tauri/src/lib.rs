@@ -180,6 +180,8 @@ pub fn run() {
             commands::graphics::install_fivem_reshade_assets,
             commands::graphics::install_realistic_sky_variant,
             commands::graphics::restore_realistic_sky,
+            commands::graphics::install_realistic_cloud_contrail_pack,
+            commands::graphics::restore_realistic_cloud_contrail_pack,
             commands::misc::read_text_file,
             commands::misc::read_fivem_log,
              commands::misc::open_msi_utility,

@@ -59,6 +59,8 @@
     "allow-install-fivem-reshade-assets",
     "allow-install-realistic-sky-variant",
     "allow-restore-realistic-sky",
+    "allow-install-realistic-cloud-contrail-pack",
+    "allow-restore-realistic-cloud-contrail-pack",
     "allow-open-msi-utility",
     "allow-import-nvidia-preset",
     "allow-scan-task-manager",

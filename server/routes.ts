@@ -1,5 +1,7 @@
 import type { Express, Request, Response } from "express";
 import type { Server } from "http";
+import { pipeline } from "node:stream/promises";
+import { Client as AppStorageClient } from "@replit/object-storage";
 import { createNativeScriptHandler } from "./native-script-delivery";
 import { storage } from "./storage";
 import { api } from "@shared/routes";
@@ -8859,6 +8861,67 @@ Rules:
   });
 
   // ── Graphics Studio — Discord-ID-locked per-user access ─────────────────────
+
+  // These immutable, content-addressed files live in private App Storage so the
+  // Windows installer can fetch only the reviewed cloud/contrail payloads.
+  const graphicsStudioAssets = {
+    clouds: {
+      objectName: "graphics-studio/sky-assets/e403cfae123bcba4/OptiGods-Clouds.xml",
+      fileName: "OptiGods-Clouds.xml",
+      size: 12_151,
+      sha256: "e403cfae123bcba438807812d9cef71d2da39347bc4bea56c14454e228bcf0b8",
+    },
+    "cloud-keyframes": {
+      objectName: "graphics-studio/sky-assets/616a136b50684f79/OptiGods-CloudKeyframes.xml",
+      fileName: "OptiGods-CloudKeyframes.xml",
+      size: 95_654,
+      sha256: "616a136b50684f79502212d32da28aaf125bc66dec2d0aa589838f6384610cb4",
+    },
+    contrails: {
+      objectName: "graphics-studio/sky-assets/de66a77e28e6886b/OptiGods-Contrails.rpf",
+      fileName: "OptiGods-Contrails.rpf",
+      size: 49_356_800,
+      sha256: "de66a77e28e6886b84b0bf1ab4d0b15cc57e4818d2431a9b92faef4810ef2040",
+    },
+  } as const;
+
+  // Native downloads require a Discord session that has Graphics Studio access.
+  // The admin key path remains available to the owner for local release testing.
+  app.get("/api/graphics-studio/assets/:assetId", rateLimit(12, 60_000, 30), async (req, res) => {
+    const assetId = typeof req.params.assetId === "string" ? req.params.assetId : "";
+    if (!Object.prototype.hasOwnProperty.call(graphicsStudioAssets, assetId)) {
+      return res.status(404).json({ error: "That Graphics Studio asset was not found." });
+    }
+    const asset = graphicsStudioAssets[assetId as keyof typeof graphicsStudioAssets];
+    if (!asset) return res.status(404).json({ error: "That Graphics Studio asset was not found." });
+
+    const adminKey = process.env.ADMIN_KEY;
+    const isAdmin = Boolean(adminKey && req.header("x-admin-key") === adminKey);
+    let userId: string | null = typeof req.session?.userId === "string" ? req.session.userId : null;
+    const nativeHeader = req.header("x-native-auth");
+    if (!userId && nativeHeader) userId = await validateNativeToken(nativeHeader);
+    if (!isAdmin && (!userId || !(await storage.hasGraphicsStudio(userId)))) {
+      return res.status(403).json({ error: "Graphics Studio access is required to download these assets." });
+    }
+
+    try {
+      const stream = new AppStorageClient().downloadAsStream(asset.objectName, { decompress: true });
+      res.status(200).set({
+        "Content-Type": "application/octet-stream",
+        "Content-Length": String(asset.size),
+        "Content-Disposition": `attachment; filename="${asset.fileName}"`,
+        "Cache-Control": "private, no-store",
+        "X-Asset-SHA256": asset.sha256,
+      });
+      await pipeline(stream, res);
+    } catch (error) {
+      console.error("[graphics-studio-assets] App Storage download failed", error);
+      if (!res.headersSent) {
+        return res.status(503).json({ error: "The Graphics Studio asset is temporarily unavailable." });
+      }
+      res.destroy();
+    }
+  });
 
   // User — check if current Discord session has Graphics Studio access
   app.get("/api/graphics-studio/status", async (req, res) => {

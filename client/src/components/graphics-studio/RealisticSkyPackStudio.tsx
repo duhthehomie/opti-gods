@@ -46,6 +46,14 @@ export interface RealisticSkyPackStudioProps {
   onInstall: (variant: RealisticSkyVariant) => void;
   onRestore: () => void;
   restoreBusy: boolean;
+  cloudContrailBusy: boolean;
+  cloudContrailRestoreBusy: boolean;
+  cloudContrailProgress: number;
+  cloudContrailStage: string;
+  cloudContrailStatus: string;
+  cloudContrailError: string | null;
+  onInstallCloudContrails: () => void;
+  onRestoreCloudContrails: () => void;
   aiPrompt: string;
   aiLoading: boolean;
   aiError: string;
@@ -72,6 +80,14 @@ export default function RealisticSkyPackStudio({
   onInstall,
   onRestore,
   restoreBusy,
+  cloudContrailBusy,
+  cloudContrailRestoreBusy,
+  cloudContrailProgress,
+  cloudContrailStage,
+  cloudContrailStatus,
+  cloudContrailError,
+  onInstallCloudContrails,
+  onRestoreCloudContrails,
   aiPrompt,
   aiLoading,
   aiError,
@@ -241,22 +257,78 @@ export default function RealisticSkyPackStudio({
                 <Slider id="preview-contrails" aria-label="Preview contrail visibility" value={[previewContrails]} onValueChange={([value]) => setPreviewContrails(value)} min={0} max={100} step={1} data-testid="slider-preview-contrails" />
               </div>
               <p className="text-[10px] leading-relaxed text-amber-100/70">
-                These two controls change this preview only. The installed safe color looks edit FiveM’s existing sky values; they do not install cloud or contrail models.
+                These two controls change this preview only. The Clouds + Contrails install uses the supplied, fixed game assets; it does not translate slider values into model changes.
               </p>
             </section>
           )}
+          <section aria-labelledby="cloud-contrail-pack-title" className="space-y-3 rounded-xl border border-white/[0.09] bg-zinc-900/70 p-4">
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-sky-300/15 bg-sky-300/[0.07]">
+                <Cloud className="h-4 w-4 text-sky-200" aria-hidden="true" />
+              </div>
+              <div>
+                <h3 id="cloud-contrail-pack-title" className="text-sm font-bold">Clouds + Contrails pack</h3>
+                <p className="mt-1 text-[10px] leading-relaxed text-zinc-400">
+                  Installs the reviewed Clouds settings and adds <span className="font-semibold text-zinc-300">OptiGods-Contrails.rpf</span> to FiveM’s mods folder. Existing RPF mods stay untouched; originals get a verified restore backup.
+                </p>
+              </div>
+            </div>
+            {(cloudContrailBusy || cloudContrailProgress > 0) && (
+              <div className="space-y-1.5">
+                <div className="flex justify-between gap-3 text-[10px] text-zinc-400">
+                  <span>{cloudContrailStage || "Preparing"}</span>
+                  <span className="tabular-nums">{cloudContrailProgress}%</span>
+                </div>
+                <div
+                  role="progressbar"
+                  aria-label="Clouds and Contrails installation progress"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={cloudContrailProgress}
+                  className="h-1.5 overflow-hidden rounded-full bg-white/10"
+                >
+                  <div className="h-full rounded-full bg-sky-300 transition-[width] duration-200" style={{ width: `${cloudContrailProgress}%` }} />
+                </div>
+              </div>
+            )}
+            {cloudContrailStatus && <p role="status" className="text-[10px] text-emerald-300">{cloudContrailStatus}</p>}
+            {cloudContrailError && <p role="alert" className="text-[10px] text-red-300">{cloudContrailError}</p>}
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={onInstallCloudContrails}
+                disabled={!native || cloudContrailBusy || cloudContrailRestoreBusy}
+                className="min-h-10 rounded-lg bg-sky-700 px-3.5 text-xs font-bold text-white transition-colors hover:bg-sky-600 disabled:cursor-not-allowed disabled:opacity-50"
+                data-testid="button-install-cloud-contrails"
+              >
+                {!native ? "Windows app required" : cloudContrailBusy ? "Installing…" : "Install Clouds + Contrails"}
+              </button>
+              <button
+                type="button"
+                onClick={onRestoreCloudContrails}
+                disabled={!native || cloudContrailBusy || cloudContrailRestoreBusy}
+                className="min-h-10 rounded-lg border border-white/10 px-3 text-xs font-bold text-zinc-300 hover:bg-white/[0.06] disabled:opacity-50"
+                data-testid="button-restore-cloud-contrails"
+              >
+                {cloudContrailRestoreBusy ? "Restoring…" : "Restore original"}
+              </button>
+            </div>
+            <p className="text-[9px] leading-relaxed text-zinc-500">
+              Closes FiveM first. This does not change the sky-color preset, server weather, or the preview sliders.
+            </p>
+          </section>
           <div className="grid grid-cols-2 gap-2 text-[10px]">
             <div className="flex items-center gap-2 rounded-lg border border-white/[0.07] bg-zinc-900/55 px-3 py-2.5 text-zinc-400">
               <Cloud className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
-              Cloud model count unchanged
+              Clouds settings included
             </div>
             <div className="flex items-center gap-2 rounded-lg border border-white/[0.07] bg-zinc-900/55 px-3 py-2.5 text-zinc-400">
               <Wind className="h-3.5 w-3.5 text-zinc-500" aria-hidden="true" />
-              Contrail assets not bundled
+              Contrails RPF included
             </div>
           </div>
           <p className="text-[10px] leading-relaxed text-zinc-500">
-            Thin crossing contrails require a verified, redistributable cloud model and texture set. The safe color pack does not replace your other RPF mods.
+            The color preset and model pack install separately. The preview shows the intended style; actual rendering still needs your FiveM test.
           </p>
         </aside>
       </div>

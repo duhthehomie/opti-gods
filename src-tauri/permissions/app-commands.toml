@@ -184,6 +184,16 @@ description = "Restore the original FiveM sky file when it has not changed since
 commands.allow = ["restore_realistic_sky"]
 
 [[permission]]
+identifier = "allow-install-realistic-cloud-contrail-pack"
+description = "Download and install the reviewed Clouds and Contrails pack with rollback backups."
+commands.allow = ["install_realistic_cloud_contrail_pack"]
+
+[[permission]]
+identifier = "allow-restore-realistic-cloud-contrail-pack"
+description = "Restore the Clouds files and remove the Opti Gods Contrails RPF when unchanged."
+commands.allow = ["restore_realistic_cloud_contrail_pack"]
+
+[[permission]]
 identifier = "allow-open-msi-utility"
 description = "Launch the verified bundled MSI Utility v3 for an authorized Pro session."
 commands.allow = ["open_msi_utility"]
@@ -327,6 +337,8 @@ permissions = [
   "allow-install-fivem-reshade-assets",
   "allow-install-realistic-sky-variant",
   "allow-restore-realistic-sky",
+  "allow-install-realistic-cloud-contrail-pack",
+  "allow-restore-realistic-cloud-contrail-pack",
    "allow-open-msi-utility",
    "allow-import-nvidia-preset",
   "allow-scan-task-manager",
