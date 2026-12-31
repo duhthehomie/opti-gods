@@ -223,7 +223,7 @@ export default function Registry() {
   ];
 
   const RISKY_TWEAKS: TweakDef[] = [
-    { id: "DisableAutoUpdate", title: "Disable Windows Update Service", desc: "Stops the wuauserv service permanently. Re-enable manually to get security patches. Prevents forced reboots mid-game.", badge: "RISKY", impact: "MED", warning: "This stops Windows from receiving security updates. Your system will not automatically receive patches for newly discovered vulnerabilities. Only enable this if you manually check for updates regularly, or if forced reboots mid-game are a critical issue for you." },
+    { id: "DisableAutoUpdate", title: "Disable Windows Update Service", desc: "Disables wuauserv until you restore it. No verified FiveM performance benefit; blocks security patches. Manual-only and excluded from the 100% score.", badge: "RISKY", impact: "MED", warning: "This stops Windows from receiving security updates and can leave Windows behind on required compatibility fixes. Opti Gods never applies it automatically or counts it toward the 100% score. Keep Windows Update enabled for FiveM unless you have a specific reason to disable it." },
     { id: "DisableDefender", title: "Disable Windows Defender Real-Time Protection", desc: "Disables real-time scanning. Can free 5–15% CPU during heavy I/O loads. Only do this if you have an alternative AV.", badge: "RISKY", impact: "MED", warning: "This removes your real-time antivirus protection. Your PC will no longer actively block malware, ransomware, or malicious downloads. Only enable this if you have a third-party antivirus (such as Malwarebytes, ESET, or Bitdefender) installed and active." },
   ];
 

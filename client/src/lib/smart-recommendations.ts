@@ -100,7 +100,7 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
     "DisableXboxGameBar","DisableGameDVR","DisablePointerPrecision","DisableAnimations",
     "SysVisualBestPerf","SysHypervisorOff",
     // Privacy / bloat
-    "DisableTelemetry","DisableFastStartup","DisableWindowsError","DisableAutoUpdate",
+    "DisableTelemetry","DisableFastStartup","DisableWindowsError",
     // Power plan
     "SetHighPerformancePlan","DisableUSBSuspend",
     // Memory — core safe tweaks

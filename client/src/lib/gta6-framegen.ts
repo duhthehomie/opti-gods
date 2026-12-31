@@ -375,3 +375,14 @@ export class FrameGen {
 
 /** True for NVIDIA GeForce RTX cards (RTX Video Super Resolution needs RTX 20 series or newer). */
 export const isNvidiaRtx = (gpu: string) => /nvidia/i.test(gpu) && /\bRTX\b/i.test(gpu);
+/** NVIDIA RTX series of a graphics card name (20, 30, 40, 50...), or null when it is not a GeForce RTX card with a 4-digit model. */
+export const nvidiaRtxSeries = (gpu: string): number | null => {
+  // "RTX" plus a 4-digit model is only used by NVIDIA (AMD is "RX"), so the maker's name is not required: some scans
+  // report just "GeForce RTX 5070" or "RTX 5070". Quadro RTX 4000/5000/6000/8000 are 20-series chips with other numbers.
+  if (/quadro/i.test(gpu)) return null;
+  const m = /\bRTX\s*(\d)0\d{2}(?!\d)/i.exec(gpu);
+  return m ? Number(m[1]) * 10 : null;
+};
+/** OGSS (the realism filter button of the GTA 6 tab) is offered on NVIDIA RTX 30-series cards and newer (leaq, 2026-12-31). */
+export const OGSS_MIN_RTX_SERIES = 30;
+export const ogssAllowedOn = (gpu: string) => (nvidiaRtxSeries(gpu) ?? 0) >= OGSS_MIN_RTX_SERIES;

@@ -40,6 +40,12 @@ assert(appxGuard.endsWith("Remove-AppxPackage -ErrorAction Stop"));
 assert.equal(guardAppxDebloatCommand("UnknownAction", "Remove-AppxPackage"), "Remove-AppxPackage");
 assert(fix("PrivacyDiagFeedback").includes("Get-ItemPropertyValue"));
 assert(fix("DisablePowerThrottlingAdv").includes("New-Item -Path $p"));
+const updateServiceFix = fix("DisableAutoUpdate");
+assert(updateServiceFix.includes("Get-CimInstance -ClassName Win32_Service -Filter \"Name='wuauserv'\""));
+assert(updateServiceFix.includes("$verified.StartMode -ne 'Disabled'"));
+assert(updateServiceFix.includes("$verified.State -ne 'Stopped'"));
+assert(updateServiceFix.includes("manual-only"));
+assert(updateServiceFix.includes("[SKIP] Windows Update service is not installed"));
 for (const id of ["FiveMDisableLSO", "CodDisableLSO", "NetDisableLargeSendOffload"]) {
   const command = fix(id);
   assert(command.includes("Get-NetAdapter -Physical"));
@@ -57,6 +63,10 @@ for (const id of ["FiveMDisableLSO", "CodDisableLSO", "NetDisableLargeSendOffloa
   assert(command.includes("Get-NetAdapterAdvancedProperty -Name $adapter.Name -AllProperties"));
   assert(command.includes("Set-NetAdapterAdvancedProperty -Name $adapter.Name -RegistryKeyword $keyword -RegistryValue 0"));
   assert(command.includes("Driver property $keyword did not read back as disabled"));
+  assert(command.includes("$fallbackErrorText"));
+  assert(command.includes("$fallbackErrorBaseline"));
+  assert(command.includes("$rollbackVerified"));
+  assert(command.includes("LSO is unsupported by the driver"));
   assert(command.includes("Restart Windows to activate the driver settings"));
 }
 const quad9 = fix("NetDNSQuad9");

@@ -6,6 +6,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pacingRule, pacingRuleText, type PacingRule } from "../client/src/lib/gta6-pacing-rule";
 import { applySettingsChange, blurButtonChange, isMotionBlurEnabled, lowEndChange, maxFpsChange, pickModeChange, togglePacingPreset, UNCAPPED } from "../client/src/lib/gta6-preset-buttons";
+import { nvidiaRtxSeries, ogssAllowedOn } from "../client/src/lib/gta6-framegen";
 import { fastTurnBlurCutPercent, fastTurnBlurScale, GHOST_CONFIDENCE_EXPONENT_GLSL, LOW_CONFIDENCE_INTERP_TRUST_GLSL } from "../client/src/lib/framegen-v2";
 import {
   exportGta6Preset, freeGta6PresetName, GTA6_PRESET_DEFAULTS, importGta6Preset, parseGta6PresetCollection, presetSettingsMatch, presetSnapshot, presetToApply,
@@ -792,6 +793,21 @@ if (logDir && existsSync(logDir)) {
     });
   }
 }
+
+// OGSS (realism filter button): offered on NVIDIA RTX 30-series cards and newer only (leaq, 2026-12-31).
+test("OGSS is offered on NVIDIA RTX 30-series cards and newer, and on nothing else", () => {
+  const cases: [string, boolean][] = [
+    ["NVIDIA GeForce RTX 5070", true], ["NVIDIA GeForce RTX 4090", true], ["NVIDIA GeForce RTX 3060 Ti", true], ["NVIDIA GeForce RTX 4060 Laptop GPU", true],
+    ["ANGLE (NVIDIA, NVIDIA GeForce RTX 5070 (0x00002F04) Direct3D11 vs_5_0 ps_5_0, D3D11)", true],
+    ["NVIDIA GeForce RTX 2080 Ti", false], ["NVIDIA GeForce GTX 1650 SUPER", false], ["NVIDIA GeForce GTX 1080", false],
+    ["GeForce RTX 5070", true], ["RTX 4070 SUPER", true], ["NVIDIA Quadro RTX 4000", false], ["NVIDIA RTX A4000", false],
+    ["AMD Radeon RX 7900 XT", false], ["AMD Radeon RX 6700 XT", false], ["Intel(R) Arc(TM) A770 Graphics", false], ["Intel(R) UHD Graphics 770", false], ["", false],
+  ];
+  for (const [name, ok] of cases) assert.equal(ogssAllowedOn(name), ok, name || "(no card)");
+  assert.equal(nvidiaRtxSeries("NVIDIA GeForce RTX 5070"), 50);
+  assert.equal(nvidiaRtxSeries("NVIDIA GeForce RTX 3090"), 30);
+  assert.equal(nvidiaRtxSeries("NVIDIA GeForce GTX 1650 SUPER"), null);
+});
 
 console.log(`\n${passed} passed, ${failed.length} failed`);
 if (failed.length) { console.log(`Failed:\n  ${failed.join("\n  ")}`); process.exit(1); }

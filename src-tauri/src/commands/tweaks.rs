@@ -263,6 +263,8 @@ fn detect_applied_tweaks_blocking() -> BTreeMap<String, bool> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let script = r#"
 $tabletInputService = Get-CimInstance -ClassName Win32_Service -Filter "Name='TabletInputService'" -ErrorAction SilentlyContinue
+$windowsUpdateService = Get-CimInstance -ClassName Win32_Service -Filter "Name='wuauserv'" -ErrorAction SilentlyContinue
+$windowsUpdateDisabled = [bool]($windowsUpdateService -and $windowsUpdateService.StartMode -eq 'Disabled' -and $windowsUpdateService.State -eq 'Stopped')
 $tabletInputServicePath = 'HKLM:\SYSTEM\CurrentControlSet\Services\TabletInputService'
 $tabletInputServiceStart = $null
 if (Test-Path -LiteralPath $tabletInputServicePath) {
@@ -288,6 +290,7 @@ try {
 $checks = [ordered]@{
   __DefenderAvailable = $defenderAvailable;
   EnableNvidiaMSIPro = $nvidiaMsiConfirmed;
+  DisableAutoUpdate = $windowsUpdateDisabled;
   DebloatOneDrive = (
     -not (Test-Path -LiteralPath "$env:SystemRoot\System32\OneDriveSetup.exe") -and
     -not (Test-Path -LiteralPath "$env:SystemRoot\SysWOW64\OneDriveSetup.exe") -and

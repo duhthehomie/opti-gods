@@ -430,7 +430,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
       // 5.2.204: Low-end GPU limits the motion search to 7 here, when it is used. The button used to write 7 (and
       // 25% sharpening) into the saved settings, which overwrote what the user had tuned by hand.
       const lowEnd = ((S.presets ?? 0) & PRESET_LOW_END) !== 0, range = S.searchRange ?? 10;
-      return { ...DEFAULT_FG2, occlusionStrictness: S.occl ?? 0.5, ghostSuppression: S.ghost ?? 5, characterLock: S.charLock ?? 0.015, sharpen: S.sharpen, bright: S.bright ?? 0,
+      return { ...DEFAULT_FG2, occlusionStrictness: S.occl ?? 0.5, ghostSuppression: S.ghost ?? 5, characterLock: S.charLock ?? 0.015, sharpen: S.sharpen, bright: S.bright ?? 0, look: S.look ?? 0,
         hudAuto: S.hudAuto ?? true, hudZones: (S.hudZones ?? GTA_HUD_ZONES) as HudZone[], searchRange: lowEnd ? Math.min(range, LOW_END_SEARCH_RANGE) : range, temporalPredictor: S.temporal ?? true,
         flowSmoothing: S.flowSmooth ?? true, debugView: (S.debugView ?? 0) as FramegenV2Settings["debugView"], blur: S.blur ?? 0, adaptiveStrength: S.antiSmear ?? true, lite: lowEnd };
     };

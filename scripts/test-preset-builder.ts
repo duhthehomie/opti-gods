@@ -14,6 +14,7 @@ import {
   buildSafePreset,
   FORBIDDEN_AUTO_TWEAKS,
   EXPERT_TWEAK_IDS,
+  MANUAL_ONLY_TWEAK_IDS,
   NVIDIA_CAPTURE_PROTECTED_IDS,
   hardwareFromRig,
   isHardwareCompatible,
@@ -115,6 +116,22 @@ test("NVIDIA RTX build: includes Nvidia tweaks, no Amd* leakage", () => {
   assert.ok(!p.core.includes("EnableHAGS"), "automatic presets must preserve the current HAGS setting");
   assert.ok(!p.core.some(id => id.startsWith("Amd")), "AMD tweaks must NOT appear on NVIDIA box");
   assert.ok(!p.core.some(id => id.startsWith("IGpu_")), "iGPU tweaks must NOT appear when dGPU present");
+});
+
+test("Windows Update and LSO remain manual and outside automatic presets", () => {
+  const manualOnly = [
+    "DisableAutoUpdate",
+    "FiveMDisableLSO",
+    "CodDisableLSO",
+    "NetDisableLargeSendOffload",
+  ];
+  for (const id of manualOnly) {
+    assert.ok(MANUAL_ONLY_TWEAK_IDS.has(id), `${id} must stay manual-only`);
+  }
+  const preset = buildSafePreset(nvidiaRtxHw, "balanced");
+  for (const id of manualOnly) {
+    assert.ok(!preset.core.includes(id), `${id} must not be auto-applied`);
+  }
 });
 
 test("AMD discrete build: includes Amd* tweaks, no Nvidia leakage", () => {

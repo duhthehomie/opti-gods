@@ -10,6 +10,9 @@ export const MANUAL_ONLY_TWEAK_IDS: ReadonlySet<string> = new Set([
   ...Array.from(MANUAL_ONLY_CPU_TWEAK_IDS),
   // Network settings with no measured effect on game traffic (December 2026 audit).
   ...Array.from(MANUAL_ONLY_NETWORK_TWEAK_IDS),
+  // Disabling Windows Update removes security patches and has no verified
+  // game-performance benefit; it must never be auto-applied or scored.
+  "DisableAutoUpdate",
   "ServiceTabletInput", "ProcSvc_TabletInput", "ProcSvc_BthServ",
   "ProcSvc_XboxGip", "WinTitusRazerBlock",
   "ProcSvc_WbioSrvc", "ProcSvc_EapHost", "ProcSvc_seclogon",

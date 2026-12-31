@@ -12,7 +12,7 @@ import {
   clearGta6LastError, downloadGta6Log, logGta6Action, logGta6Setup, markGta6Moment, getGta6LastError, guard, reportGta6Error, subscribeGta6Errors, carryGta6LogOverRestart, setGta6StreamStart, fmtStreamTime } from "@/lib/gta6-errors";
 import { Zap, Lock, Maximize2, AlertTriangle, Download, X, Play, ArrowLeft, SlidersHorizontal, RefreshCw, Gamepad2, LogIn, LogOut, Eye, EyeOff } from "lucide-react";
 import { FrameGenPopup } from "@/components/gta6-framegen";
-import { isNvidiaRtx, mixOf, mixName, methodOf, MIX_ALL, MIX_TRACK, MIX_AWARE, MIX_BLEND } from "@/lib/gta6-framegen";
+import { isNvidiaRtx, ogssAllowedOn, mixOf, mixName, methodOf, MIX_ALL, MIX_TRACK, MIX_AWARE, MIX_BLEND } from "@/lib/gta6-framegen";
 import { XboxCodePopup } from "@/components/gta6-xbox-code";
 import { XhomePlayer, fgOn, UNCAPPED, uncappedTip, savedHz, type XhomePlayerHandle, type Gta6Stats, type Gta6Notice } from "@/components/gta6-xhome-player";
 import { Gta6HudZones } from "@/components/gta6-hud-zones";
@@ -85,7 +85,7 @@ const settingsParts = (x: Gta6LayerSettings): string[] => {
     `brightness ${Math.round((x.bright ?? 0) * 100)}%`, `motion blur ${Math.round((x.blur ?? 0) * 100)}%`, `ghost suppression ${x.ghost ?? 5}`, `character lock ${Math.round((x.charLock ?? 0.015) * 2000)}%`,
     `occlusion strictness ${Math.round((x.occl ?? 0.5) * 100)}%`, `search range ${x.searchRange ?? 10}`, `auto quality ${onOff(x.autoQ ?? true)}`, `temporal predictor ${onOff(x.temporal ?? true)}`,
     `flow smoothing ${onOff(x.flowSmooth ?? true)}`, `auto HUD protection ${onOff(x.hudAuto ?? true)}`, `adaptive anti-smear ${onOff(x.antiSmear ?? true)}`,
-    `HUD boxes ${x.hudZones ? `${x.hudZones.length} of your own` : "standard"}`, `output ${x.out ? `${x.out}p` : `fit, render scale ${x.scale}x`}`, `RTX upscaling ${onOff(!!x.vsr)}`, `Opti Gods layer ${onOff(x.enabled)}`];
+    `HUD boxes ${x.hudZones ? `${x.hudZones.length} of your own` : "standard"}`, `output ${x.out ? `${x.out}p` : `fit, render scale ${x.scale}x`}`, `RTX upscaling ${onOff(!!x.vsr)}`, `Opti Gods layer ${onOff(x.enabled)}`, `OGSS ${Math.round((x.look ?? 0) * 100)}%`];
 };
 const settingsWords = (x: Gta6LayerSettings) => settingsParts(x).join(", ");
 // What Low-end GPU limits while it is on (nothing is saved for it; the player applies these when it runs).
@@ -314,6 +314,17 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   // AMD (5.2.161): AMD Fluid Motion Frames is turned off automatically while a stream runs with Opti Gods frame gen
   // (two frame generators stacked smear), and turned back on when the stream ends, the tab is left or the app closes.
   const isAmd = !!gpu && /\bAMD\b|Radeon/i.test(gpu.name);
+  // OGSS (realism filter button): NVIDIA RTX 30-series cards and newer only (leaq, 2026-12-31). Allowed when the card
+  // from the Opti Gods hardware scan or the card the player really draws on qualifies.
+  const ogssGpuName = hwInfo.gpuName || gpu?.name || "";
+  const ogssOk = ogssAllowedOn(hwInfo.gpuName || "") || (!!gpu && ogssAllowedOn(gpu.name));
+  // A saved OGSS level (settings from another PC, or an older card fitted since) is switched off once the player's
+  // card is known and no card qualifies. Must stay above the `if (!allowed)` return, like every hook here.
+  useEffect(() => {
+    if (!gpu || ogssOk || (s.look ?? 0) <= 0) return;
+    logGta6Action(`OGSS turned off: it needs an NVIDIA RTX 30-series card or newer (this PC: ${ogssGpuName || gpu.name})`);
+    setS(prev => ({ ...prev, look: 0 }));
+  }, [gpu, ogssOk, s.look]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!allowed || !native || !isAmd) return;
     if (playing && sRef.current.enabled && fgOn(sRef.current.mult)) {
@@ -720,6 +731,20 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   const brightBtn = (testId: string) => (
     <button type="button" data-testid={testId} title="Brightness (click for the next step: 25%, 50%, 75%, 100%, then 0%)" onClick={guard("brightness button", () => set({ bright: BRIGHT_STEPS.find(v => v > (s.bright ?? 0) + 0.001) ?? 0 }))} className={presetCls((s.bright ?? 0) >= 0.999)} style={presetStyle((s.bright ?? 0) >= 0.999)}>Brightness {Math.round((s.bright ?? 0) * 100)}%</button>
   );
+  // OGSS button (Opti Gods Super Shading; hotbar + fullscreen bar): 4 layers, each click adds one (25%, 50%, 75%,
+  // 100%), then off; red at 100% like Sharp. Opti Gods' own realism filter in the frame generation v2 output pass.
+  // It is not NVIDIA DLSS 5 (NVIDIA's own AI model, native software only) and must never be described as DLSS or AI.
+  // Locked (it explains why when clicked) unless an NVIDIA RTX 30-series card or newer is detected.
+  const OGSS_NEEDS = "OGSS needs an NVIDIA RTX 30-series graphics card or newer.";
+  const lookBtn = (testId: string) => (
+    <button type="button" data-testid={testId} aria-pressed={(s.look ?? 0) > 0} aria-disabled={!ogssOk}
+      title={ogssOk ? "OGSS (Opti Gods Super Shading): Opti Gods' own realism filter. Each click adds a layer (25%, 50%, 75%, 100%), then off. A layer deepens small shadows, lifts highlights on shiny surfaces, keeps skin tones soft and warm, and adds richer colour. It runs in the same step as Sharp. It is Opti Gods' own filter, not NVIDIA DLSS and not AI." : `${OGSS_NEEDS} Opti Gods detected: ${ogssGpuName || "no graphics card yet"}.`}
+      onClick={guard("ogss button", () => {
+        if (!ogssOk) { setNotice({ text: `${OGSS_NEEDS} Opti Gods detected: ${ogssGpuName || "no graphics card yet (run a scan in AI Optimize)"}.` }); return; }
+        set({ look: BRIGHT_STEPS.find(v => v > (s.look ?? 0) + 0.001) ?? 0 });
+      })}
+      className={cn(presetCls(ogssOk && (s.look ?? 0) >= 0.999), !ogssOk && "opacity-50")} style={presetStyle(ogssOk && (s.look ?? 0) >= 0.999)}>OGSS {ogssOk ? `${Math.round((s.look ?? 0) * 100)}%` : "locked"}</button>
+  );
   // The hotbar in the header: Game mode, FPS counter (with its move button) and the quick buttons.
   const hotbar = (
     <span className="flex flex-wrap items-center justify-center gap-1 max-w-full rounded-3xl border border-white/25 p-1 [&_button]:whitespace-nowrap [&_button]:shrink-0" data-testid="gta6-hotbar">
@@ -731,6 +756,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
       </span>
       {quickItems}
       {brightBtn("button-gta6-hotbar-bright")}
+      {ownMode && v2 && lookBtn("button-gta6-hotbar-ogss")}
     </span>
   );
   const SHARP = [0, 0.25, 0.5, 0.75, 1];
@@ -744,6 +770,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
         <button type="button" data-testid="button-gta6-fs-fps" aria-pressed={s.hud} onClick={guard("fullscreen fps counter", () => set({ hud: !s.hud }))} className={cn("rounded-full px-3 py-1 text-xs font-bold text-white", s.hud ? "" : "bg-white/10 hover:bg-white/20")} style={s.hud ? { backgroundImage: GRAD } : undefined}>FPS {s.hud ? "ON" : "OFF"}</button>
         <button type="button" data-testid="button-gta6-fs-sharp" title="Sharpness (click for the next step)" onClick={guard("fullscreen sharpness", () => set({ sharpen: SHARP.find(v => v > s.sharpen + 0.001) ?? 0 }))} className={presetCls(s.sharpen >= 0.999)} style={presetStyle(s.sharpen >= 0.999)}>Sharp {Math.round(s.sharpen * 100)}%</button>
         {brightBtn("button-gta6-fs-bright")}
+        {ownMode && v2 && lookBtn("button-gta6-fs-ogss")}
       </span>
     </>
   );

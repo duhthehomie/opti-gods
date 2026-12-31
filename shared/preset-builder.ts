@@ -335,7 +335,7 @@ const UNIVERSAL_CORE: string[] = [
   "MemTrimStandbyList", "MemTrimOnMinimize",
   "NetDNSCloudflare", "NetInterruptModeration",
   "ProcGPUSchedulerHigh", "PrivacyTelemetry", "PrivacyAdvertisingID",
-  "DisablePointerPrecision", "DisableAutoUpdate",
+  "DisablePointerPrecision",
 ];
 
 /** Extra network tweaks — safe for any gaming PC */

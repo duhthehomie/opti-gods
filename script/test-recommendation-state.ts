@@ -3,6 +3,7 @@ import { getMissingRecommendationIds, type MissingRecommendationOptions } from "
 import { getEligibleSmartRecommendationIds } from "../client/src/lib/smart-recommendations";
 import { isPermanentSkipMessage } from "../client/src/lib/not-applicable-tweaks";
 import { getCompatibilitySkipMessage } from "../client/src/lib/tweak-run-outcome";
+import { buildSafePreset, MANUAL_ONLY_TWEAK_IDS } from "../shared/preset-builder";
 
 const ids = Array.from({ length: 411 }, (_, index) => `tweak-${index}`);
 const state: MissingRecommendationOptions = {
@@ -34,12 +35,12 @@ assert.deepEqual(getMissingRecommendationIds(["NvidiaControlPanelSettings"], {
 }), []);
 assert.deepEqual(
   getEligibleSmartRecommendationIds(
-    ["FiveMDisableLSO", "FiveMReduceShadowQuality"],
+    ["FiveMDisableLSO", "FiveMReduceShadowQuality", "DisableAutoUpdate", "CodDisableLSO", "NetDisableLargeSendOffload"],
     () => true,
     new Set(["FiveMDisableLSO"]),
   ),
   ["FiveMReduceShadowQuality"],
-  "Not-applicable tweaks must not stay in recommendation/missing-button totals",
+  "Manual-only and not-applicable tweaks must not stay in recommendation/missing-button totals",
 );
 const lsoFailure = getCompatibilitySkipMessage(
   undefined,
@@ -47,6 +48,20 @@ const lsoFailure = getCompatibilitySkipMessage(
 );
 assert(lsoFailure?.includes("does not expose Large Send Offload"));
 assert(isPermanentSkipMessage(lsoFailure ?? undefined), "Unsupported Wi-Fi LSO must be remembered as not applicable");
+const neverAutomatic = ["DisableAutoUpdate", "FiveMDisableLSO", "CodDisableLSO", "NetDisableLargeSendOffload"];
+for (const id of neverAutomatic) assert(MANUAL_ONLY_TWEAK_IDS.has(id), `${id} must be manual-only`);
+const nvidiaPreset = buildSafePreset({
+  gpuVendor: "nvidia",
+  gpuName: "RTX 5070",
+  cpuBrand: "intel",
+  cpuLabel: "i7-14700F",
+  cpuCores: 28,
+  ramGB: 32,
+  osVersion: "win11",
+  isLaptop: false,
+  hasDiscreteGpu: true,
+}, "balanced");
+for (const id of neverAutomatic) assert(!nvidiaPreset.core.includes(id), `${id} must never be included in an automatic preset`);
 for (const message of [
   "[SKIP] Spotify is not installed for this Windows user; nothing was changed.",
   "[SKIP] Teams not on startup",

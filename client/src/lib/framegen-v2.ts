@@ -542,6 +542,7 @@ uniform vec2 u_videoPx;
 uniform vec2 u_texel;
 uniform float u_sharp;
 uniform float u_bright;
+uniform float u_look;
 uniform int u_flip;
 in vec2 v_uv;
 out vec4 o;
@@ -619,6 +620,55 @@ void main() {
     float add = clamp(dot(e - 0.25 * (b2 + d2 + f2 + h2), LUMA) * 4.0 * w2 / (1.0 - 4.0 * w2), -lim, lim);
     c = clamp(c + wide * add, 0.0, 1.0);
   }
+  // OGSS 0..1 (Opti Gods Super Shading; hotbar button: 4 layers, 25% each). Opti Gods' own realism filter, in the
+  // same family as Sharp. It is NOT NVIDIA DLSS 5 and it is not AI: it cannot understand the scene. It pushes the
+  // things DLSS 5 is known for with plain picture maths, all in this pass (no extra pass or texture, 8 more samples
+  // per pixel, nothing at 0):
+  //  - small shadows: 4 pairs of opposite places 3.5 and 7.5 stream pixels away are compared with the pixel. Where
+  //    it is darker than BOTH sides of a pair (a crease, a fold, a gap, where two things touch) it is deepened, by
+  //    scaling the colour that is there, so a shadow keeps its colour;
+  //  - highlights on shiny things: where it is brighter than BOTH sides of a pair (a glint on paint, wet road,
+  //    fabric sheen) light is added, more on bright surfaces, never into white;
+  //  - skin tones: warm skin-like colours get half of the two steps above (pores and compression grain are not dug
+  //    out) and a faint warm lift inside their creases, the way light passes through skin;
+  //  - a gentle contrast curve around mid grey (shadows at most about 4 steps of 255 darker at 100%; measured on the
+  //    strongest colour channel, so a saturated red or blue light is not treated as a shadow) and richer colour
+  //    where colour is weak (less on skin, none in near-black).
+  // Kept in check: the border between two large areas is not darker or brighter than both of its sides, so outlines
+  // get no glow or dark rim; differences under about 4 steps of 255 are ignored (compression grain); near-black and
+  // near-white are left alone (the stream's blocks stay hidden, nothing clips); it is eased off in fast motion; and
+  // the shadow and highlight step moves no colour channel by more than 5% of full range at 100% (the shadow scale
+  // is measured on the strongest channel for that reason: measured on brightness it cut a pure red or blue by up to
+  // two thirds). At 0 the output is exactly what it was before this setting existed (checked pixel for pixel
+  // against the 5.2.214 pass).
+  if (u_look > 0.0) {
+    const vec3 LW = vec3(0.2126, 0.7152, 0.0722);
+    float L = clamp(u_look, 0.0, 1.0);
+    vec2 px = u_texel * max(1.0, 1.0 / (u_texel.y * u_videoPx.y));
+    float a0 = dot(textureLod(u_src, uv + vec2(-3.5, -3.5) * px, 0.0).rgb, LW), a1 = dot(textureLod(u_src, uv + vec2(3.5, 3.5) * px, 0.0).rgb, LW);
+    float c0 = dot(textureLod(u_src, uv + vec2(3.5, -3.5) * px, 0.0).rgb, LW), c1 = dot(textureLod(u_src, uv + vec2(-3.5, 3.5) * px, 0.0).rgb, LW);
+    float h0 = dot(textureLod(u_src, uv + vec2(-7.5, 0.0) * px, 0.0).rgb, LW), h1 = dot(textureLod(u_src, uv + vec2(7.5, 0.0) * px, 0.0).rgb, LW);
+    float v0 = dot(textureLod(u_src, uv + vec2(0.0, -7.5) * px, 0.0).rgb, LW), v1 = dot(textureLod(u_src, uv + vec2(0.0, 7.5) * px, 0.0).rgb, LW);
+    float base = dot(e, LW);
+    float valley = max(max(min(a0, a1), min(c0, c1)), max(min(h0, h1), min(v0, v1))) - base;
+    float ridge = base - min(min(max(a0, a1), max(c0, c1)), min(max(h0, h1), max(v0, v1)));
+    valley = max(valley - 0.016, 0.0);
+    valley *= 1.0 - smoothstep(0.25, 0.60, valley);
+    ridge = max(ridge - 0.016, 0.0);
+    ridge *= 1.0 - smoothstep(0.25, 0.60, ridge);
+    float skin = smoothstep(0.03, 0.10, e.r - e.g) * (1.0 - smoothstep(0.22, 0.40, e.r - e.g)) * smoothstep(-0.02, 0.05, e.g - e.b) * smoothstep(0.12, 0.30, base);
+    float keep = smoothstep(0.03, 0.14, base) * (1.0 - smoothstep(0.82, 0.98, base)) * (1.0 - 0.7 * smoothstep(6.0, 28.0, motionPx));
+    float lim = 0.05 * L;
+    float amt = clamp((ridge * (0.8 + 0.7 * smoothstep(0.45, 0.80, base)) - valley * 1.4) * 0.6 * L * keep, -lim, lim) * (1.0 - 0.5 * skin);
+    c = clamp(amt < 0.0 ? c * max(0.0, 1.0 + amt / max(max(c.r, max(c.g, c.b)), 0.04)) : c + amt, 0.0, 1.0);
+    c = clamp(c + vec3(0.020, 0.005, 0.0) * (L * skin * keep * smoothstep(0.0, 0.05, valley)), 0.0, 1.0);
+    float val = max(c.r, max(c.g, c.b));
+    c = clamp(c * (1.0 + L * (val < 0.5 ? 0.16 : 0.30) * (2.0 * val - 1.0) * (1.0 - val)), 0.0, 1.0);
+    float mxc = max(c.r, max(c.g, c.b));
+    float sat = mxc - min(c.r, min(c.g, c.b));
+    float vib = 0.30 * L * (1.0 - smoothstep(0.30, 0.75, sat)) * (1.0 - 0.6 * skin) * smoothstep(0.02, 0.10, mxc);
+    c = clamp(mix(vec3(dot(c, LW)), c, 1.0 + vib), 0.0, 1.0);
+  }
   // Brightness 0..1 (slider 0..100): lifts gamma and a little gain, so dark nights come up the way GTA's own brightness does.
   if (u_bright > 0.0) c = clamp(pow(clamp(c + evenDark(e, uv), 0.0, 1.0), vec3(1.0 / (1.0 + 1.2 * u_bright))) * (1.0 + 0.25 * u_bright), 0.0, 1.0);
   o = vec4(c, 1.0);
@@ -639,6 +689,8 @@ export interface FramegenV2Settings {
   sharpen: number;
   /** 0..1 — brightness lift (gamma + gain) on every output frame. */
   bright?: number;
+  /** 0..1 — OGSS, Opti Gods Super Shading (own realism filter: small shadows, highlights, skin tones, tone, colour; 4 layers of 25%). 0 = off. Not NVIDIA DLSS, not AI. */
+  look?: number;
   hudAuto: boolean;
   hudZones: HudZone[];
   /** Coarse exhaustive search radius in coarse texels (6..12). 10 ≈ ±320 px at 1080p. */
@@ -1024,6 +1076,7 @@ export class FramegenV2 {
     gl.uniform2f(this.u(p, 'u_texel'), 1 / this.mid!.w, 1 / this.mid!.h);
     gl.uniform1f(this.u(p, 'u_sharp'), s.debugView ? 0 : s.sharpen);
     gl.uniform1f(this.u(p, 'u_bright'), s.debugView ? 0 : (s.bright ?? 0));
+    gl.uniform1f(this.u(p, 'u_look'), s.debugView ? 0 : (s.look ?? 0));
     gl.uniform1i(this.u(p, 'u_flip'), out.flipY ? 1 : 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, out.fbo);
     gl.viewport(0, 0, out.w, out.h);

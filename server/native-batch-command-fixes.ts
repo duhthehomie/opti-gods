@@ -270,6 +270,19 @@ New-ItemProperty -LiteralPath $p -Name 'PowerThrottlingOff' -Value 1 -PropertyTy
 if ((Get-ItemPropertyValue -LiteralPath $p -Name 'PowerThrottlingOff' -ErrorAction Stop) -ne 1) { throw 'Power throttling policy did not read back as disabled.' }
 Write-Output '[OK] Power throttling policy disabled and verified. Restart Windows to activate the policy.'`;
   }
+  if (id === "DisableAutoUpdate") {
+    return String.raw`$ErrorActionPreference = 'Stop'
+Write-Output '[RISK] Disabling Windows Update blocks automatic security patches. This action is manual-only and does not improve FiveM performance.'
+$service = Get-CimInstance -ClassName Win32_Service -Filter "Name='wuauserv'" -ErrorAction Stop
+if (-not $service) { Write-Output '[SKIP] Windows Update service is not installed; nothing was changed.'; return }
+if ($service.State -ne 'Stopped') { Stop-Service -Name 'wuauserv' -Force -ErrorAction Stop }
+if ($service.StartMode -ne 'Disabled') { Set-Service -Name 'wuauserv' -StartupType Disabled -ErrorAction Stop }
+$verified = Get-CimInstance -ClassName Win32_Service -Filter "Name='wuauserv'" -ErrorAction Stop
+if (-not $verified -or $verified.StartMode -ne 'Disabled' -or $verified.State -ne 'Stopped') {
+  throw "Windows Update was not verified as disabled and stopped (startup: $($verified.StartMode), state: $($verified.State))."
+}
+Write-Output '[RISK] Windows Update is disabled and stopped, verified. Re-enable it to resume security updates.'`;
+  }
   if (id === "FiveMDisableLSO" || id === "CodDisableLSO" || id === "NetDisableLargeSendOffload") {
     return String.raw`$adapters = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object Status -eq 'Up')
 if (-not $adapters.Count) { Write-Output '[SKIP] No active network adapter is available; no LSO setting was changed.'; return }
@@ -314,6 +327,7 @@ foreach ($adapter in $adapters) {
           }
           $originalValues = @{}
           foreach ($property in $selected) { $originalValues[$property.RegistryKeyword] = [string]$property.RegistryValue }
+          $fallbackErrorBaseline = $global:Error.Count
           try {
             foreach ($keyword in $keywords) {
               if ($originalValues[$keyword] -ne '0') {
@@ -331,12 +345,28 @@ foreach ($adapter in $adapters) {
             $restartRequired = $true
             continue
           } catch {
+            $fallbackError = $_
+            $fallbackErrorText = "$($fallbackError.Exception.Message) $($fallbackError.FullyQualifiedErrorId) $($fallbackError.ErrorDetails.Message)"
             foreach ($keyword in $keywords) {
               if ($originalValues.ContainsKey($keyword)) {
                 Set-NetAdapterAdvancedProperty -Name $adapter.Name -RegistryKeyword $keyword -RegistryValue $originalValues[$keyword] -NoRestart -ErrorAction SilentlyContinue
               }
             }
-            throw "Windows rejected native LSO control on $($adapter.Name), and its driver-property fallback failed: $($_.Exception.Message)"
+            $restored = @(Get-NetAdapterAdvancedProperty -Name $adapter.Name -AllProperties -ErrorAction Ignore)
+            $rollbackVerified = $true
+            foreach ($keyword in $keywords) {
+              $restoredProperty = $restored | Where-Object { $_.RegistryKeyword -eq $keyword } | Select-Object -First 1
+              if (-not $restoredProperty -or [string]$restoredProperty.RegistryValue -ne $originalValues[$keyword]) {
+                $rollbackVerified = $false
+              }
+            }
+            if ($rollbackVerified -and $fallbackErrorText -match '(?i)(?:system error|error)\s*50|request is not supported|not supported by (?:the )?(?:driver|adapter)|failed to set .*LSOV2IPv[46].*LSO') {
+              while ($global:Error.Count -gt $fallbackErrorBaseline) { $global:Error.RemoveAt(0) }
+              $unsupported += $adapter.Name
+              Write-Output "[INFO] LSO is unsupported by the driver on $($adapter.Name); original settings were restored."
+              continue
+            }
+            throw "Windows rejected native LSO control on $($adapter.Name), and its driver-property fallback failed: $($fallbackError.Exception.Message)"
           }
         }
         throw "Windows partially changed LSO on $($adapter.Name) before reporting that the setting is unsupported. Current settings were not counted as successful."

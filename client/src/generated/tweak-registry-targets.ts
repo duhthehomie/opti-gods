@@ -641,16 +641,6 @@ export const TWEAK_REGISTRY_TARGETS: Record<string, TweakRegistryTarget[]> = {
    "value": 1
   }
  ],
- "DisableAutoUpdate": [
-  {
-   "hive": "HKLM",
-   "path": "SYSTEM\\CurrentControlSet\\Services\\wuauserv",
-   "name": "Start",
-   "type": "dword",
-   "value": 4,
-   "absentOk": true
-  }
- ],
  "DisableCTFMonTracking": [
   {
    "hive": "HKLM",
