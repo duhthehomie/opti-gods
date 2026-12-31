@@ -21,6 +21,8 @@ import {
 } from "../shared/preset-builder";
 import { getOptimalSystemResponsiveness } from "../client/src/lib/hardware-optimization";
 import { computeSmartRecs } from "../client/src/lib/smart-recommendations";
+import { getTweakCompatibility } from "../client/src/lib/tweak-compatibility";
+import { intelCoreGenerationFromName } from "../shared/cpu-topology";
 import {
   canRunNvidiaPreset,
   getFullOptimizeNvidiaPresetDecision,
@@ -28,6 +30,16 @@ import {
   getNvidiaRecommendationIds,
 } from "../client/src/lib/nvidia-preset-eligibility";
 import { getCompatibilitySkipMessage, getTweakRunItemsForTab, getCompatibleScriptRetryIds, getVerifiedNvidiaVibranceMessage } from "../client/src/lib/tweak-run-outcome";
+import {
+  CLEANUP_RECHECK_DELAYS_MS,
+  describeProcessReduction,
+  describeTargetCheck,
+  formatSignedCount,
+  processCountDelta,
+  readSnapshotAfterCleanup,
+  summarizeProcessReduction,
+} from "../client/src/lib/process-reducer-counts";
+import { buildNativeBatchCommandFix } from "../server/native-batch-command-fixes";
 
 let passed = 0;
 let failed = 0;
@@ -36,6 +48,19 @@ const failures: string[] = [];
 function test(name: string, fn: () => void) {
   try {
     fn();
+    passed++;
+    process.stdout.write(`  \u2713 ${name}\n`);
+  } catch (err) {
+    failed++;
+    const msg = err instanceof Error ? err.message : String(err);
+    failures.push(`  \u2717 ${name}\n      ${msg}`);
+    process.stdout.write(`  \u2717 ${name}\n      ${msg}\n`);
+  }
+}
+
+async function testAsync(name: string, fn: () => Promise<void>) {
+  try {
+    await fn();
     passed++;
     process.stdout.write(`  \u2713 ${name}\n`);
   } catch (err) {
@@ -380,20 +405,241 @@ test("hardwareFromRig: detects NVIDIA RTX correctly", () => {
   assert.equal(hw.hasDiscreteGpu, true);
 });
 
-test("hardwareFromRig: Intel i5-14400F gets generation 14 and the P-core FiveM tweak", () => {
-  const rig = (cpu: string) => hardwareFromRig({
-    cpu, cpuCores: 10, cpuThreads: 16, gpu: "NVIDIA GeForce RTX 5060", ramGb: 16,
+test("hybrid Intel CPUs do not receive a fixed P-core affinity mask", () => {
+  const rig = (cpu: string, cpuCores: number, cpuThreads: number) => hardwareFromRig({
+    cpu, cpuCores, cpuThreads, gpu: "NVIDIA GeForce RTX 5060", ramGb: 16,
     chassis: "Desktop", isLaptop: false, osName: "Microsoft Windows 10 Home", osBuild: 19045, refreshHz: 165,
   } as any);
-  const i5 = rig("13th Gen Intel(R) Core(TM) i5-14400F");
+  const i5 = rig("13th Gen Intel(R) Core(TM) i5-14400F", 10, 16);
   assert.equal(i5.cpuGeneration, 14);
-  assert.ok(buildSafePreset(i5, "balanced").core.includes("FiveMIntel14PcoreAffinity"));
-  // 0xFFF covers 6 P-cores only; 8 P-core i7/i9 chips must not get it.
-  const i7 = rig("Intel(R) Core(TM) i7-14700K");
+  assert.ok(!buildSafePreset(i5, "balanced").core.includes("FiveMIntel14PcoreAffinity"));
+  const i7 = rig("Intel(R) Core(TM) i7-14700F", 20, 28);
   assert.equal(i7.cpuGeneration, 14);
   assert.ok(!buildSafePreset(i7, "balanced").core.includes("FiveMIntel14PcoreAffinity"));
-  assert.equal(rig("Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz").cpuGeneration, 9);
-  assert.equal(rig("AMD Ryzen 5 3500 6-Core Processor").cpuGeneration, undefined);
+  assert.ok(buildSafePreset(i7, "balanced").core.includes("FiveMIntel14PowerPlan"));
+  assert.equal(rig("Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz", 8, 8).cpuGeneration, 9);
+  assert.equal(rig("AMD Ryzen 5 3500 6-Core Processor", 6, 6).cpuGeneration, undefined);
+});
+
+test("process reducer reports system-total deltas without counting selected PIDs as the total", () => {
+  assert.equal(processCountDelta(214, 194), -20);
+  assert.equal(processCountDelta(200, 180), -20);
+  assert.equal(processCountDelta(null, 180), null);
+});
+
+// ── Process Reducer: measured totals and verified exits ──────────────────────
+const reducerApp = (pid: number, name: string) => ({ pid, name, image_path: "C:\\Apps\\" + name });
+const reducerClosed = (pid: number, name: string) => ({ pid, name, ok: true, message: name + " (PID " + pid + ") closed after the normal request." });
+const reducerStayed = (pid: number, name: string) => ({
+  pid, name, ok: false,
+  message: name + " (PID " + pid + ") stayed open after the normal close request. It is not approved for force-close.",
+});
+const reducerOthers = [reducerApp(4, "System"), reducerApp(900, "explorer.exe"), reducerApp(950, "svchost.exe")];
+
+test("process reducer: full success credits exactly the selected processes", () => {
+  const targets = [reducerApp(101, "Spotify.exe"), reducerApp(102, "Steam.exe"), reducerApp(103, "EpicGamesLauncher.exe")];
+  const summary = summarizeProcessReduction({
+    targets,
+    results: targets.map((target) => reducerClosed(target.pid, target.name)),
+    beforeCount: 214,
+    afterCount: 211,
+    beforeProcesses: [...reducerOthers, ...targets],
+    afterProcesses: reducerOthers,
+  });
+  assert.equal(summary.netChange, -3);
+  assert.equal(summary.requested, 3);
+  assert.equal(summary.confirmedClosed, 3);
+  assert.equal(summary.stillRunning, 0);
+  assert.equal(summary.otherChange, 0);
+  assert.equal(summary.verified, true);
+  assert.deepEqual(summary.outcomes.map((outcome) => outcome.status), ["closed", "closed", "closed"]);
+  assert.deepEqual(describeProcessReduction(summary), []);
+});
+
+test("process reducer: a target that stays open is not counted and keeps its reason", () => {
+  const targets = [reducerApp(101, "Spotify.exe"), reducerApp(102, "Steam.exe"), reducerApp(103, "Discord.exe")];
+  const stayed = reducerStayed(103, "Discord.exe");
+  const summary = summarizeProcessReduction({
+    targets,
+    results: [reducerClosed(101, "Spotify.exe"), reducerClosed(102, "Steam.exe"), stayed],
+    beforeCount: 214,
+    afterCount: 212,
+    beforeProcesses: [...reducerOthers, ...targets],
+    afterProcesses: [...reducerOthers, targets[2]],
+  });
+  assert.equal(summary.confirmedClosed, 2);
+  assert.equal(summary.stillRunning, 1);
+  assert.equal(summary.netChange, -2);
+  assert.equal(summary.otherChange, 0);
+  assert.equal(summary.outcomes[2].status, "still_running");
+  assert.equal(summary.outcomes[2].exited, false);
+  assert.equal(summary.outcomes[2].message, stayed.message);
+  assert.equal(describeTargetCheck(summary.outcomes[2]), "");
+  assert.ok(describeProcessReduction(summary)[0].startsWith("1 selected process is still running"));
+});
+
+test("process reducer: a closed app that starts again is reported, not hidden in the total", () => {
+  const target = reducerApp(101, "Updater.exe");
+  const summary = summarizeProcessReduction({
+    targets: [target],
+    results: [reducerClosed(101, "Updater.exe")],
+    beforeCount: 214,
+    afterCount: 214,
+    beforeProcesses: [...reducerOthers, target],
+    afterProcesses: [...reducerOthers, reducerApp(777, "Updater.exe")],
+  });
+  assert.equal(summary.confirmedClosed, 1);
+  assert.equal(summary.netChange, 0);
+  assert.deepEqual(summary.restarted.map((process) => process.pid), [777]);
+  assert.equal(summary.otherChange, 0);
+  assert.ok(describeProcessReduction(summary).some((note) =>
+    note.includes("1 new process of a closed app started during cleanup (Updater.exe)")));
+});
+
+test("process reducer: unrelated processes starting or exiting are never credited to the selection", () => {
+  const targets = [reducerApp(101, "Spotify.exe"), reducerApp(102, "Steam.exe")];
+  const results = targets.map((target) => reducerClosed(target.pid, target.name));
+  const before = [...reducerOthers, ...targets];
+  // Three unrelated processes start while two selected apps close: the total goes up.
+  const started = summarizeProcessReduction({
+    targets, results, beforeCount: 214, afterCount: 215, beforeProcesses: before,
+    afterProcesses: [...reducerOthers, reducerApp(801, "SearchHost.exe"), reducerApp(802, "RuntimeBroker.exe"), reducerApp(803, "dllhost.exe")],
+  });
+  assert.equal(started.netChange, 1);
+  assert.equal(started.confirmedClosed, 2);
+  assert.equal(started.otherChange, 3);
+  assert.equal(started.restarted.length, 0);
+  // Eighteen unrelated processes exit as well: the selection is credited with two, not twenty.
+  const exited = summarizeProcessReduction({
+    targets, results, beforeCount: 214, afterCount: 194, beforeProcesses: before, afterProcesses: [reducerOthers[0]],
+  });
+  assert.equal(exited.netChange, -20);
+  assert.equal(exited.confirmedClosed, 2);
+  assert.equal(exited.otherChange, -18);
+  assert.ok(describeProcessReduction(exited).some((note) =>
+    note.includes("moved the total by −18") && note.includes("not from your selection")));
+});
+
+test("process reducer: the second look decides, whatever the close request reported", () => {
+  const targets = [reducerApp(101, "Spotify.exe"), reducerApp(102, "Steam.exe"), reducerApp(103, "Discord.exe"), reducerApp(104, "Gone.exe")];
+  const summary = summarizeProcessReduction({
+    targets,
+    results: [
+      reducerStayed(101, "Spotify.exe"),
+      reducerClosed(102, "Steam.exe"),
+      reducerClosed(103, "Discord.exe"),
+      { pid: 104, name: "Gone.exe", ok: false, message: "The process ended or its executable identity could not be verified. Scan again." },
+    ],
+    beforeCount: 214,
+    afterCount: 212,
+    // Gone.exe had already exited before cleanup started.
+    beforeProcesses: [...reducerOthers, targets[0], targets[1], targets[2]],
+    // Spotify exited after its request stopped waiting, Steam is still listed, and Discord's
+    // process ID now belongs to another program.
+    afterProcesses: [...reducerOthers, targets[1], { pid: 103, name: "notepad.exe", image_path: "C:\\Windows\\notepad.exe" }],
+  });
+  assert.deepEqual(summary.outcomes.map((outcome) => outcome.status), ["closed_late", "still_running", "closed", "already_gone"]);
+  assert.equal(summary.confirmedClosed, 2);
+  assert.equal(summary.stillRunning, 1);
+  assert.equal(summary.alreadyGone, 1);
+  assert.equal(summary.restarted.length, 0);
+  assert.equal(describeTargetCheck(summary.outcomes[0]), "Checked again after cleanup: it has exited.");
+  assert.equal(describeTargetCheck(summary.outcomes[1]), "Checked again after cleanup: it is still running.");
+  assert.equal(describeTargetCheck(summary.outcomes[3]), "It had already exited before cleanup started.");
+});
+
+test("process reducer: with no process list after cleanup, the close requests' own checks are used and said so", () => {
+  const targets = [reducerApp(101, "Spotify.exe"), reducerApp(102, "Steam.exe")];
+  const summary = summarizeProcessReduction({
+    targets,
+    results: [reducerClosed(101, "Spotify.exe"), reducerStayed(102, "Steam.exe")],
+    beforeCount: null,
+    afterCount: 211,
+    beforeProcesses: null,
+    afterProcesses: null,
+  });
+  assert.equal(summary.verified, false);
+  assert.equal(summary.confirmedClosed, 1);
+  assert.equal(summary.stillRunning, 1);
+  assert.equal(summary.netChange, null);
+  assert.equal(summary.otherChange, null);
+  assert.deepEqual(summary.outcomes.map((outcome) => outcome.status), ["unverified", "unverified"]);
+  const notes = describeProcessReduction(summary);
+  assert.ok(notes.some((note) => note.includes("not confirmed closed")));
+  assert.ok(notes.some((note) => note.includes("did not return a process list after cleanup")));
+  assert.ok(notes.some((note) => note.includes("did not return its process total")));
+  assert.equal(formatSignedCount(summary.netChange), "Unavailable");
+  assert.equal(formatSignedCount(-20), "−20");
+  assert.equal(formatSignedCount(3), "+3");
+  assert.equal(formatSignedCount(0), "0");
+});
+
+await testAsync("process reducer: an app still shutting down gets one more look before the result is final", async () => {
+  const target = reducerApp(101, "Steam.exe");
+  const reads = [{ processes: [...reducerOthers, target] }, { processes: reducerOthers }];
+  const waits: number[] = [];
+  let index = 0;
+  const after = await readSnapshotAfterCleanup({
+    targets: [target],
+    scan: async () => reads[Math.min(index++, reads.length - 1)],
+    wait: async (milliseconds) => { waits.push(milliseconds); },
+  });
+  assert.equal(after.looks, 2);
+  assert.deepEqual(waits, CLEANUP_RECHECK_DELAYS_MS);
+  assert.equal(after.snapshot, reads[1]);
+  const summary = summarizeProcessReduction({
+    targets: [target],
+    results: [reducerStayed(101, "Steam.exe")],
+    beforeCount: 214,
+    afterCount: 213,
+    beforeProcesses: reads[0].processes,
+    afterProcesses: after.snapshot?.processes ?? null,
+  });
+  assert.equal(summary.confirmedClosed, 1);
+  assert.equal(summary.stillRunning, 0);
+  assert.equal(summary.outcomes[0].status, "closed_late");
+});
+
+await testAsync("process reducer: no waiting when every selected app is gone, one extra look at most, and a failed read keeps the last list", async () => {
+  const target = reducerApp(101, "Discord.exe");
+  const gone = { processes: reducerOthers };
+  const listed = { processes: [...reducerOthers, target] };
+  const run = async (reads: Array<typeof gone | null>) => {
+    const waits: number[] = [];
+    let index = 0;
+    const after = await readSnapshotAfterCleanup({
+      targets: [target],
+      scan: async () => reads[Math.min(index++, reads.length - 1)],
+      wait: async (milliseconds) => { waits.push(milliseconds); },
+    });
+    return { ...after, waits, scans: index };
+  };
+  // Already gone on the first look: one read, no wait.
+  const settled = await run([gone]);
+  assert.equal(settled.looks, 1);
+  assert.deepEqual(settled.waits, []);
+  // Never exits: the extra look happens once, then the result stands.
+  const stuck = await run([listed]);
+  assert.equal(stuck.scans, 1 + CLEANUP_RECHECK_DELAYS_MS.length);
+  assert.equal(stuck.looks, 1 + CLEANUP_RECHECK_DELAYS_MS.length);
+  assert.equal(stuck.snapshot, listed);
+  // The second read fails: the first list is kept.
+  const failedSecond = await run([listed, null]);
+  assert.equal(failedSecond.snapshot, listed);
+  // The first read fails: it is tried once more.
+  const failedFirst = await run([null, gone]);
+  assert.equal(failedFirst.snapshot, gone);
+  assert.equal(failedFirst.looks, 2);
+  // Every read fails: no list, so the caller falls back to the close requests' own checks.
+  const allFailed = await run([null]);
+  assert.equal(allFailed.snapshot, null);
+});
+
+test("retired Intel affinity IDs resolve to a no-change skip", () => {
+  const command = buildNativeBatchCommandFix("FiveMIntel14PcoreAffinity", "legacy command");
+  assert.ok(command?.includes("[SKIP]"));
+  assert.ok(command?.includes("No affinity or registry setting was changed"));
+  assert.ok(!command?.includes("0xFFF"));
 });
 
 test("HAGS is allowed on Windows 10 2004+ for RTX cards, not on older Windows 10 or GTX", () => {
@@ -491,6 +737,68 @@ const sharedMissingIds = getMissingRecommendationIds(
 );
 assert.deepEqual(sharedMissingIds, ["detector-false", "run-failed", "run-skipped", "NvidiaControlPanelSettings", "unknown"]);
 assert.deepEqual(getMissingRecommendationIds(["selected", "unselected"], { native: false, stateReady: true, appliedState: {}, selectedState: { selected: true } }), ["unselected"]);
+
+test("Intel generation is read from the processor name for saved and scanned PCs", () => {
+  assert.equal(intelCoreGenerationFromName("Intel(R) Core(TM) i7-14700F"), 14);
+  assert.equal(intelCoreGenerationFromName("12th Gen Intel(R) Core(TM) i5-12400F"), 12);
+  assert.equal(intelCoreGenerationFromName("Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz"), 9);
+  assert.equal(intelCoreGenerationFromName("Intel(R) Core(TM) Ultra 7 265K"), undefined);
+  assert.equal(intelCoreGenerationFromName("AMD Ryzen 5 3500 6-Core Processor"), undefined);
+  const savedPc = (cpu: string) => hardwareFromRig({
+    cpu, cpuCores: 20, cpuThreads: 28, gpu: "NVIDIA GeForce RTX 4070", ramGb: 32,
+    chassis: "Desktop", isLaptop: false, osName: "Microsoft Windows 11 Pro", osBuild: 22631, refreshHz: 144,
+  });
+  assert.equal(savedPc("Intel(R) Core(TM) i7-14700F").cpuGeneration, 14);
+  assert.equal(savedPc("AMD Ryzen 7 5800X 8-Core Processor").cpuGeneration, undefined);
+  assert.equal(isHardwareCompatible("FiveMIntel14PowerPlan", savedPc("Intel(R) Core(TM) i7-14700F")).ok, true);
+  assert.equal(isHardwareCompatible("FiveMIntel14PowerPlan", savedPc("Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz")).ok, false);
+  assert.equal(isHardwareCompatible("FiveMIntel14PowerPlan", savedPc("AMD Ryzen 7 5800X 8-Core Processor")).ok, false);
+  // A hardware record without the generation field still resolves it from the name.
+  const nameOnly: PresetHardware = {
+    gpuVendor: "nvidia", gpuName: "NVIDIA GeForce RTX 4070", cpuBrand: "intel",
+    cpuLabel: "13th Gen Intel(R) Core(TM) i5-13400F", cpuCores: 16, osVersion: "win11", ramGB: 16,
+    hasDiscreteGpu: true, isLaptop: false,
+  };
+  assert.equal(isHardwareCompatible("FiveMIntel14PowerPlan", nameOnly).ok, true);
+});
+
+test("a scanned i7-14700F is offered the Intel power plan tweak; older Intel and Ryzen are not", () => {
+  const store: Record<string, string> = {};
+  const globals = globalThis as unknown as { localStorage?: unknown };
+  const previous = globals.localStorage;
+  globals.localStorage = {
+    getItem: (key: string) => (key in store ? store[key] : null),
+    setItem: (key: string, value: string) => { store[key] = value; },
+    removeItem: (key: string) => { delete store[key]; },
+  };
+  try {
+    const scan = (cpu: string) => {
+      store["optigods-sysinfo"] = JSON.stringify({
+        CPU: cpu, GPU: "NVIDIA GeForce RTX 4070", Cores: 20, Threads: 28, RAM_GB: 32,
+        OsBuild: 22631, OsName: "Microsoft Windows 11 Pro", IsLaptop: false,
+      });
+    };
+    scan("Intel(R) Core(TM) i7-14700F");
+    assert.equal(getTweakCompatibility("FiveMIntel14PowerPlan").ok, true);
+    scan("12th Gen Intel(R) Core(TM) i5-12400F");
+    assert.equal(getTweakCompatibility("FiveMIntel14PowerPlan").ok, true);
+    scan("Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz");
+    assert.equal(getTweakCompatibility("FiveMIntel14PowerPlan").ok, false);
+    scan("AMD Ryzen 5 3500 6-Core Processor");
+    assert.equal(getTweakCompatibility("FiveMIntel14PowerPlan").ok, false);
+    // Retired CPU tweaks stay blocked on the matching scanned PC too.
+    scan("Intel(R) Core(TM) i7-14700F");
+    assert.equal(getTweakCompatibility("FiveMIntel14PcoreAffinity").ok, false);
+    assert.equal(getTweakCompatibility("ProcAffinityFPS").ok, false);
+    // Without a scan the tweak asks for one instead of guessing.
+    delete store["optigods-sysinfo"];
+    const noScan = getTweakCompatibility("FiveMIntel14PowerPlan");
+    assert.equal(noScan.ok, false);
+    assert.match(noScan.reason ?? "", /hardware scan/i);
+  } finally {
+    globals.localStorage = previous;
+  }
+});
 
 console.log(`\n[preset-builder] ${passed} passed, ${failed} failed\n`);
 if (failed > 0) {

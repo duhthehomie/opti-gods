@@ -1,8 +1,15 @@
+import { MANUAL_ONLY_CPU_TWEAK_IDS } from "./cpu-topology";
+import { MANUAL_ONLY_NETWORK_TWEAK_IDS } from "./network-tweak-facts";
+
 /**
  * Tweaks that must never be included in an automatic recommendation or
  * bulk-apply action. They remain available for an informed manual choice.
  */
 export const MANUAL_ONLY_TWEAK_IDS: ReadonlySet<string> = new Set([
+  // CPU power settings with no measured FPS gain (December 2026 audit).
+  ...Array.from(MANUAL_ONLY_CPU_TWEAK_IDS),
+  // Network settings with no measured effect on game traffic (December 2026 audit).
+  ...Array.from(MANUAL_ONLY_NETWORK_TWEAK_IDS),
   "ServiceTabletInput", "ProcSvc_TabletInput", "ProcSvc_BthServ",
   "ProcSvc_XboxGip", "WinTitusRazerBlock",
   "ProcSvc_WbioSrvc", "ProcSvc_EapHost", "ProcSvc_seclogon",

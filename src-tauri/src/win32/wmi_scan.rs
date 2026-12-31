@@ -382,6 +382,11 @@ pub fn scan() -> Result<HardwareScan> {
         os_build: operating_systems.first().and_then(|o| o.build_number.as_deref()?.parse().ok()),
         cpu_cores: cpus.first().and_then(|c| c.number_of_cores),
         cpu_threads: cpus.first().and_then(|c| c.number_of_logical_processors),
+        // Filled by the hardware scan from the Windows processor list.
+        cpu_performance_cores: None,
+        cpu_performance_threads: None,
+        cpu_efficiency_cores: None,
+        cpu_efficiency_threads: None,
         is_laptop: chassis.first().and_then(|c| c.chassis_types.as_ref()).map(|types| {
             types.iter().any(|t| matches!(t, 8 | 9 | 10 | 14))
         }),

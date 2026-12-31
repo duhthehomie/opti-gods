@@ -2,6 +2,8 @@ import type { HardwareInfo } from "@/hooks/use-hardware-info";
 import type { OsInfo } from "@/hooks/use-os-detection";
 import { TWEAK_REGISTRY } from "@/lib/tweak-registry";
 import { MANUAL_ONLY_TWEAK_IDS } from "@shared/manual-only-tweak-ids";
+import { CORE_PARKING_SENSITIVE_TWEAK_IDS, usesWindowsCoreParkingForGames } from "@shared/cpu-topology";
+import { RETIRED_TWEAK_IDS } from "@shared/retired-tweak-ids";
 import { NVIDIA_CAPTURE_PROTECTED_IDS } from "@shared/preset-builder";
 import { readNotApplicableTweakIds } from "@/lib/not-applicable-tweaks";
 
@@ -60,16 +62,17 @@ export function getPendingRecommendationIds(
 
 // Tweak IDs that are primarily about reducing latency/input delay (not raw FPS)
 const LATENCY_TWEAK_IDS = new Set([
-  "DisableNagle","InputLagTCP","SetDNSPriority","DisableNDU","RegistryDPCLatency",
   "DisableDynamicTick","SetTimerResolution","IGpu_SetTimerResolution","Lap_TimerResolution",
   "FiveMMMCSSAudio","ProcMMCSSGaming","Lap_MMCSS_Games",
   "NvidiaLowLatency","NvidiaOptimizeLatency","NvidiaPreRenderedFrames","NvidiaReflexEnable",
   "NvidiaCUDAPriority","AmdOptimizeLatency","AmdAntiLag","AmdAntiLagPlus",
-  "EnableMSIMode","EnableMSIMode_Safe","FiveMDisableLSO","FiveMEnableRSS",
+  "EnableMSIMode","EnableMSIMode_Safe",
   "FiveMRenderingBoost","FiveMDisableMPO","FiveM1650LowLatencyMode",
 ]);
 
 function classifyTweak(id: string, category: string): "performance" | "latency" | "internet" | "stability" {
+  // Network settings are counted as internet tweaks, never as input-delay tweaks (December 2026 audit).
+  if (category === "network") return "internet";
   if (LATENCY_TWEAK_IDS.has(id) || /Latency|InputLag|DPC|MMCSS|Reflex|TimerRes|LowLatency|AntiLag/i.test(id)) return "latency";
   if (category === "service" || category === "debloat" || category === "privacy" || category === "startup") return "stability";
   if (category === "network") return "internet";
@@ -91,9 +94,6 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
     // They caused SYSTEM_THREAD_EXCEPTION_NOT_HANDLED BSOD + FiveM productId::INVALID assertion in V1.
     // Now they are opt-in only via their tab — generator no longer auto-applies them on every PC.
     // Network
-    "NetworkThrottling",         // NetworkThrottlingIndex=0xffffffff — disables multimedia net throttle
-    "DisableNagle","InputLagTCP","SetDNSPriority","DisableNDU",
-    "EnableTCPAutoTuning","OptimizeTCP",
     // Power / throttling
     "DisablePowerThrottling","DisablePowerThrottlingAdv",
     // Visual / gaming
@@ -122,31 +122,29 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
     "ProcessLassoSmartTrim","ProcessLassoRestrain","ProcessTrimWorkingSet",
     "ProcessAutoKillHung","ProcessDisableWindowsErrorReporting",
     "ProcessLassoInstanceBalancer","ProcessLassoProBalance",
-    // Registry — DPC latency optimization (reduces audio/input stutter on all systems)
-    "RegistryDPCLatency",
     // FiveM — universal game pack
-    "FiveMCacheClear","FiveMNetworkBuffer","FiveMQueueFix","FiveMHighPriority","FiveMFixProductId",
+    "FiveMCacheClear","FiveMQueueFix","FiveMHighPriority","FiveMFixProductId",
     "FiveMFullPerfStack","FiveMGTAProcessPerfOptions","FiveMGameModeAdd",
-    "FiveMReduceNPCDensity","FiveMCommandLineTweaks","FiveMDisableLSO","FiveMEnableRSS",
+    "FiveMReduceNPCDensity","FiveMCommandLineTweaks",
     // 5.2.170: FiveMDisableMPO is no longer auto-recommended (MPO off blocks GTA 6 Uncapped); still available by hand.
     "FiveMRenderingBoost",
     "FiveMReduceShadowQuality","FiveMStreamDistance","FiveMDisableVSync",
     "FiveMCommandlineMax","FiveMIOPriority",
     "FiveMCitizenDisableMedia","FiveMDisableDWM","FiveMDisableFullscreen",
-    "FiveMDisableP2P","FiveMDNSOverride","FiveMSteamChildOff","FiveMSteamOverlayOff",
+    "FiveMSteamChildOff","FiveMSteamOverlayOff",
     "FiveMStreamPool","FiveMWorkingSet","FiveMExtendedMemory","FiveMAffinityMask",
     // Registry — safe kernel tweaks every gaming PC benefits from
     "RegistryNTFSOptimize","RegistryIOPageLock","RegistryLargePageHeap",
     // Scheduler precision — reduces frame time variance on all CPUs
     "DisableDynamicTick",
     // Advanced Network — safe for all PCs
-    "NetDNSCloudflare","NetDisableQoS","NetInterruptModeration","NetRSSQueues","NetAdapterPowerSave","NetTCPChimneyOffload",
+    "NetDNSCloudflare","NetInterruptModeration",
     // NOTE: NetDNSGoogle is intentionally EXCLUDED — it is a manual alternative to NetDNSCloudflare.
     // Only one DNS provider should be applied; Cloudflare is recommended by default for lower latency.
     // Process Scheduling — safe for all gaming PCs
     "ProcGPUSchedulerHigh",
     // WinUtil
-    "WinTitusBgApps","WinTitusFullscreenOpt","WinTitusTeredo","WinTitusIPv4Prefer",
+    "WinTitusBgApps","WinTitusFullscreenOpt","WinTitusIPv4Prefer",
     "WinTitusNotifTray","OOShutupPrivacy","WinTitusConsumerFeatures",
     "WinTitusEdgeDebloat","WinTitusXboxComponents",
     "WinTitusDisplayPerf","WinTitusEdgeRemove","WinTitusPosh7Telemetry",
@@ -155,9 +153,9 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
     // Fortnite — universal
     "FortniteHighPriority","FortniteDisableThrottling","FortniteDisableVSync",
     "FortniteUncapLobbyFPS","FortniteUncapGameFPS","FortniteDisableMotionBlur",
-    "FortniteNetworkBuffer","FortniteInputLatency","FortniteGameMode",
+    "FortniteInputLatency","FortniteGameMode",
     "FortniteDisableLumen","FortniteDisableRecording","FortniteEngineStreaming",
-    "FortniteLowShadows","FortniteAffinityPhysical","FortniteForceDirectX12",
+    "FortniteLowShadows","FortniteForceDirectX12",
     // Discord
     "DiscordDisableHWAccel","DiscordDisableAnimations","DiscordClearCache",
     "DiscordReduceGPUPriority","DiscordDisableClips","DiscordDisableCrashHandler",
@@ -201,67 +199,43 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
 
   // ===== CPU THREADS =====
   const cores = hw.cpuCores || 0;
-  if (cores >= 16) {
-    ["DisableCoreParking","DisableDynamicTick",
-     "ProcessLassoAffinityGaming"].forEach(id => ids.add(id));
-    reasons.push(`${cores}-thread CPU — full core unparking + scheduler precision`);
-  } else if (cores >= 12) {
-    ["DisableCoreParking","DisableDynamicTick",
-     "ProcessLassoAffinityGaming"].forEach(id => ids.add(id));
-    reasons.push(`${cores}-thread CPU — aggressive core parking + scheduler disabled`);
-  } else if (cores >= 8) {
-    ["DisableCoreParking","DisableDynamicTick"].forEach(id => ids.add(id));
-    reasons.push(`${cores}-thread CPU — core parking disabled, MSI mode enabled`);
-  } else if (cores >= 4) {
-    ["DisableCoreParking"].forEach(id => ids.add(id));
-    reasons.push(`${cores}-thread CPU — core parking disabled`);
-  } else {
-    ["DisableCoreParking"].forEach(id => ids.add(id));
-    if (cores > 0) reasons.push(`${cores}-thread CPU — safe core optimization`);
-    else reasons.push("CPU threads unknown — applying safe defaults");
-  }
+  // Six Ryzen 9 chips rely on Windows parking one core group while a game
+  // runs, so the power plan and core parking steps are left out for them.
+  const keepsWindowsCoreParking = usesWindowsCoreParkingForGames(hw.cpuLabel);
+  if (!keepsWindowsCoreParking) ids.add("DisableCoreParking");
+  if (cores >= 8) ids.add("DisableDynamicTick");
+  if (cores >= 12) ids.add("ProcessLassoAffinityGaming");
+  const cpuSteps = [
+    keepsWindowsCoreParking ? "" : "core parking off",
+    cores >= 8 ? "constant timer tick" : "",
+    cores >= 12 ? "High CPU priority for common games" : "",
+  ].filter(Boolean).join(", ");
+  if (cores > 0 && cpuSteps) reasons.push(`${cores}-thread CPU — ${cpuSteps}`);
+  else if (cores === 0) reasons.push("CPU threads unknown — applying safe defaults");
 
   // ===== CPU BRAND =====
   if (hw.isRyzen) {
-    // AmdCpuPowerPinMax pins CPU min/max performance state to 100% for all Ryzen desktops
-    // = Precision Boost 2 operates without Windows frequency floor drops
-    ["FiveMGTAProcessPerfOptions","FiveMAffinityMask","AmdCpuPowerPinMax",
-     "AmdCpuCapabilities","AmdCpuCoalescingOff","AmdCpuCStatePolicy","AmdCpuSchedulerHint",
-     "ProcNUMAAware","ProcAffinityFPS",
-    ].forEach(id => ids.add(id));
-    if (hw.cpuGeneration >= 5) {
-      reasons.push(`AMD Ryzen ${hw.cpuGeneration}000-series — the Opti Gods/ReviOS plan remains the universal power-plan recommendation`);
-    } else if (hw.cpuGeneration >= 3) {
-      ["FiveM3500CoreAffinity","FiveM5600CoreAffinity"].forEach(id => ids.add(id));
-      if (hw.cpuLabel && /3500/i.test(hw.cpuLabel)) {
-        reasons.push(`AMD Ryzen 5 3500 detected — targeted core affinity; the universal ReviOS plan remains selected`);
-      } else if (hw.cpuLabel && /5600/i.test(hw.cpuLabel)) {
-        reasons.push(`AMD Ryzen 5600 detected — targeted core affinity; the universal ReviOS plan remains selected`);
-      } else {
-        reasons.push(`AMD Ryzen ${hw.cpuGeneration}000-series — core + scheduler + Precision Boost 2 pinned 100%`);
-      }
+    // Precision Boost inside the processor decides Ryzen clock speeds. No
+    // Ryzen-only registry or power switch has a measured gain, so none is added.
+    ["FiveMGTAProcessPerfOptions","FiveMAffinityMask"].forEach(id => ids.add(id));
+    if (keepsWindowsCoreParking) {
+      reasons.push("This Ryzen 9 relies on Windows core parking in games — the Opti Gods Power Plan and core parking tweaks are left out");
     } else {
-      reasons.push(`AMD Ryzen CPU — performance tweaks + Precision Boost pinned to 100%`);
+      reasons.push(`AMD Ryzen${hw.cpuGeneration >= 1 ? ` ${hw.cpuGeneration}000-series` : ""} — the Opti Gods Power Plan is the only power change; Precision Boost manages clock speeds`);
     }
   } else if (hw.isIntelCore) {
     if (hw.cpuGeneration >= 12) {
-      ["FiveMAffinityMask","ProcessLassoAffinityGaming","FiveMIntel14PcoreAffinity"].forEach(id => ids.add(id));
-      reasons.push(`Intel ${hw.cpuGeneration}th gen (has E-cores) — P-core affinity for gaming; the universal ReviOS plan remains selected`);
+      ["FiveMAffinityMask","ProcessLassoAffinityGaming"].forEach(id => ids.add(id));
+      reasons.push(`Intel ${hw.cpuGeneration}th gen hybrid CPU — Windows Thread Director manages core placement; no fixed P-core mask is recommended`);
     } else if (hw.cpuGeneration >= 6 && hw.cpuGeneration < 12) {
-      // 6th–11th gen Intel desktop (Skylake / Kaby Lake / Coffee Lake / Comet Lake / Rocket Lake)
-      // No E-cores — max all cores, aggressive C-state suppression, full turbo
+      // 6th–11th gen Intel desktop (Skylake to Rocket Lake): every core is the same kind.
       ["DisableCoreParking","DisableDynamicTick","Win32PrioritySeparation",
        "SetHighPerformancePlan","DisablePowerThrottling","DisablePowerThrottlingAdv",
        "ProcGPUSchedulerHigh",
       ].forEach(id => ids.add(id));
-      if (hw.cpuGeneration === 6) {
-        // i5-6600K / i7-6700: Skylake — no E-cores, all cores equal, push them hard
-        reasons.push(`Intel ${hw.cpuGeneration}th gen Skylake (i5-6600K / i7-6700) — all cores maximised, C-states suppressed, Turbo pinned to 100%`);
-      } else {
-        reasons.push(`Intel ${hw.cpuGeneration}th gen — core parking disabled, full performance state applied`);
-      }
+      reasons.push(`Intel ${hw.cpuGeneration}th gen — core parking off, Opti Gods Power Plan, Windows power throttling off`);
     } else {
-      reasons.push(`Intel Core ${hw.cpuGeneration}th gen — core optimization applied`);
+      reasons.push(`Intel Core ${hw.cpuGeneration}th gen — universal tweaks only`);
     }
   }
 
@@ -343,7 +317,6 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
       "IGpu_DisableTransparency","IGpu_DisableAnimations","IGpu_DisableXboxGameBar",
       "IGpu_DisableFullscreenOpt","IGpu_MaxProcessorState",
       "IGpu_DisableCoreParking","IGpu_GameModeOn","IGpu_SetTimerResolution",
-      "IGpu_NetworkThrottling",
       "IGpu_AmdDisableHDCP","IGpu_AmdVegaAudioOff",
       "IGpu_CloseBrowserGPU","IGpu_DisableDWMColorSpace","IGpu_DisableHDR","IGpu_DisableNightLight",
     ].forEach(id => ids.add(id));
@@ -360,7 +333,7 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
         "IGpu_ForcePerformancePower","IGpu_DisableTransparency","IGpu_DisableAnimations",
         "IGpu_DisableXboxGameBar","IGpu_DisableFullscreenOpt",
         "IGpu_MaxProcessorState","IGpu_DisableCoreParking","IGpu_GameModeOn",
-        "IGpu_SetTimerResolution","IGpu_NetworkThrottling",
+        "IGpu_SetTimerResolution",
         "IGpu_CloseBrowserGPU","IGpu_DisableDWMColorSpace","IGpu_DisableHDR","IGpu_DisableNightLight",
       ].forEach(id => ids.add(id));
       const intelName = intelIntegrated?.name || hw.gpuName;
@@ -412,8 +385,7 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
     [
       "Lap_DisableCoreParking","Lap_DisableThrottleStates",
       "Lap_MaxProcessorStateAC","Lap_DisableAdaptiveBrightness",
-      "Lap_Net_DisableNagle","Lap_Net_DisableThrottle","Lap_Net_DisableAutoTuning",
-      "Lap_Net_DisableUSBSelSuspend","Lap_Net_WiFiPerfMode","Lap_Net_OptimizeDNS",
+      "Lap_Net_DisableUSBSelSuspend","Lap_Net_WiFiPerfMode",
       "Lap_USBPowerSave","Lap_WifiPerfMode",
       "Lap_TimerResolution","Lap_DisablePowerThrottling","Lap_DisableXboxGameBar",
       "Lap_DisableFullscreenOpt","Lap_VisualPerformance",
@@ -449,7 +421,7 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
       "WinTitusConsumerFeatures","WinTitusEdgeDebloat","WinTitusXboxComponents",
       "WinTitusHibernation","WinTitusDiskCleanup","WinTitusServicesManual",
       // Win11 gaming-specific tweaks
-      "Win11DisableVBS","Win11DisableHVCI","Win11ParkingCoreOverride","Win11ProcessorIdleMin",
+      "Win11DisableVBS","Win11DisableHVCI","Win11ParkingCoreOverride",
     ].forEach(id => ids.add(id));
     reasons.push("Windows 11 — Win11 debloat, VBS/HVCI disable, privacy, and service tweaks included");
   } else if (os.isWindows10) {
@@ -461,7 +433,7 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
       "ServiceRemoteReg","ServiceFax","ServiceRetailDemo","ServiceTabletInput",
       "PrivacyActivityHistory","PrivacyDiagFeedback","PrivacyAdvertisingID",
       "WinTitusConsumerFeatures","WinTitusHibernation","WinTitusDiskCleanup",
-      "WinTitusServicesManual","WinTitusBgApps","WinTitusTeredo",
+      "WinTitusServicesManual","WinTitusBgApps",
     ].forEach(id => ids.add(id));
     reasons.push("Windows 10 — Win10 debloat and service tweaks included");
   } else if (!os.isWindows && !os.loading) {
@@ -560,6 +532,11 @@ export function computeSmartRecs(hw: HardwareInfo, os: OsInfo): SmartRecs {
   // HAGS changes are only available as explicit manual tweaks. Automatic
   // recommendations must preserve the system's current setting.
   MANUAL_ONLY_TWEAK_IDS.forEach(id => ids.delete(id));
+  // Retired tweaks always skip, so they are never a recommendation, whichever
+  // list or sweep above added them.
+  RETIRED_TWEAK_IDS.forEach(id => ids.delete(id));
+  // These Ryzen 9 chips keep their power plan and Windows core parking.
+  if (keepsWindowsCoreParking) CORE_PARKING_SENSITIVE_TWEAK_IDS.forEach(id => ids.delete(id));
 
   // ===== CATEGORY BREAKDOWN =====
   const categories = { performance: 0, latency: 0, internet: 0, stability: 0 };

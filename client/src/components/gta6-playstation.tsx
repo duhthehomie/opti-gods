@@ -4,12 +4,14 @@ import { gta6PsSearch, gta6PsPlayerStatus, gta6PsPlayerInstall, gta6PsPlayerOpen
 import { guard, logGta6Action, downloadGta6Log, subscribeGta6Errors, getGta6LastError, reportGta6Error } from "@/lib/gta6-errors";
 import { playOptimizationActionSound } from "@/lib/action-sound";
 import { cn } from "@/lib/utils";
+import { PS_PLAYER_NOTE } from "@/lib/gta6-stat-labels";
 
 /**
- * PlayStation setup for the GTA 6 tab. Working now: finding the console on the
- * network, and saving the host and PSN Account ID. The Remote Play streaming
- * engine (video, audio, controller) is not built yet, so pairing and streaming
- * are marked as such here instead of pretending to work.
+ * PlayStation setup for the GTA 6 tab. Opti Gods itself finds the console on the
+ * network and saves the host and PSN Account ID. It has no PlayStation streaming
+ * engine: video, audio, controller and pairing all run in chiaki-ng, a separate
+ * open-source player that this screen downloads and opens. "Start streaming"
+ * starts that player; the GTA 6 page then shows a capture of its window.
  */
 const KEY = "optigods.gta6.ps";
 /** Saved console details, used by the stream page. */
@@ -169,8 +171,9 @@ export function PlayStationSetup({ onBack, onStream, autoStart, fullscreen }: { 
 
         <section className="space-y-2">
           <h3 className="text-[11px] font-bold uppercase tracking-widest text-white/60">Player</h3>
+          <p className="text-[11px] text-white/50" data-testid="text-ps-player-note">{PS_PLAYER_NOTE}</p>
           {player && !player.installed && (
-            <button type="button" data-testid="button-ps-install" disabled={busy === "install"} onClick={install} className={cn(btn, "w-full bg-red-600 hover:bg-red-500 border-red-500")}>{busy === "install" ? "Installing player… (about 120 MB)" : "Install player"}</button>
+            <button type="button" data-testid="button-ps-install" disabled={busy === "install"} onClick={install} className={cn(btn, "w-full bg-red-600 hover:bg-red-500 border-red-500")}>{busy === "install" ? "Installing chiaki-ng… (about 120 MB)" : "Install chiaki-ng (about 120 MB)"}</button>
           )}
           {player?.installed && !player.paired && (
             <>

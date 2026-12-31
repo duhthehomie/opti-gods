@@ -18,7 +18,7 @@ import { getPendingRecommendationIds } from "@/lib/recommendation-controls";
 
 const ALL_FORTNITE_IDS = [
   "FortniteUncapLobbyFPS","FortniteUncapGameFPS","FortniteDisableVSync","FortniteGameMode",
-  "FortniteHighPriority","FortniteAffinityPhysical","FortniteDisableThrottling",
+  "FortniteHighPriority","FortniteDisableThrottling",
   "FortniteEngineStreaming","FortniteDisableMotionBlur","FortniteLowShadows","FortniteDisableLumen",
   "FortniteDisableSSR","FortniteRawInput",
   "FortniteForceDirectX12","FortniteDisableRecording","FortniteNetworkBuffer","FortniteInputLatency",
@@ -242,11 +242,7 @@ export default function Fortnite() {
               ? `Your ${gpuLabel}: skip DX12 (DX11 is faster on most RX cards in Fortnite). Lumen off and FPS uncap are your biggest wins.`
               : "Uncap Lobby FPS is the biggest single win — Fortnite's 120fps menu cap causes stutters when transitioning into matches.",
             "Force disable VSync — any VSync in Fortnite adds 1–2 frames of input latency.",
-            isAmdCpu
-              ? `Your ${cpuLabel}: physical core affinity removes SMT sibling threads — tighter frametimes in build fights.`
-              : isIntelCpu
-              ? `Physical core affinity helps on Intel HT CPUs — removes hyperthreaded virtual cores that cause cache thrashing.`
-              : "Physical core affinity helps on HT/SMT CPUs where cache thrashing is common in build-fight scenarios.",
+            "Opti Gods no longer pins Fortnite to fixed cores: the old pin left out real cores on some processors. The priority tweak starts Fortnite at Above Normal CPU priority instead.",
           ]}
         />
 
@@ -272,7 +268,6 @@ export default function Fortnite() {
             <div className="space-y-4">
               {[
                 { id: "FortniteHighPriority", title: `Set Fortnite to Above Normal CPU Priority (${cpuLabel})`, desc: isAmdCpu ? `Registers FortniteClient-Win64-Shipping.exe in IFEO with CpuPriorityClass=6 (Above Normal) + IoPriority=3 (High) — persistent across reboots. On ${cpuLabel}, Fortnite competes with background apps at Normal priority. Above Normal ensures Fortnite's render thread is scheduled first during frame budget windows — tighter frametimes in build fights.` : "Registers FortniteClient-Win64-Shipping.exe in IFEO with CpuPriorityClass=6 (Above Normal) — persistent across reboots. Ensures Windows always schedules Fortnite threads above background apps.", badge: "RECOMMENDED", impact: "HIGH" as const },
-                { id: "FortniteAffinityPhysical", title: "Pin Fortnite to Physical Cores Only", desc: isAmdCpu ? `Sets CPU affinity for FortniteClient-Win64-Shipping.exe to physical cores only — removes SMT sibling threads from the affinity mask. On ${cpuLabel}, Fortnite's render thread can spill onto SMT siblings causing cache contention between the render and physics threads. Pinning to physical cores gives cleaner frametimes during heavy build fights.` : isIntelCpu ? "Removes hyperthreaded virtual cores from Fortnite's affinity mask — reduces cache thrashing on Intel HT CPUs where Fortnite's render and physics threads compete on the same physical core." : "Removes hyperthreaded/SMT virtual cores from Fortnite's affinity mask — reduces cache thrashing on HT CPUs.", impact: "MED" as const },
                 { id: "FortniteDisableThrottling", title: "Disable CPU Throttling for Fortnite", desc: isAmdCpu ? `Disables Windows power throttling for FortniteClient-Win64-Shipping.exe. On ${cpuLabel}, Windows can throttle Fortnite's thread power allocation between frames — this forces full clock speed for Fortnite threads at all times, removing the micro-stutter pattern caused by governor ramp-up during rapid frame bursts.` : "Disables power throttling via registry for Fortnite's process — ensures sustained clock speeds and prevents Windows from quietly reducing power to Fortnite threads during low-load moments.", impact: "HIGH" as const },
               ].map((item, i) => (
                 <TweakRow key={item.id} id={item.id} title={item.title} description={item.desc}
@@ -315,7 +310,7 @@ export default function Fortnite() {
             <h2 className="text-sm font-bold uppercase tracking-wider text-red-500 mb-4 px-1">Network & Input</h2>
             <div className="space-y-4">
               {[
-                { id: "FortniteNetworkBuffer", title: "Increase Epic Games Network Buffers", desc: "Bumps socket send/receive buffers to 256KB for Epic server connections — reduces packet loss on congested connections." },
+                { id: "FortniteNetworkBuffer", title: "Default Socket Buffer Size: 128 KB (Fortnite)", desc: "This is one shared Windows value, not a per-game setting: whichever buffer tweak ran last wins, and every program that does not set its own buffer size gets it. Most games set their own. A bigger buffer does not make packets arrive sooner, so it does not lower ping or input delay. Manual choice." },
                 { id: "FortniteInputLatency", title: "Minimize Input Latency (Raw Input Buffer)", desc: "Disables raw input buffering via Engine.ini (r.RawInput.EnableRawInput=0 workaround) — lowers mouse latency on high-Hz polling mice.", badge: "HIGH-HZ MICE" },
               ].map((item, i) => (
                 <TweakRow key={item.id} id={item.id} title={item.title} description={item.desc}

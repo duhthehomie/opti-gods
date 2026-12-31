@@ -15,6 +15,10 @@ import {
   type HardwareInfo,
 } from "../client/src/hooks/use-hardware-info";
 import type { OsInfo } from "../client/src/hooks/use-os-detection";
+import {
+  CORE_PARKING_SENSITIVE_TWEAK_IDS, MANUAL_ONLY_CPU_TWEAK_IDS, RETIRED_CPU_TWEAK_IDS,
+  describeCpuLayout, resolveCpuLayout,
+} from "../shared/cpu-topology";
 
 let passed = 0;
 let failed = 0;
@@ -93,6 +97,59 @@ function makeHw(
 }
 
 console.log("\n[smart-recs hybrid] running tests\n");
+
+// ---------------------------------------------------------------------------
+// CPU audit: no retired or manual-only CPU tweak is ever recommended
+// ---------------------------------------------------------------------------
+
+const ryzen = (cpuLabel: string, threads: number, cores: number, generation: number) => makeHw(["NVIDIA GeForce GTX 1650 SUPER"], {
+  cpuLabel, cpuCores: threads, cpuPhysicalCores: cores, cpuBrand: "amd", isRyzen: true, isIntelCore: false, cpuGeneration: generation,
+});
+
+test("CPU audit: retired and manual-only CPU tweaks are never recommended", () => {
+  const rigs = [
+    ryzen("AMD Ryzen 5 3500 6-Core Processor", 6, 6, 3),
+    ryzen("AMD Ryzen 5 5600 6-Core Processor", 12, 6, 5),
+    makeHw(["NVIDIA GeForce RTX 4070"], { cpuLabel: "Intel(R) Core(TM) i7-14700F", cpuCores: 28, cpuPhysicalCores: 20, cpuGeneration: 14 }),
+    makeHw(["NVIDIA GeForce RTX 5060"], { cpuLabel: "Intel(R) Core(TM) i5-14400F", cpuCores: 16, cpuPhysicalCores: 10, cpuGeneration: 14 }),
+    makeHw(["NVIDIA GeForce GTX 1060"], { cpuLabel: "Intel(R) Core(TM) i7-8700K", cpuCores: 12, cpuPhysicalCores: 6, cpuGeneration: 8 }),
+  ];
+  for (const hw of rigs) {
+    const ids = computeSmartRecs(hw, win11).ids;
+    for (const id of Array.from(RETIRED_CPU_TWEAK_IDS)) assert.ok(!ids.has(id), `${id} is retired and must not be recommended on ${hw.cpuLabel}`);
+    for (const id of Array.from(MANUAL_ONLY_CPU_TWEAK_IDS)) assert.ok(!ids.has(id), `${id} is manual-only and must not be recommended on ${hw.cpuLabel}`);
+    for (const id of ["Win11ProcessorIdleMin", "AmdCpuCapabilities"]) assert.ok(!ids.has(id), `${id} always skips and must not be recommended`);
+  }
+});
+
+test("CPU audit: a Ryzen 5 3500 keeps the Opti Gods Power Plan and core parking tweak", () => {
+  const recs = computeSmartRecs(ryzen("AMD Ryzen 5 3500 6-Core Processor", 6, 6, 3), win11);
+  assert.ok(recs.ids.has("SetHighPerformancePlan"));
+  assert.ok(recs.ids.has("DisableCoreParking"));
+  assert.ok(!recs.reasons.some(reason => /boost clocks? (?:faster|higher)|maximi[sz]ed|C-states suppressed/i.test(reason)), "no reason may claim faster boost clocks");
+});
+
+test("CPU audit: Ryzen 9 chips that rely on Windows core parking keep their plan and parking", () => {
+  for (const cpuLabel of ["AMD Ryzen 9 7950X3D 16-Core Processor", "AMD Ryzen 9 9900X 12-Core Processor"]) {
+    const recs = computeSmartRecs(ryzen(cpuLabel, cpuLabel.includes("7950") ? 32 : 24, cpuLabel.includes("7950") ? 16 : 12, cpuLabel.includes("7950") ? 7 : 9), win11);
+    for (const id of Array.from(CORE_PARKING_SENSITIVE_TWEAK_IDS)) assert.ok(!recs.ids.has(id), `${id} must be left out on ${cpuLabel}`);
+    assert.ok(recs.reasons.some(reason => reason.includes("relies on Windows core parking")));
+  }
+  // A single-group Ryzen 7 X3D does not use that setup.
+  const single = computeSmartRecs(ryzen("AMD Ryzen 7 7800X3D 8-Core Processor", 16, 8, 7), win11);
+  assert.ok(single.ids.has("DisableCoreParking"));
+});
+
+test("CPU audit: the core layout is read, never guessed from a thread count", () => {
+  const i7 = resolveCpuLayout({ cores: 20, threads: 28, performanceCores: 8, performanceThreads: 16, efficiencyCores: 12, efficiencyThreads: 12 });
+  assert.ok(i7 && i7.hybrid);
+  assert.equal(describeCpuLayout(i7!), "8 fast + 12 efficiency cores, 28 threads");
+  const r5 = resolveCpuLayout({ cores: 6, threads: 6, performanceCores: 6, performanceThreads: 6, efficiencyCores: 0, efficiencyThreads: 0 });
+  assert.equal(describeCpuLayout(r5!), "6 cores, 6 threads");
+  // Missing or inconsistent counts give no layout instead of a guess.
+  assert.equal(resolveCpuLayout({ cores: 20, threads: 28 }), null);
+  assert.equal(resolveCpuLayout({ cores: 20, threads: 28, performanceCores: 14, performanceThreads: 28, efficiencyCores: 0, efficiencyThreads: 0 }), null);
+});
 
 // ---------------------------------------------------------------------------
 // Hybrid laptop: Intel iGPU + NVIDIA dGPU

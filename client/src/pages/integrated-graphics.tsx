@@ -35,7 +35,7 @@ const AMD_RECOMMENDED = [
   "IGpu_AmdDisableHDCP","IGpu_AmdVegaAudioOff",
   "IGpu_DisableTransparency","IGpu_DisableAnimations",
   "IGpu_UltimatePerformancePlan","IGpu_MaxProcessorState","IGpu_DisableCoreParking",
-  "IGpu_GameModeOn","IGpu_DisableHAGSForIGpu","IGpu_NetworkThrottling",
+  "IGpu_GameModeOn","IGpu_DisableHAGSForIGpu",
   "IGpu_DisableXboxGameBar","IGpu_SetTimerResolution",
 ];
 
@@ -43,7 +43,7 @@ const INTEL_RECOMMENDED = [
   "IGpu_Intel_MaxFreq","IGpu_Intel_DisableFreqScaling","IGpu_Intel_TDR",
   "IGpu_Intel_PanelFitter","IGpu_Intel_QSVOff","IGpu_DisableTransparency",
   "IGpu_DisableAnimations","IGpu_UltimatePerformancePlan","IGpu_MaxProcessorState",
-  "IGpu_DisableCoreParking","IGpu_GameModeOn","IGpu_NetworkThrottling",
+  "IGpu_DisableCoreParking","IGpu_GameModeOn",
   "IGpu_DisableXboxGameBar","IGpu_SetTimerResolution",
   "IGpu_DisableHAGSForIGpu",
 ];
@@ -230,10 +230,10 @@ const SYSTEM_TWEAKS: TweakDef[] = [
   },
   {
     id: "IGpu_NetworkThrottling",
-    title: "Disable Network Throttling Index",
-    desc: "Removes Windows' artificial cap on network interrupt processing. On iGPU systems the CPU handles all GPU tasks AND network — enabling this removes a CPU interrupt bottleneck that can cause micro-stutters during online gaming.",
-    badge: "RECOMMENDED",
-    impact: "MED",
+    title: "Remove Media-Playback Network Limit (Integrated Graphics)",
+    desc: "Sets NetworkThrottlingIndex to off. Windows only limits non-media traffic (to about 10 packets per millisecond) while media is playing, and a game sends far fewer packets than that, so ping and input delay do not change. It can help large downloads that run while audio plays. It does not free CPU or GPU time. Manual choice.",
+    badge: "MANUAL",
+    impact: "LOW",
   },
 ];
 

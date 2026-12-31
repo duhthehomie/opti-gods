@@ -50,6 +50,8 @@ const PERMANENT_SKIP = new RegExp([
   "requires \\d+ ?gb\\+ ram", "unavailable or removed", "defender is unavailable", "not installed for this windows user", "windows 11 setting", "does not apply to this gpu", "driver key not found", "no discord cache folders",
   // 5.2.211: a script that says "Not for this system" has checked this PC's hardware or Windows and ruled itself out.
   "not for this system", "power(-plan)? settings (are )?unavailable", "service configuration is unavailable",
+  // 5.2.214: a retired tweak changes nothing on any PC, so it never stays "missing".
+  "retired by opti gods",
 ].join("|"), "i");
 
 interface RunItemLike { id: string; status: string; message?: string }

@@ -52,6 +52,53 @@ pub struct RecordingResult {
     pub samples: Vec<LivePerformance>,
     pub errors: Vec<RecordingError>,
     pub truncated: bool,
+    /// Whole-recording frame statistics for the detected game. None when FPS
+    /// capture was off or fewer than 100 game frames were counted.
+    pub frame_summary: Option<RecordingFrameSummary>,
+}
+
+/// Counted from every game frame PresentMon reported during one recording.
+#[derive(Serialize, Clone, Debug)]
+pub struct RecordingFrameSummary {
+    pub frames: u64,
+    pub seconds: f64,
+    /// Frames divided by the time they took.
+    pub average_fps: f64,
+    /// FPS at the 99th-percentile frame time: 1 frame in 100 was slower.
+    pub low_1pct_fps: f64,
+    pub p99_frame_ms: f64,
+    /// Standard deviation of frame time; lower means more even pacing.
+    pub frame_time_stdev_ms: f64,
+    /// Share of frames that took more than twice the average frame time.
+    pub slow_frame_pct: f64,
+}
+
+fn begin_frame_session() {
+    #[cfg(windows)]
+    if let Some(capture) = FPS_CAPTURE.lock().as_ref() {
+        capture.window.lock().begin_session();
+    }
+}
+
+fn end_frame_session(pids: &[u32]) -> Option<RecordingFrameSummary> {
+    #[cfg(windows)]
+    {
+        let summary = FPS_CAPTURE.lock().as_ref().and_then(|capture| capture.window.lock().end_session(pids))?;
+        Some(RecordingFrameSummary {
+            frames: summary.frames,
+            seconds: summary.seconds,
+            average_fps: summary.average_fps,
+            low_1pct_fps: summary.low_1pct_fps,
+            p99_frame_ms: summary.p99_frame_ms,
+            frame_time_stdev_ms: summary.frame_time_stdev_ms,
+            slow_frame_pct: summary.slow_frame_pct,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pids;
+        None
+    }
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -67,6 +114,8 @@ struct RecordingSession {
     samples: std::sync::Arc<parking_lot::Mutex<Vec<LivePerformance>>>,
     errors: std::sync::Arc<parking_lot::Mutex<Vec<RecordingError>>>,
     truncated: std::sync::Arc<AtomicBool>,
+    /// Process IDs of the detected game during this recording (it can restart).
+    game_pids: std::sync::Arc<parking_lot::Mutex<Vec<u32>>>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -335,6 +384,8 @@ async fn start_fps_capture_windows(app: &AppHandle, game_pid: Option<u32>) -> Re
             }
         };
         let window = std::sync::Arc::new(parking_lot::Mutex::new(crate::commands::frame_metrics::FrameWindow::default()));
+        // FPS capture switched on while a recording is already running: count from now.
+        if DIAGNOSTIC_ACTIVE.load(Ordering::SeqCst) { window.lock().begin_session(); }
         let stderr_tail = std::sync::Arc::new(parking_lot::Mutex::new(String::new()));
         if let Some(stdout) = child.stdout.take() {
             let window = window.clone();
@@ -451,12 +502,15 @@ pub fn start_performance_capture(app: AppHandle, phase: String) -> Result<Record
         return Err(format!("A {} recording is already running.", session.phase));
     }
     DIAGNOSTIC_ACTIVE.store(true, Ordering::SeqCst);
+    begin_frame_session();
+    let game_pids = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<u32>::new()));
     let stop = std::sync::Arc::new(AtomicBool::new(false));
     let samples = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<LivePerformance>::new()));
     let errors = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
     let truncated = std::sync::Arc::new(AtomicBool::new(false));
     let worker = {
         let (stop, samples, errors, truncated) = (stop.clone(), samples.clone(), errors.clone(), truncated.clone());
+        let game_pids = game_pids.clone();
         std::thread::Builder::new()
             .name("optigods-recorder".into())
             .spawn(move || {
@@ -464,6 +518,10 @@ pub fn start_performance_capture(app: AppHandle, phase: String) -> Result<Record
                     let started = std::time::Instant::now();
                     match collect_live_performance_blocking(app.clone()) {
                         Ok(sample) => {
+                            if let Some(pid) = sample.game_pid.filter(|_| sample.game_running) {
+                                let mut pids = game_pids.lock();
+                                if !pids.contains(&pid) && pids.len() < 64 { pids.push(pid); }
+                            }
                             let mut rows = samples.lock();
                             // Keep only the newest icon in memory; it is identical per game.
                             if let Some(previous) = rows.last_mut() { previous.game_icon_png_base64 = None; }
@@ -492,6 +550,7 @@ pub fn start_performance_capture(app: AppHandle, phase: String) -> Result<Record
         samples,
         errors,
         truncated,
+        game_pids,
         worker: Some(worker),
     });
     drop(guard);
@@ -522,13 +581,14 @@ pub fn performance_capture_status() -> RecordingStatus {
 pub async fn stop_performance_capture() -> Result<RecordingResult, String> {
     tokio::task::spawn_blocking(|| {
         let session = RECORDING.lock().take().ok_or_else(|| "No recording is running.".to_string())?;
-        let RecordingSession { phase, started_at_ms, stop, samples, errors, truncated, worker } = session;
+        let RecordingSession { phase, started_at_ms, stop, samples, errors, truncated, game_pids, worker } = session;
         stop.store(true, Ordering::SeqCst);
         // The worker finishes its current sample (bounded by one PowerShell run).
         if let Some(worker) = worker { let _ = worker.join(); }
         DIAGNOSTIC_ACTIVE.store(false, Ordering::SeqCst);
         let samples = std::mem::take(&mut *samples.lock());
         let errors = std::mem::take(&mut *errors.lock());
+        let frame_summary = end_frame_session(&game_pids.lock());
         Ok(RecordingResult {
             phase,
             started_at_ms,
@@ -537,6 +597,7 @@ pub async fn stop_performance_capture() -> Result<RecordingResult, String> {
             samples,
             errors,
             truncated: truncated.load(Ordering::SeqCst),
+            frame_summary,
         })
     })
     .await

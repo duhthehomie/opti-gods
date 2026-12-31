@@ -25,6 +25,33 @@ export const CPU_POWER_TWEAKS: Record<string, CpuPowerTweak> = {
     label: "System cooling policy = Active",
     settings: [{ subgroup: PROCESSOR_SUBGROUP, setting: "94d3a615-a899-4ac5-ae2b-e4d8f634367f", value: 1, label: "System cooling policy" }],
   },
+  // The four below are documented Windows power settings kept as manual
+  // options. No FPS gain has been measured for any of them, so nothing
+  // recommends them or adds them to a preset.
+  // 2 = Aggressive boost mode.
+  CpuBoostModeAggressive: {
+    label: "Processor performance boost mode = Aggressive",
+    settings: [{ subgroup: PROCESSOR_SUBGROUP, setting: "be337238-0d82-4146-a960-4f3749d470c7", value: 2, label: "Processor performance boost mode" }],
+  },
+  // Stops Windows asking for a lower clock on light load. It does not switch
+  // idle states off and does not raise the boost clocks the processor reaches.
+  CpuIdleMin100: {
+    label: "Minimum processor state = 100%",
+    settings: [{ subgroup: PROCESSOR_SUBGROUP, setting: "893dee8e-2bef-41e0-89c6-b55d0929964c", value: 100, label: "Minimum processor state" }],
+  },
+  AmdCpuPowerPinMax: {
+    label: "Minimum and maximum processor state = 100%",
+    settings: [
+      { subgroup: PROCESSOR_SUBGROUP, setting: "bc5038f7-23e0-4960-96da-33abaf5935ec", value: 100, label: "Maximum processor state" },
+      { subgroup: PROCESSOR_SUBGROUP, setting: "893dee8e-2bef-41e0-89c6-b55d0929964c", value: 100, label: "Minimum processor state" },
+    ],
+  },
+  // 1 = Single: after load drops, Windows lowers the requested speed one step
+  // at a time. The Opti Gods Power Plan already uses this value.
+  AmdCpuCStatePolicy: {
+    label: "Processor performance decrease policy = Single",
+    settings: [{ subgroup: PROCESSOR_SUBGROUP, setting: "40fbefc7-2e9d-4d25-a185-0cfd8574bac6", value: 1, label: "Processor performance decrease policy" }],
+  },
 };
 const HELPER = String.raw`
 function Get-OgAcIndex($sub, $set) {
@@ -86,9 +113,10 @@ export function buildCpuPowerUndo(id: string): { label: string; commands: string
       String.raw`$__ogPlan = [regex]::Match((powercfg /getactivescheme | Out-String), '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}').Value; $global:LASTEXITCODE = 0`,
       // Only the active plan's saved value is restored (older builds saved without the plan, so that name is the fallback).
       // Get-ItemPropertyValue still errors on Windows PowerShell 5.1 when the value is missing, so Get-ItemProperty is used.
-      String.raw`foreach ($item in (@() + ${list})) { foreach ($name in @(('${id}_' + $__ogPlan + '_' + $item[1]), ('${id}_' + $item[1]))) { $prev = (Get-ItemProperty -Path $__ogUndoKey -Name $name -ErrorAction Ignore).$name; if ($null -ne $prev) { powercfg -setacvalueindex SCHEME_CURRENT $item[0] $item[1] $prev; Remove-ItemProperty -Path $__ogUndoKey -Name $name -ErrorAction Ignore; break } } }`,
-      `powercfg -setactive SCHEME_CURRENT`,
-      `Write-Host "[OK] ${tweak.label} restored to the value this PC had before" -ForegroundColor Green`,
+      String.raw`$__ogRestored = 0; foreach ($item in (@() + ${list})) { foreach ($name in @(('${id}_' + $__ogPlan + '_' + $item[1]), ('${id}_' + $item[1]))) { $prev = (Get-ItemProperty -Path $__ogUndoKey -Name $name -ErrorAction Ignore).$name; if ($null -ne $prev) { powercfg -setacvalueindex SCHEME_CURRENT $item[0] $item[1] $prev; Remove-ItemProperty -Path $__ogUndoKey -Name $name -ErrorAction Ignore; $__ogRestored++; break } } }`,
+      // A build before 5.2.214 applied some of these without saving the earlier value. Then nothing is
+      // restored: the script says so and stops with an error, so it never prints "Undo complete".
+      `if ($__ogRestored -gt 0) { powercfg -setactive SCHEME_CURRENT; Write-Host "[OK] ${tweak.label} restored to the value this PC had before ($__ogRestored of ${tweak.settings.length} saved)" -ForegroundColor Green } else { Write-Host "[NOT UNDONE] No saved earlier value was found for this power plan, so nothing was changed. The tweak was applied by an older Opti Gods version or while another power plan was active. Use Tools and Fixes, Restore Last Working State, to go back." -ForegroundColor Red; if ("$PSCommandPath" -like '*OptiGods-Undo.ps1') { Read-Host ' Press Enter to close' }; throw 'Nothing was undone: no saved earlier value was found for this power plan.' }`,
     ],
   };
 }

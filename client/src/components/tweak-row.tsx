@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import { AlertTriangle, ShieldAlert, X, Info, Lock, Undo2, Loader2, Zap } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { getTweakMeta, SAFETY_LABEL, SAFETY_DESCRIPTION, type TweakSafety } from "@/lib/tweak-registry";
+import { NETWORK_TWEAK_FACT_BY_ID } from "@shared/network-tweak-facts";
 import { useDetectedAntiCheats, type AntiCheatId } from "@/hooks/use-detected-anti-cheats";
 import { useOptimizationStore } from "@/store/use-optimization-store";
 import { getStoredToken } from "@/lib/pro-status";
@@ -70,6 +71,8 @@ const SAFETY_STYLES: Record<TweakSafety, { dot: string; text: string; bg: string
 export function TweakRow({ id, title, description, checked, onCheckedChange, delay = 0, badge, impact, warning, relevanceWarning, safety, plainEnglish }: TweakRowProps) {
   const imp = impact ? IMPACT_STYLES[impact] : null;
   const meta = getTweakMeta(id);
+  // Network audit: what the setting touches and how to check its effect, shown under the description.
+  const networkFact = NETWORK_TWEAK_FACT_BY_ID.get(id);
   const safetyVal: TweakSafety | null = safety ?? meta?.safety ?? null;
   const plainText = plainEnglish ?? meta?.plainEnglish ?? null;
   const safetyStyle = safetyVal ? SAFETY_STYLES[safetyVal] : null;
@@ -457,6 +460,12 @@ export function TweakRow({ id, title, description, checked, onCheckedChange, del
             )}
           </div>
           <p className="text-[13px] text-zinc-500 leading-loose mt-3">{description}</p>
+          {networkFact && (
+            <p className="text-[11px] text-zinc-600 leading-relaxed mt-2" data-testid={`text-network-check-${id}`}>
+              <span className="font-semibold text-zinc-500">Affects:</span> {networkFact.protocol} — {networkFact.layer}.{" "}
+              <span className="font-semibold text-zinc-500">How to check:</span> {networkFact.check}
+            </p>
+          )}
           {relevanceWarning && (
             <p className="text-[11px] text-zinc-600 mt-1 italic">Note: {relevanceWarning}</p>
           )}

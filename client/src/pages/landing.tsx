@@ -46,7 +46,6 @@ const REVIEWS = [
   { name: "ProkPvP", handle: "FiveM TMFRZ", text: "Went from 187 FPS capped to 250+. leaq actually knows what he's doing.", stars: 5 },
   { name: "Nyxion", handle: "Fortnite Comp", text: "300 FPS on a GTX 1650 Super. Verified. I screen-recorded it. Insane.", stars: 5 },
   { name: "rxqer", handle: "FiveM RP", text: "10/10 — best $25 I've spent on my PC. Smoother than a fresh Windows install.", stars: 5 },
-  { name: "shaa", handle: "Valorant Radiant", text: "Latency dropped from 18ms to 4ms after the network pack. Aim feels different.", stars: 5 },
   { name: "kqzy", handle: "FiveM Hub Owner", text: "Ran it on 6 of our staff PCs. Zero crashes. Big FPS gain on every single one.", stars: 5 },
   { name: "ainq", handle: "Apex Predator", text: "Tweaks are real. AI assistant is the cherry on top — built me a Streamer Mode preset in 30 sec.", stars: 5 },
   { name: "mythz", handle: "Call of Duty Ranked", text: "Smooth as butter. The DPC latency tweak alone is worth the price.", stars: 5 },

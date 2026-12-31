@@ -1,4 +1,5 @@
 import type { HardwareInfo } from "@/hooks/use-hardware-info";
+import { describeCpuLayout } from "@shared/cpu-topology";
 
 /**
  * Select one of the two preferred gaming scheduler values using the detected
@@ -34,13 +35,14 @@ export function getOptimalSystemResponsiveness(_hw: HardwareInfo): number {
  * Get a human-readable recommendation explanation.
  */
 export function getSystemResponsivenessExplanation(hw: HardwareInfo, _value: number): string {
-  const phys = hw.cpuPhysicalCores || Math.ceil(hw.cpuCores / 2);
-  const cpuDesc =
-    phys >= 12
-      ? `${phys} physical cores (high-end)`
-      : phys >= 6
-        ? `${phys} physical cores (mid-range)`
-        : `${phys} physical cores (resource-constrained)`;
+  // Reported counts only: a thread count is never halved to guess the cores.
+  const cpuDesc = hw.cpuLayout
+    ? describeCpuLayout(hw.cpuLayout)
+    : hw.cpuPhysicalCores > 0
+      ? `${hw.cpuPhysicalCores} cores, ${hw.cpuCores} threads`
+      : hw.cpuCores > 0
+        ? `${hw.cpuCores} threads`
+        : "unknown";
   const gpuDesc = hw.nvidiaIsRTX
     ? "RTX (high-end)"
     : hw.isAmdGpu
@@ -51,7 +53,7 @@ export function getSystemResponsivenessExplanation(hw: HardwareInfo, _value: num
           ? "APU/iGPU (low-end)"
           : "Unknown";
 
-  return `System: ${gpuDesc} GPU, ${cpuDesc} CPU • Universal recommendation: 0x0A (10d) — keeps 10% available to audio and background apps while prioritizing games.`;
+  return `System: ${gpuDesc} GPU, CPU with ${cpuDesc} • Universal recommendation: 0x0A (10d) — keeps 10% available to audio and background apps while prioritizing games.`;
 }
 
 /**

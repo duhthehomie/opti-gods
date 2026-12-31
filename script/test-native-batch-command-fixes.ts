@@ -52,7 +52,12 @@ for (const id of ["FiveMDisableLSO", "CodDisableLSO", "NetDisableLargeSendOffloa
   assert(command.includes("$unsupported += $adapter.Name"));
   assert(command.includes("LSO disable was not verified"));
   assert(command.includes("[OK] LSO is disabled and verified"));
-  assert(!command.includes("Set-NetAdapterAdvancedProperty"));
+  assert(command.includes("FullyQualifiedErrorId"));
+  assert(command.includes("failed to set .*LSOV2IPv[46].*LSO"));
+  assert(command.includes("Get-NetAdapterAdvancedProperty -Name $adapter.Name -AllProperties"));
+  assert(command.includes("Set-NetAdapterAdvancedProperty -Name $adapter.Name -RegistryKeyword $keyword -RegistryValue 0"));
+  assert(command.includes("Driver property $keyword did not read back as disabled"));
+  assert(command.includes("Restart Windows to activate the driver settings"));
 }
 const quad9 = fix("NetDNSQuad9");
 assert(quad9.includes("-InterfaceIndex $adapter.ifIndex"));
@@ -66,7 +71,14 @@ assert(!fix("NetTCPAutotuneAggressive").includes("set global congestionprovider"
 assert(fix("DiscordClearCache").includes("Close Discord before"));
 assert(fix("NvidiaTripleBufferOff").includes("[SKIP]"));
 assert(fix("AmdCpuCapabilities").includes("[SKIP]"));
-assert(fix("FiveMi5CoreAffinity", "Write-Output '[OK]'").includes("Intel.*i5-"));
+// Retired by the CPU audit: fixed core masks must skip and never set affinity,
+// whatever the stored command was.
+for (const id of ["FiveMi5CoreAffinity", "FiveM3500CoreAffinity", "FiveM5600CoreAffinity", "FortniteAffinityPhysical", "ProcAffinityFPS"]) {
+  const retired = fix(id, "$p.ProcessorAffinity = 0xF; Write-Output '[OK]'");
+  assert(retired.includes("[SKIP] Retired"), id + " must report that it is retired");
+  assert(!retired.includes("ProcessorAffinity"), id + " must not set a core mask");
+  assert(!retired.includes("[OK]"), id + " must not report success");
+}
 assert(fix("FiveM5060LowLatency", "Write-Output '[OK]'").includes("RTX\\s*5060"));
 assert(fix("FiveM5060LowLatency", "Write-Output '[OK]'").includes("RTX\\s*5060\\s*Ti"));
 assert(fix("NetDNSQuad9").includes("-InterfaceIndex $adapter.ifIndex"));

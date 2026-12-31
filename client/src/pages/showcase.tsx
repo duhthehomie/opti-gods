@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { AppLayout } from "@/components/layout/app-layout";
-import { Zap, Trophy, TrendingUp, Star, Cpu, Monitor, Wifi, HardDrive, CheckCircle, ExternalLink, Copy, CreditCard, Laptop } from "lucide-react";
+import { Zap, Trophy, TrendingUp, Star, Cpu, Monitor, HardDrive, CheckCircle, ExternalLink, Copy, CreditCard, Laptop } from "lucide-react";
 import { SiDiscord } from "react-icons/si";
 import { TOTAL_TWEAKS_LABEL } from "@/lib/tweak-count";
 import { BRAND } from "@/components/branding/assets";
@@ -85,7 +85,7 @@ const STATS = [
   { icon: TrendingUp, value: "8×",               label: "Avg FPS Boost",color: "#22c55e" },
   { icon: Cpu,        value: "100%",             label: "Hardware Used",color: "#3b82f6" },
   { icon: Star,       value: "5★",               label: "Reviews",      color: "#eab308" },
-  { icon: Wifi,       value: "−30%",             label: "Latency",      color: "#06b6d4" },
+  { icon: Monitor,    value: "10/11",            label: "Windows",      color: "#06b6d4" },
   { icon: HardDrive,  value: "0",                label: "Bloat Left",   color: "#a855f7" },
 ];
 
@@ -541,7 +541,7 @@ export default function Showcase() {
                 ["⚡", "580+ Registry Tweaks"],
                 ["🎮", "FiveM / Fortnite / CoD"],
                 ["🖥️", "NVIDIA + AMD GPU Tuning"],
-                ["🌐", "Network Latency Fix"],
+                ["🌐", "DNS + Network Settings"],
                 ["💾", "RAM & Memory Optimizer"],
                 ["🔒", "Stable, No BSODs"],
                 ["🚀", "Startup Speed Boost"],

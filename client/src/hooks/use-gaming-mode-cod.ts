@@ -20,7 +20,7 @@ import type { NativeGamingModeStatus } from "@/lib/tauri-bridge";
  */
 export const GAMING_MODE_COD_TWEAK_IDS = [
   "CpuCodIFEO", "CodMemPriority", "CodGPUPriority", "CodDirectXQueue", "CodFramePacing",
-  "CodTdrDelay", "CodQoSPolicy", "CodDefenderExclusion", "EnableNvidiaMSIPro", NVIDIA_PRESET_ACTION_ID,
+  "CodTdrDelay", "CodDefenderExclusion", "EnableNvidiaMSIPro", NVIDIA_PRESET_ACTION_ID,
 ] as const;
 
 const COD_EXE = /^(cod\d*(-cod)?|blackops\w*|modernwarfare\w*|mwiii|warzone)\.exe$/i;

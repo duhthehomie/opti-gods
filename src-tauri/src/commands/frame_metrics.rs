@@ -28,8 +28,96 @@ pub struct FrameWindow {
     // dropped (never reached the screen), for the GTA 6 tab's screen check.
     meta: HashMap<(u32, String), (String, String, bool)>,
     dropped: HashMap<(u32, String), VecDeque<(Instant, bool)>>,
+    // Whole-recording frame counts per swap chain, kept only while a recording runs.
+    tallies: HashMap<(u32, String), FrameTally>,
+    session_active: bool,
     frames_seen: u64,
     header_seen: bool,
+}
+
+/// Frame times of a whole recording, counted in 0.1 ms steps so a recording of
+/// any length stays small. Frames slower than 500 ms share the last step.
+const TALLY_STEP_MS: f64 = 0.1;
+const TALLY_STEPS: usize = 5001;
+/// Fewer frames than this cannot support a 1% low.
+const TALLY_MIN_FRAMES: u64 = 100;
+const TALLY_MAX_CHAINS: usize = 32;
+
+#[derive(Clone)]
+pub struct FrameTally {
+    steps: Vec<u32>,
+    frames: u64,
+    total_ms: f64,
+    total_sq_ms: f64,
+}
+
+impl Default for FrameTally {
+    fn default() -> Self { Self { steps: vec![0; TALLY_STEPS], frames: 0, total_ms: 0.0, total_sq_ms: 0.0 } }
+}
+
+/// What one recording measured. Every value comes from counted frames; none is estimated.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrameSummary {
+    pub frames: u64,
+    /// Seconds the counted frames took.
+    pub seconds: f64,
+    /// Frames divided by the time they took, not an average of FPS readings.
+    pub average_fps: f64,
+    /// FPS at the 99th-percentile frame time: 1 frame in 100 was slower.
+    pub low_1pct_fps: f64,
+    pub p99_frame_ms: f64,
+    /// Standard deviation of frame time in ms; lower means more even pacing.
+    pub frame_time_stdev_ms: f64,
+    /// Share of frames that took more than twice the average frame time.
+    pub slow_frame_pct: f64,
+}
+
+impl FrameTally {
+    pub fn add(&mut self, ms: f64) {
+        if !ms.is_finite() || ms <= 0.0 { return; }
+        let step = ((ms / TALLY_STEP_MS).round() as usize).min(TALLY_STEPS - 1);
+        self.steps[step] = self.steps[step].saturating_add(1);
+        self.frames += 1;
+        self.total_ms += ms;
+        self.total_sq_ms += ms * ms;
+    }
+
+    pub fn merge(&mut self, other: &FrameTally) {
+        for (mine, theirs) in self.steps.iter_mut().zip(other.steps.iter()) { *mine = mine.saturating_add(*theirs); }
+        self.frames += other.frames;
+        self.total_ms += other.total_ms;
+        self.total_sq_ms += other.total_sq_ms;
+    }
+
+    pub fn frames(&self) -> u64 { self.frames }
+
+    pub fn summary(&self) -> Option<FrameSummary> {
+        if self.frames < TALLY_MIN_FRAMES || self.total_ms <= 0.0 { return None; }
+        let frames = self.frames as f64;
+        let mean = self.total_ms / frames;
+        let variance = (self.total_sq_ms / frames - mean * mean).max(0.0);
+        // Smallest step that at least 99% of the frames are at or below.
+        let needed = (frames * 0.99).ceil() as u64;
+        let mut counted = 0u64;
+        let mut p99_step = TALLY_STEPS - 1;
+        for (step, count) in self.steps.iter().enumerate() {
+            counted += u64::from(*count);
+            if counted >= needed { p99_step = step; break; }
+        }
+        let p99 = (p99_step as f64 * TALLY_STEP_MS).max(TALLY_STEP_MS);
+        let slow_from = ((mean * 2.0 / TALLY_STEP_MS).floor() as usize + 1).min(TALLY_STEPS);
+        let slow: u64 = self.steps[slow_from..].iter().map(|count| u64::from(*count)).sum();
+        let round = |value: f64, places: i32| { let scale = 10f64.powi(places); (value * scale).round() / scale };
+        Some(FrameSummary {
+            frames: self.frames,
+            seconds: round(self.total_ms / 1000.0, 1),
+            average_fps: round(1000.0 / mean, 1),
+            low_1pct_fps: round(1000.0 / p99, 1),
+            p99_frame_ms: round(p99, 1),
+            frame_time_stdev_ms: round(variance.sqrt(), 2),
+            slow_frame_pct: round(slow as f64 * 100.0 / frames, 2),
+        })
+    }
 }
 
 impl FrameWindow {
@@ -65,6 +153,9 @@ impl FrameWindow {
         let tearing = column(&["AllowsTearing"]).map(|v| v.trim() == "1").unwrap_or(false);
         let was_dropped = column(&["Dropped"]).map(|v| v.trim() == "1").unwrap_or(false);
         self.meta.insert(key.clone(), (app, mode, tearing));
+        if self.session_active && (self.tallies.contains_key(&key) || self.tallies.len() < TALLY_MAX_CHAINS) {
+            self.tallies.entry(key.clone()).or_default().add(ms);
+        }
         let drops = self.dropped.entry(key.clone()).or_default();
         drops.push_back((now, was_dropped));
         while drops.len() > 4096 || drops.front().map(|(t, _)| now.duration_since(*t) > Duration::from_secs(2)).unwrap_or(false) {
@@ -78,6 +169,27 @@ impl FrameWindow {
     }
 
     pub fn frames_seen(&self) -> u64 { self.frames_seen }
+
+    /// Start counting whole-recording frame statistics from now.
+    pub fn begin_session(&mut self) {
+        self.tallies.clear();
+        self.session_active = true;
+    }
+
+    /// Stop counting and summarise the given processes. A game that restarted
+    /// under a new process ID counts as one recording. For each process only
+    /// its busiest swap chain is used, so launcher and overlay frames are left out.
+    pub fn end_session(&mut self, pids: &[u32]) -> Option<FrameSummary> {
+        self.session_active = false;
+        let mut merged = FrameTally::default();
+        for (index, pid) in pids.iter().enumerate() {
+            if pids[..index].contains(pid) { continue; }
+            let busiest = self.tallies.iter().filter(|((owner, _), _)| owner == pid).map(|(_, tally)| tally).max_by_key(|tally| tally.frames());
+            if let Some(tally) = busiest { merged.merge(tally); }
+        }
+        self.tallies.clear();
+        merged.summary()
+    }
 
     /// Header arrived but has no usable frame-time column.
     pub fn frame_column_missing(&self) -> bool {
@@ -175,6 +287,63 @@ mod tests {
         assert!(p.tearing);
         assert_eq!(p.chains, 2);
         assert_eq!(w.app_presents("other.exe"), None);
+    }
+    #[test]
+    fn recording_summary_separates_average_low_and_evenness() {
+        // 990 frames at 10 ms and 10 frames at 50 ms: a high average with hitches.
+        let mut hitchy = FrameTally::default();
+        for _ in 0..990 { hitchy.add(10.0); }
+        for _ in 0..10 { hitchy.add(50.0); }
+        let h = hitchy.summary().unwrap();
+        assert_eq!(h.frames, 1000);
+        assert_eq!(h.seconds, 10.4);
+        assert_eq!(h.average_fps, 96.2); // 1000 frames / 10.4 s, not the mean of per-frame FPS (99.2)
+        assert_eq!(h.p99_frame_ms, 10.0);
+        assert_eq!(h.slow_frame_pct, 1.0);
+        assert!((h.frame_time_stdev_ms - 3.98).abs() < 0.01);
+        // 2% slow frames: the 1% low drops while the average barely moves.
+        let mut worse = FrameTally::default();
+        for _ in 0..980 { worse.add(10.0); }
+        for _ in 0..20 { worse.add(50.0); }
+        let w = worse.summary().unwrap();
+        assert_eq!(w.low_1pct_fps, 20.0);
+        assert_eq!(w.p99_frame_ms, 50.0);
+        assert!(w.average_fps > 92.0 && w.average_fps < 93.0);
+        // Even pacing at the same frame time: no spread, no slow frames.
+        let mut even = FrameTally::default();
+        for _ in 0..500 { even.add(10.0); }
+        let e = even.summary().unwrap();
+        assert_eq!((e.average_fps, e.low_1pct_fps, e.frame_time_stdev_ms, e.slow_frame_pct), (100.0, 100.0, 0.0, 0.0));
+        // Too few frames for a 1% low: no result instead of a guess.
+        let mut short = FrameTally::default();
+        for _ in 0..99 { short.add(10.0); }
+        assert_eq!(short.summary(), None);
+        for value in [0.0, -1.0, f64::NAN, f64::INFINITY] { short.add(value); }
+        assert_eq!(short.frames(), 99);
+    }
+    #[test]
+    fn recording_session_counts_only_the_game_swap_chain() {
+        let mut w = FrameWindow::default();
+        w.ingest("Application,ProcessID,SwapChainAddress,MsBetweenPresents");
+        // Before a recording starts nothing is counted.
+        for _ in 0..200 { w.ingest("FiveM_b3889_GTAProcess.exe,42,0xa,5"); }
+        assert_eq!(w.end_session(&[42]), None);
+        w.begin_session();
+        for _ in 0..150 { w.ingest("FiveM_b3889_GTAProcess.exe,42,0xa,10"); }
+        for _ in 0..40 { w.ingest("FiveM_b3889_GTAProcess.exe,42,0xb,2"); }   // overlay chain of the same process
+        for _ in 0..300 { w.ingest("Discord.exe,99,0xc,4"); }                  // another app
+        for _ in 0..150 { w.ingest("FiveM_b3889_GTAProcess.exe,77,0xd,20"); }  // the game restarted under a new PID
+        let s = w.end_session(&[42, 77, 42]).unwrap();
+        assert_eq!(s.frames, 300);
+        assert_eq!(s.seconds, 4.5);
+        assert_eq!(s.average_fps, 66.7);
+        assert_eq!(s.low_1pct_fps, 50.0);
+        // Ending clears the counts; a second end has nothing to report.
+        assert_eq!(w.end_session(&[42, 77]), None);
+        w.begin_session();
+        for _ in 0..100 { w.ingest("FiveM_b3889_GTAProcess.exe,42,0xa,8"); }
+        assert_eq!(w.end_session(&[42]).unwrap().average_fps, 125.0);
+        assert_eq!(w.end_session(&[1]), None);
     }
     #[test]
     fn reports_missing_frame_column() {

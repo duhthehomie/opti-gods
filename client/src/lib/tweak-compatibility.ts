@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { getScannedInfo } from "@/hooks/use-hardware-info";
 import { isHardwareCompatible, nvidiaGtxLabel, type PresetHardware } from "@shared/preset-builder";
+import { RETIRED_CPU_TWEAK_REASONS, intelCoreGenerationFromName } from "@shared/cpu-topology";
 
 const CHANGE_EVENT = "optigods:hardware-scan-changed";
 
@@ -36,7 +37,8 @@ function hardwareFromScan(): PresetHardware | null {
     gpuName: scan.GPU,
     cpuBrand,
     cpuLabel: scan.CPU,
-    cpuCores: scan.Cores ?? scan.Threads,
+    cpuGeneration: cpuBrand === "intel" ? intelCoreGenerationFromName(scan.CPU) : undefined,
+    cpuCores: scan.Threads ?? scan.Cores,
     ramGB: scan.RAM_GB,
     osVersion,
     osBuild: scan.OsBuild ?? undefined,
@@ -60,6 +62,9 @@ export function getTweakCompatibility(id: string): { ok: boolean; reason?: strin
       }
     } catch {}
   }
+  // Retired on every PC, scanned or not.
+  const retiredCpuReason = RETIRED_CPU_TWEAK_REASONS[id];
+  if (retiredCpuReason) return { ok: false, reason: retiredCpuReason };
   const hardware = hardwareFromScan();
   if (hardware) return isHardwareCompatible(id, hardware);
   const needsScan = id === "EnableHAGS"

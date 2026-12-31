@@ -23,13 +23,13 @@ const ALL_FIVEM_IDS = [
   "FiveMDNSOverride","FiveMDisableP2P","FiveMQueueFix","FiveMEnableRSS",
   "FiveMReduceNPCDensity","FiveMReduceShadowQuality","FiveMCommandLineTweaks",
   "FiveMFullPerfStack","FiveMGTAProcessPerfOptions","FiveMGameModeAdd","FiveMRenderingBoost","FiveMGPUPriorityStack",
-  "FiveM1060VRAMFlag","FiveM1060DisableHAGS","FiveM1060AnselDisable","FiveM5600CoreAffinity","FiveM5600PowerPlan",
+  "FiveM1060VRAMFlag","FiveM1060DisableHAGS","FiveM1060AnselDisable","FiveM5600PowerPlan",
   "FiveMCitizenDisableMedia","FiveMSteamChildOff","FiveMCommandlineMax","FiveMSteamOverlayOff","FiveMMMCSSAudio",
   "FiveMFixProductId","FiveMFixNvidiaOverlay","FiveMDisableMPO",
   "FiveM1650DisableHAGS","FiveM1650VRAMBudget","FiveM1650DisableAnsel","FiveM1650LowLatencyMode","FiveM1650HAGSOffPack",
-  "FiveM3500CoreAffinity","FiveM3500PerfPlan",
-  "FiveM2060VRAMBudget","FiveMi5CoreAffinity",
-  "FiveMIntel14PcoreAffinity","FiveMIntel14PowerPlan",
+  "FiveM3500PerfPlan",
+  "FiveM2060VRAMBudget",
+  "FiveMIntel14PowerPlan",
   "FiveM5060VRAMBudget","FiveM5060EnableHAGS","FiveM5060LowLatency",
 ];
 
@@ -69,44 +69,40 @@ export default function Fivem() {
   }
 
   const fivemRecommended = [
-    "FiveMHighPriority","FiveMCacheClear","FiveMNetworkBuffer","FiveMQueueFix","FiveMFullPerfStack","FiveMGTAProcessPerfOptions",
-    ...(hw.isRyzen && hw.cpuGeneration === 5 && hw.cpuLabel.toLowerCase().includes("5600") ? ["FiveM5600CoreAffinity","FiveM5600PowerPlan"] : []),
-    ...(hw.isRyzen && hw.cpuGeneration === 3 && hw.cpuLabel.toLowerCase().includes("3500") ? ["FiveM3500CoreAffinity","FiveM3500PerfPlan"] : []),
-    ...(hw.isIntelCore && hw.cpuGeneration === 4 ? ["FiveMi5CoreAffinity"] : []),
+    "FiveMHighPriority","FiveMCacheClear","FiveMQueueFix","FiveMFullPerfStack","FiveMGTAProcessPerfOptions",
+    ...(hw.isRyzen && hw.cpuGeneration === 5 && hw.cpuLabel.toLowerCase().includes("5600") ? ["FiveM5600PowerPlan"] : []),
+    ...(hw.isRyzen && hw.cpuGeneration === 3 && hw.cpuLabel.toLowerCase().includes("3500") ? ["FiveM3500PerfPlan"] : []),
     ...(hw.nvidiaIsLowEnd && hw.gpuName.toLowerCase().includes("1060") ? ["FiveM1060VRAMFlag"] : []),
     ...(hw.nvidiaIsLowEnd && hw.gpuName.toLowerCase().includes("1650") ? ["FiveM1650VRAMBudget","FiveM1650LowLatencyMode"] : []),
     ...(hw.gpuName.toLowerCase().includes("2060") ? ["FiveM2060VRAMBudget"] : []),
-    ...(hw.isIntelCore && hw.cpuGeneration >= 12 ? ["FiveMIntel14PcoreAffinity","FiveMIntel14PowerPlan"] : []),
+    ...(hw.isIntelCore && hw.cpuGeneration >= 12 ? ["FiveMIntel14PowerPlan"] : []),
     ...(hw.nvidiaIsRTX && /\brtx\s*5060\b/i.test(hw.gpuName) && !/\brtx\s*5060\s*ti\b/i.test(hw.gpuName)
       ? ["FiveM5060VRAMBudget","FiveM5060LowLatency"] : []),
   ];
 
+  // The three plan buttons run the same step: switch to the Opti Gods Power Plan and check it.
+  const planTweak = (id: string): Tweak => ({
+    id,
+    title: "Switch to the Opti Gods Power Plan",
+    desc: "Makes the Opti Gods Power Plan the active Windows power plan (creates it first if it is missing) and checks that Windows switched. It does not change voltage, boost limits or which cores the game uses. No FPS gain has been measured for it. Undo switches back to Balanced.",
+    badge: "POWER PLAN",
+    impact: "MED",
+  });
+
   const PROCESS_TWEAKS: Tweak[] = [
     { id: "FiveMHighPriority", title: "Force GTA5.exe to High CPU Priority (Persistent)", desc: "Injects IFEO registry keys so Windows always schedules GTA5.exe at High CPU priority — survives restarts.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
     { id: "FiveMDisablePhysX", title: "Disable NVIDIA PhysX GPU Acceleration", desc: "Forces CPU PhysX — reduces VRAM contention on servers with heavy particle effects.", impact: "LOW" },
-    { id: "FiveMAffinityMask", title: "Pin GTA5.exe + FiveM.exe to Above Normal Priority", desc: "Sets Above Normal CPU priority for both GTA5.exe and FiveM.exe via IFEO — consistent scheduler priority across both processes.", impact: "MED" },
+    { id: "FiveMAffinityMask", title: "Start GTA5.exe and FiveM.exe at High CPU Priority", desc: "Sets the Windows start priority of GTA5.exe (standalone GTA V) and FiveM.exe (the launcher) to High. It does not pin the game to any cores. No FPS gain has been measured for it.", impact: "MED" },
     { id: "FiveMIOPriority", title: "Set FiveM I/O Priority to High", desc: "Forces streaming disk reads to High I/O priority — faster asset loading on crowded servers.", impact: "MED" },
     { id: "FiveMWorkingSet", title: "Increase GTA5.exe Working Set Limit (4GB)", desc: "Raises the per-process memory ceiling for GTA5.exe to 4GB — reduces streaming model crashes on high-res texture packs.", impact: "MED" },
-    ...(hw.isRyzen && hw.cpuGeneration === 5 && hw.cpuLabel.toLowerCase().includes("5600") ? [
-      { id: "FiveM5600CoreAffinity", title: "Pin GTA5 + FiveM to Physical Cores Only", desc: "Sets CPU affinity for GTA5.exe and FiveM.exe to physical cores only — skips SMT sibling threads. On Zen 3, GTA V's threading model causes frame-time spikes under SMT load. Forcing it onto the real cores gives tighter, more consistent frametimes.", badge: "CPU AFFINITY", impact: "HIGH" as const },
-      { id: "FiveM5600PowerPlan", title: "Apply Optimized CPU Power Plan for Your Processor", desc: "Activates the AMD Ryzen High Performance power plan — removes the governor ramp-up delay that causes clock speed to drop between frames. Keeps boost clocks on for the full GTA V session.", badge: "POWER PLAN", impact: "MED" as const },
-    ] : []),
-    ...(hw.isRyzen && hw.cpuGeneration === 3 && hw.cpuLabel.toLowerCase().includes("3500") ? [
-      { id: "FiveM3500CoreAffinity", title: "Pin GTA5 + FiveM to All Physical Cores (0x3F)", desc: "Sets CPU affinity mask 0x3F for GTA5.exe and FiveM.exe — covers all physical cores. Applied via IFEO so it persists across restarts. Tighter frametimes under CPU load on dense FiveM servers.", badge: "CPU AFFINITY", impact: "HIGH" as const },
-      { id: "FiveM3500PerfPlan", title: "Lock CPU to Max Boost (100% Min/Max State)", desc: "Activates High Performance plan and forces Min=100%, Max=100%, BoostMode=Aggressive. Removes the clock ramp-up delay that causes frame-time spikes between shots on 6-core CPUs.", badge: "POWER PLAN", impact: "MED" as const },
-    ] : []),
-    ...(hw.isIntelCore && hw.cpuGeneration === 4 ? [
-      { id: "FiveMi5CoreAffinity", title: "Pin GTA5 + FiveM to All Physical Cores (0xF)", desc: "Sets CPU affinity mask 0xF for GTA5.exe and FiveM.exe — covers all 4 physical cores. Applied via IFEO (CpuPriorityClass=High, IO=High, FgBoost=On, EnergyThrottle=Off). Prevents any background process from stealing a core mid-gunfight.", badge: "CPU AFFINITY", impact: "HIGH" as const },
-    ] : []),
-    ...(hw.isIntelCore && hw.cpuGeneration >= 12 ? [
-      { id: "FiveMIntel14PcoreAffinity", title: `Pin GTA5 + FiveM to P-Cores Only — Skip E-Cores (Intel ${hw.cpuGeneration}th Gen)`, desc: `Intel ${hw.cpuGeneration}th gen has both Performance-cores (fast, HT-enabled) and Efficiency-cores (slower background cores). GTA V's render + physics threads run best on P-cores — pinning to mask 0xFFF (threads 0-11, the 6 P-cores × 2 HT threads) tells Windows to never schedule GTA5.exe or FiveM.exe on an E-core. Eliminates the frametime variance caused by the game landing on a slower E-core thread between frames. Applied persistently via IFEO so it survives restarts.`, badge: "P-CORE AFFINITY", impact: "HIGH" as const },
-      { id: "FiveMIntel14PowerPlan", title: `Ultra Performance Power Plan — Intel ${hw.cpuGeneration}th Gen`, desc: `Activates Ultra Performance plan (falls back to High Performance) and pins CPU Min/Max state to 100% with Aggressive boost. Also sets HeteroPolicy=1 so Intel Thread Director aggressively prefers P-cores for all foreground threads. Prevents the 12th/13th/14th gen governor from dropping P-core clocks between frames — the main cause of irregular frametimes on hybrid-core Intel CPUs during GTA V.`, badge: "POWER PLAN", impact: "MED" as const },
-    ] : []),
+    ...(hw.isRyzen && hw.cpuGeneration === 5 && hw.cpuLabel.toLowerCase().includes("5600") ? [planTweak("FiveM5600PowerPlan")] : []),
+    ...(hw.isRyzen && hw.cpuGeneration === 3 && hw.cpuLabel.toLowerCase().includes("3500") ? [planTweak("FiveM3500PerfPlan")] : []),
+    ...(hw.isIntelCore && hw.cpuGeneration >= 12 ? [planTweak("FiveMIntel14PowerPlan")] : []),
   ];
 
   const CLIENT_TWEAKS: Tweak[] = [
     { id: "FiveMCacheClear", title: "Auto-Clear FiveM Cache on Startup", desc: "Deletes stale server cache — fixes crashes, texture loss, and connection issues on reboot.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
-    { id: "FiveMExtendedMemory", title: "Above Normal CPU Priority (FiveM.exe)", desc: "Patches FiveM.exe to Above Normal CPU priority — reducing streaming model crashes on busy servers.", impact: "MED" },
+    { id: "FiveMExtendedMemory", title: "Start FiveM.exe (Launcher) at High CPU Priority", desc: "Sets the Windows start priority of FiveM.exe, the launcher, to High. It does not change any memory setting and does not reach the FiveM game process. No FPS gain has been measured for it.", impact: "LOW" },
     { id: "FiveMStreamDistance", title: "Cap Streaming Distance (500 units)", desc: "Sets StreamingDistance=500 in CitizenFX.ini — reduces LOD pop-in and micro-stutter on city servers.", impact: "MED" },
     { id: "FiveMStreamPool", title: "Set CitizenFX Stream Pool to 128", desc: "Updates CitizenFX.ini StreamPool setting to 128 — improves streaming stability on high-asset servers.", impact: "MED" },
     { id: "FiveMDisableNvidiaTelemetry", title: "Disable NVIDIA Telemetry Service", desc: "Stops NvTelemetryContainer service — eliminates the background GPU perf overhead it causes.", badge: "NVIDIA ONLY", impact: "MED" },
@@ -115,18 +111,18 @@ export default function Fivem() {
 
   const WINDOWS_TWEAKS: Tweak[] = [
     { id: "FiveMDisableVSync", title: "Force Disable VSync in Config", desc: "Forces in-game VSync off via config — removes 60fps frame cap on higher refresh monitors.", impact: "HIGH" },
-    { id: "FiveMNetworkBuffer", title: "Increase Socket Receive Buffer (512KB)", desc: "Bumps socket send/receive buffers to 512KB — handles high player count server traffic without packet loss.", impact: "HIGH", recommended: true },
+    { id: "FiveMNetworkBuffer", title: "Default Socket Buffer Size: 512 KB (FiveM)", desc: "This is one shared Windows value, not a per-game setting: whichever buffer tweak ran last wins, and every program that does not set its own buffer size gets it. Most games set their own. A bigger buffer does not make packets arrive sooner, so it does not lower ping or input delay. Manual choice.", impact: "LOW", recommended: false },
     { id: "FiveMDisableFullscreen", title: "Use Windowed Borderless Mode", desc: "Forces borderless windowed mode via CitizenFX.ini — eliminates exclusive fullscreen delays on Alt+Tab.", impact: "LOW" },
     { id: "FiveMDisableDWM", title: "Raise GTA5.exe to High Priority (DWM-Aware)", desc: "Sets GTA5.exe CPU+IO to High priority mode to minimize DWM compositor interference during gameplay.", impact: "MED" },
     { id: "FiveMDisableMemCompression", title: "Disable Windows Memory Compression", desc: "Stops Windows from compressing RAM pages in the background. With 32GB+ RAM this is pure overhead — disabling it frees CPU cycles that GTA V's streaming engine can use instead. Huge help on 6-core CPUs.", badge: "32GB+ RAM", impact: "HIGH", recommended: false },
-    { id: "FiveMDisableLSO", title: "Disable Large Send Offload (LSO) — Remove Latency Spikes", desc: "Disables LSO on all active network adapters. LSO batches TCP segments which causes unpredictable 5-30ms spikes on busy FiveM servers. Disabling it makes per-packet latency tighter and more consistent.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
+    { id: "FiveMDisableLSO", title: "Large Send Offload Off (FiveM)", desc: "Large Send Offload only applies to large TCP sends such as uploads. Game packets are small and mostly UDP, so they never use it, and no change to ping or input delay is expected. Turning it off can fix slow uploads on a few faulty drivers and uses slightly more CPU while uploading. The setting is read back, and adapters without it are skipped and reported. Manual choice.", badge: "MANUAL", impact: "LOW", recommended: false },
   ];
 
   const CFX_TWEAKS: Tweak[] = [
-    { id: "FiveMDNSOverride", title: "Override CFX DNS to Cloudflare 1.1.1.1", desc: "Points active adapter DNS to 1.1.1.1/1.0.0.1 — faster cfx.re resolution and lower DNS lookup latency.", impact: "MED" },
-    { id: "FiveMDisableP2P", title: "Allow Direct P2P Connections", desc: "Enables direct peer connections for lower server ping. Disable on untrusted public servers.", impact: "LOW" },
+    { id: "FiveMDNSOverride", title: "Cloudflare DNS (First Active Adapter)", desc: "The same DNS change as Cloudflare DNS in the Network section, on one adapter only; use that one instead. DNS only turns a server name into an address when you connect. It does not carry game packets, so it cannot change in-match ping or input delay. Manual choice.", impact: "LOW" },
+    { id: "FiveMDisableP2P", title: "FiveM DisablePeerToPeer Line (Unconfirmed)", desc: "This line is not in FiveM's documentation and it is not confirmed that FiveM reads it. FiveM already talks to the server directly. No change to ping has been measured. To undo it, delete that line from CitizenFX.ini. Manual choice.", impact: "LOW" },
     { id: "FiveMQueueFix", title: "Game CPU Priority Boost (SystemResponsiveness=10)", desc: "Sets SystemResponsiveness=10 — gives 90% of CPU scheduling to the foreground game while keeping 10% for background apps like Discord and audio. (Previous value of 0 was starving Discord threads causing random crashes — fixed.)", impact: "HIGH", recommended: true },
-    { id: "FiveMEnableRSS", title: "Enable RSS — Spread Packet Processing Across CPU Cores", desc: "Enables Receive Side Scaling on all active network adapters and pins the RSS base to CPU core 1 (away from core 0 which handles hardware interrupts). Distributes incoming packet processing across multiple cores — critical on 6-core CPUs in populated FiveM servers.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
+    { id: "FiveMEnableRSS", title: "Enable RSS (FiveM)", desc: "Runs the same checked step as RSS: 4 Receive Queues. Receive-side scaling spreads incoming packets across CPU cores. That matters at very high packet rates such as large downloads; a game receives too few packets for it to change ping or input delay. The setting is read back, and adapters without it are skipped and reported. Manual choice.", badge: "MANUAL", impact: "LOW", recommended: false },
   ];
 
   const GTA_ENGINE_TWEAKS: Tweak[] = [
@@ -148,8 +144,8 @@ export default function Fivem() {
   ];
 
   const PERF_OPTIONS_TWEAKS: Tweak[] = [
-    { id: "FiveMFullPerfStack", title: "Full fivem.exe PerfOptions Stack", desc: "Applies the complete IFEO PerfOptions block to FiveM.exe: AboveNormal CPU(3), CpuPriorityBoost, DisableEnergyThrottling, EnableBoost, ForceForegroundBoost, IoPriority=High, PagePriority=5, rendering preemption disabled, HW acceleration on, power throttle off, unlimited GPU performance.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
-    { id: "FiveMGTAProcessPerfOptions", title: "GTA Process PerfOptions (All Build Versions)", desc: "Applies AboveNormal CPU(3) + IO=High + EnergyThrottle=Off + FGBoost=On + PagePriority=5 to FiveM_bXXXX_GTAProcess.exe. Uses wildcard matching — covers all installed build numbers automatically.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
+    { id: "FiveMFullPerfStack", title: "Full fivem.exe PerfOptions Stack", desc: "Applies the complete IFEO PerfOptions block to FiveM.exe: High CPU priority (value 3), CpuPriorityBoost, DisableEnergyThrottling, EnableBoost, ForceForegroundBoost, IoPriority=High, PagePriority=5, rendering preemption disabled, HW acceleration on, power throttle off, unlimited GPU performance.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
+    { id: "FiveMGTAProcessPerfOptions", title: "GTA Process PerfOptions (All Build Versions)", desc: "Applies High CPU priority (value 3) + IO=High + EnergyThrottle=Off + FGBoost=On + PagePriority=5 to FiveM_bXXXX_GTAProcess.exe. Uses wildcard matching — covers all installed build numbers automatically.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
     { id: "FiveMGameModeAdd", title: "Add FiveM + GTA5 to Windows Game Mode", desc: "Enables Auto Game Mode and whitelists GTA5.exe and FiveM.exe in the Windows Game Mode process registry — ensures Windows grants them priority scheduling automatically.", impact: "MED" },
     { id: "FiveMRenderingBoost", title: "Disable Rendering Preemption (FiveM + GTA5)", desc: "Sets DisableRenderingContextPreemption=1, DisableRenderingPreemption=1, EnableHWAcceleration=1, GpuIdle=0 on both FiveM.exe and GTA5.exe — eliminates GPU preemption micro-stutters during scene transitions.", impact: "HIGH" },
     { id: "FiveMGPUPriorityStack", title: "GPU Priority Stack (GpuPriorityClass=8 + HAGS)", desc: "Sets GpuPriorityClass=8, GPU Priority=8, GpuMaxPerformance=256, GpuThrottling=0 on FiveM.exe and applies GPU Priority=8, MaximumPreRenderedFrames=1 to the system Games multimedia profile.", badge: "NVIDIA/AMD", impact: "HIGH" },
@@ -303,7 +299,7 @@ export default function Fivem() {
                 {getSystemResponsivenessExplanation(hw, getOptimalSystemResponsiveness(hw))}
               </p>
               <p className="text-zinc-500 text-[11px] mt-2">
-                💡 Recommended: Start with "Recommended" button below. Hardware-specific tweaks (GTX 1060 section, Ryzen 5600 profile) only show if detected. Network Buffer + Cache Clear are universally safe.
+                💡 Recommended: Start with "Recommended" button below. Hardware-specific tweaks (GTX 1060 section, Ryzen 5600 profile) only show if detected. Cache Clear is safe on every PC.
               </p>
             </div>
           </motion.div>
@@ -313,10 +309,10 @@ export default function Fivem() {
           tweakIds={ALL_FIVEM_IDS}
           recommendedIds={fivemRecommended}
           label="FiveM"
-          context="These tweaks are applied via PowerShell and target GTA V and FiveM process scheduling, network buffers, and CitizenFX config. Download the script and double-click to run — it requests admin automatically."
+          context="These tweaks are applied via PowerShell and target GTA V and FiveM process scheduling and CitizenFX config. Download the script and double-click to run — it requests admin automatically."
           tips={[
             "Start with Recommended — High Priority + Cache Clear are the biggest wins.",
-            "Network Buffer tweak reduces packet loss on high-population RP servers.",
+            "The network buffer, RSS, LSO and DNS rows are manual choices: none has a measured effect on FiveM ping.",
             "Clearing cache resets streaming data — expect a slightly longer first join.",
           ]}
         />
@@ -380,7 +376,7 @@ export default function Fivem() {
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {[
-              { title: "Stutters with High Priority?", body: "If you experience micro-stutters with High Priority enabled, your CPU may be saturated. Disable it and use 'Pin to Physical Cores' instead for stable frametimes." },
+              { title: "Stutters with High Priority?", body: "If you get micro-stutters with High Priority on, the CPU may be fully loaded. Undo the priority tweak and compare 1% lows with it off. Opti Gods no longer pins the game to fixed cores." },
               { title: "Cache Clearing", body: "Clearing FiveM cache fixes most crash/texture issues. Re-downloading server assets on first join is expected — it rebuilds the cache." },
               { title: "Your HAGS setting", body: "HAGS is a system-wide Windows choice. Automatic recommendations, bulk actions, Fixes & Restore, and DirectX cache cleanup preserve it. The manual HAGS entries are available only if you choose to change the setting." },
             ].map((c, i) => (

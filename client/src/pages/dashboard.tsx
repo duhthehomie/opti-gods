@@ -61,7 +61,7 @@ import {
 // Feature categories
 const FEATURES = [
   { icon: Settings2, title: "Registry Tweaks", desc: "Deep Windows registry optimizations for latency and responsiveness" },
-  { icon: Wifi, title: "Network Stack", desc: "TCP/IP tuning, nagle disable, DNS and connection optimizations" },
+  { icon: Wifi, title: "Network Stack", desc: "Cloudflare DNS, per-adapter TCP settings and checked adapter settings" },
   { icon: Monitor, title: "GPU / NVIDIA", desc: "HAGS, MSI interrupt mode, driver tweaks, and shader cache control" },
   { icon: MemoryStick, title: "Memory Optimizer", desc: "RAM priority pinning, pagefile control, and heap management" },
   { icon: Power, title: "Power Plan", desc: "Processor performance states, C-states, and idle inhibit" },
@@ -111,7 +111,6 @@ const SAFE_TWEAKS = [
   // CPU scheduling & responsiveness
   "Win32PrioritySeparation", "SetResponsiveness", "GameModeTweaks",
   // Network baseline
-  "NetworkThrottling", "DisableNagle", "InputLagTCP", "SetDNSPriority",
   // Power & hardware
   "SetHighPerformancePlan", "DisableCoreParking",
   // Input
@@ -121,7 +120,7 @@ const SAFE_TWEAKS = [
   "DisableWindowsError", "DisableHungAppDetection", "SysVisualBestPerf",
   "DisableAutoMaintenance", "SysHibernateOff",
   // Memory
-  "OptimizeRAMUsage", "DisableNDU", "MemGPUOptimize", "MemGPUSchedulerTweak",
+  "OptimizeRAMUsage", "MemGPUOptimize", "MemGPUSchedulerTweak",
   // Privacy — no functional change
   "PrivacyTelemetry", "PrivacyActivityHistory", "PrivacyAdvertisingID",
   "PrivacyLocationTracking", "ServiceDiagTrack",
@@ -147,7 +146,6 @@ const MAX_FPS_TWEAKS = [
   // Hardware interrupts
   "DisableUSBSuspend",
   // Network full stack
-  "OptimizeTCP", "EnableTCPAutoTuning",
   // Visual overhead
   "DisableAnimations",
   // Windows background services — individually safe, collectively frees significant CPU/RAM
@@ -163,21 +161,21 @@ const MAX_FPS_TWEAKS = [
   // FiveM full pack (no-op if not installed)
   "FiveMHighPriority", "FiveMFullPerfStack", "FiveMGTAProcessPerfOptions", "FiveMRenderingBoost",
   "FiveMGPUPriorityStack", "FiveMReduceNPCDensity", "FiveMCommandLineTweaks",
-  "FiveMDisableLSO", "FiveMEnableRSS", "FiveMCacheClear", "FiveMNetworkBuffer",
+  "FiveMCacheClear",
   "FiveMDisableNvidiaTelemetry", "FiveMGameModeAdd",
   // Registry deep tuning
   "RegistryNTFSOptimize", "RegistryIOPageLock",
   // COD full pack (no-op if not installed)
    "CodDirectXQueue", "CodHighPriority", "CodMMCSS",
-  "CodTCPOptimize", "CodNetworkBuffer", "CodRawInput", "CodDisableXboxCapture",
-  "CodDisableLSO", "CodDisableTelemetry", "CodQoSPolicy",
+  "CodRawInput", "CodDisableXboxCapture",
+  "CodDisableTelemetry",
    "CodTdrDelay", "CodFramePacing", "CodPagefileOptimize", "CodMemPriority",
   // Spotify full pack
   "SpotifyDisableAutoUpdate", "SpotifyLimitBandwidth",
   // Fortnite FPS pack (no-op if not installed)
   "FortniteHighPriority", "FortniteUncapGameFPS", "FortniteUncapLobbyFPS",
   "FortniteDisableMotionBlur", "FortniteLowShadows", "FortniteDisableRecording",
-  "FortniteNetworkBuffer", "FortniteDisableThrottling",
+  "FortniteDisableThrottling",
   // Startup app cleanup — removes background launch, apps still open normally
   "su_discord", "su_spotify", "su_skype", "su_teams",
   "su_ccleaner", "su_battlenet", "su_epic", "su_chrome", "su_razer",
@@ -195,7 +193,7 @@ const MAX_FPS_TWEAKS = [
   "ProcessLassoAffinityGaming", "ProcessLassoProBalance", "ProcessAutoKillHung",
   "ProcessLassoInstanceBalancer",
   "FortniteDisableVSync", "FortniteInputLatency", "FortniteDisableSSR",
-  "FortniteRawInput", "FortniteDisableLumen", "FortniteAffinityPhysical",
+  "FortniteRawInput", "FortniteDisableLumen",
   "DiscordLowPriority", "DiscordOptimizeCodec", "DiscordReduceGPUPriority",
   "DiscordDisableVAD", "DiscordDisableClips", "DiscordDisableUpdateCheck",
   "DiscordDisableCrashHandler", "DiscordDisableAnimations",
@@ -221,7 +219,7 @@ const COMPETITIVE_TWEAKS = [
   "ProcessLassoInstanceBalancer",
   // Fortnite competitive extras
   "FortniteDisableVSync", "FortniteInputLatency", "FortniteDisableSSR",
-  "FortniteRawInput", "FortniteDisableLumen", "FortniteAffinityPhysical",
+  "FortniteRawInput", "FortniteDisableLumen",
   // Discord — full competitive footprint reduction
   "DiscordLowPriority", "DiscordOptimizeCodec", "DiscordReduceGPUPriority",
   "DiscordDisableVAD", "DiscordDisableClips", "DiscordDisableUpdateCheck",
@@ -240,9 +238,8 @@ const STREAMER_TWEAKS = [
   // Input
   "DisablePointerPrecision",
   // Network — stability & low jitter (not raw speed) for stream upload
-  "NetworkThrottling", "DisableNagle", "InputLagTCP", "SetDNSPriority", "OptimizeTCP",
   // Memory — game + OBS + browser tabs + Discord all need headroom
-  "OptimizeRAMUsage", "DisableNDU", "MemGPUOptimize", "MemFixedPagefile",
+  "OptimizeRAMUsage", "MemGPUOptimize", "MemFixedPagefile",
   // Kill background noise that steals encoder CPU time
   "ServiceDiagTrack", "PrivacyTelemetry", "PrivacyActivityHistory", "PrivacyAdvertisingID",
   "DisableWindowsError", "DisableHungAppDetection", "DisableAutoMaintenance", "SysHibernateOff",

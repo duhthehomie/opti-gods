@@ -55,7 +55,7 @@ const powerThrottle = rm("HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Power\\Powe
 const UNDO: Record<string, string[]> = {
   OptimizeRAMUsage: [done("RAM trim was a one-time action; Windows refills its cache by itself, nothing to restore")],
   DisablePowerThrottlingAdv: [powerThrottle, done("Power throttling policy restored")],
-  NetRSSQueues: [nicProp("*NumRssQueues"), done("RSS queue count reset to adapter default")],
+  NetRSSQueues: [nicProp("*NumRssQueues"), nicProp("*RSS"), done("Receive-side scaling reset to adapter defaults")],
   NetAdapterPowerSave: [nicProp("*EEE"), nicProp("*FlowControl"),
     `Get-NetAdapter | Where-Object { $_.Status -eq 'Up' } | ForEach-Object { $pnp = Get-PnpDevice -FriendlyName $_.InterfaceDescription -ErrorAction SilentlyContinue | Select-Object -First 1; if ($pnp) { Remove-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Enum\\$($pnp.InstanceId)\\Device Parameters" -Name 'PnPCapabilities' -ErrorAction SilentlyContinue } }`,
     done("Adapter power saving restored to driver defaults")],

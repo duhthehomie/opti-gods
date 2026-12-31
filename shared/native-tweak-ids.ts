@@ -110,8 +110,6 @@ export const FREE_EXTRA_TWEAK_IDS = [
   "ServicePcaSvc",
   "ServiceAeLookupSvc",
   "NetInterruptModeration",
-  "ProcNUMAAware",
-  "ProcAffinityFPS",
   "WinTitusStorageSense",
   "WinTitusBgApps",
   "DisableHungAppDetection",
@@ -131,24 +129,27 @@ export const FREE_EXTRA_TWEAK_IDS = [
 export const FREE_INSTANT_TWEAK_ID_SET: ReadonlySet<string> = new Set<string>([...NATIVE_TWEAK_IDS, ...FREE_EXTRA_TWEAK_IDS]);
 export const FREE_EXTRA_TWEAK_ID_SET: ReadonlySet<string> = new Set<string>(FREE_EXTRA_TWEAK_IDS);
 
+/**
+ * Retired from the free list by the CPU audit. They can no longer be applied,
+ * but earlier builds applied them, so their reviewed undo stays in the app.
+ */
+export const RETIRED_FREE_UNDO_TWEAK_IDS: readonly string[] = ["ProcNUMAAware", "ProcAffinityFPS"];
+/** Tweaks undone in the app by a reviewed command from the server. */
+export const SERVER_UNDO_TWEAK_ID_SET: ReadonlySet<string> = new Set<string>([...FREE_EXTRA_TWEAK_IDS, ...RETIRED_FREE_UNDO_TWEAK_IDS]);
+
 /** Highest-impact order used by the hardware-aware free Best flow (up to FREE_NATIVE_TWEAK_LIMIT). */
 export const BEST_15_PRIORITY: readonly string[] = [
   "Win32PrioritySeparation",
   "GameModeTweaks",
   "SetHighPerformancePlan",
   "SetResponsiveness",
-  "NetworkThrottling",
-  "InputLagTCP",
-  "DisableNagle",
   "EnableHAGS",
   "DisableGameDVR",
   "DisablePointerPrecision",
   "DisableFastStartup",
-  "DisableNDU",
   "SysVisualBestPerf",
   "DisableTelemetry",
   "SysHibernateOff",
-  "SetDNSPriority",
   ...FREE_EXTRA_TWEAK_IDS,
 ];
 

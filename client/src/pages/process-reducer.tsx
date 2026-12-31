@@ -28,6 +28,7 @@ import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
 import {
   isNative,
+  getWindowsProcessCount,
   requestProcessClose,
   getProcessReducerModeStatus,
   scanProcessReducer,
@@ -43,6 +44,8 @@ import {
   type BackgroundProcessEvent,
 } from "@/components/process-reducer-background-monitor";
 import { cn } from "@/lib/utils";
+import { ProcessReductionReport, SummaryCard } from "@/components/process-reduction-report";
+import { readSnapshotAfterCleanup, summarizeProcessReduction, type ProcessReductionSummary } from "@/lib/process-reducer-counts";
 
 type ProcessFilter = "all" | "recommended" | "review" | "protected";
 type PendingReducerAction =
@@ -90,17 +93,13 @@ export default function ProcessReducerPage() {
   const native = isNative();
   const { toast } = useToast();
   const [snapshot, setSnapshot] = useState<ProcessReducerSnapshot | null>(null);
+  const [taskManagerProcessCount, setTaskManagerProcessCount] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
   const [closing, setClosing] = useState(false);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<ProcessFilter>("all");
   const [selectedPids, setSelectedPids] = useState<Set<number>>(new Set());
-  const [lastResults, setLastResults] = useState<Array<{
-    pid: number;
-    name: string;
-    ok: boolean;
-    message: string;
-  }>>([]);
+  const [lastReductionSummary, setLastReductionSummary] = useState<ProcessReductionSummary | null>(null);
   const [modeStatus, setModeStatus] = useState<ProcessReducerModeStatus | null>(null);
   const [modeBusy, setModeBusy] = useState(false);
   const [backgroundEvents, setBackgroundEvents] = useState<BackgroundProcessEvent[]>([]);
@@ -110,8 +109,12 @@ export default function ProcessReducerPage() {
     if (!native) return;
     setLoading(true);
     try {
-      const result = await scanProcessReducer();
+      const [result, processCount] = await Promise.all([
+        scanProcessReducer(),
+        getWindowsProcessCount().catch(() => null),
+      ]);
       setSnapshot(result);
+      setTaskManagerProcessCount(processCount);
       setSelectedPids((current) => new Set(
         Array.from(current).filter((pid) => result.processes.some((process) => process.pid === pid && process.can_close)),
       ));
@@ -148,9 +151,13 @@ export default function ProcessReducerPage() {
     let active = true;
     const updateSnapshot = async () => {
       try {
-        const result = await scanProcessReducer();
+        const [result, processCount] = await Promise.all([
+          scanProcessReducer(),
+          getWindowsProcessCount().catch(() => null),
+        ]);
         if (!active) return;
         setSnapshot(result);
+        setTaskManagerProcessCount(processCount);
         setSelectedPids((current) => new Set(
           Array.from(current).filter((pid) => result.processes.some((process) => process.pid === pid && process.can_close)),
         ));
@@ -208,8 +215,11 @@ export default function ProcessReducerPage() {
 
   const closeProcesses = async (processesToClose: ProcessReducerItem[]) => {
     setClosing(true);
-    setLastResults([]);
+    setLastReductionSummary(null);
     setPendingAction(null);
+    // Before: the detailed list (which process IDs exist now), then the Windows total right before closing.
+    const beforeScan = await scanProcessReducer().catch(() => null);
+    const beforeCount = await getWindowsProcessCount().catch(() => null);
     const results = await Promise.all(processesToClose.map(async (process) => {
       try {
         const result = await requestProcessClose(process);
@@ -223,16 +233,39 @@ export default function ProcessReducerPage() {
         };
       }
     }));
-    setLastResults(results);
+    // After: look every selected process ID up again (once more after a short wait when one is
+    // still shutting down), then read the Windows total again.
+    const { snapshot: afterScan } = await readSnapshotAfterCleanup({
+      targets: processesToClose,
+      scan: () => scanProcessReducer().catch(() => null),
+      wait: (milliseconds) => new Promise<void>((resolve) => { window.setTimeout(resolve, milliseconds); }),
+    });
+    const afterCount = await getWindowsProcessCount().catch(() => null);
+    const summary = summarizeProcessReduction({
+      targets: processesToClose,
+      results,
+      beforeCount,
+      afterCount,
+      beforeProcesses: beforeScan?.processes ?? null,
+      afterProcesses: afterScan?.processes ?? null,
+    });
+    setLastReductionSummary(summary);
     setSelectedPids(new Set());
     setClosing(false);
-    const accepted = results.filter((result) => result.ok).length;
+    const totals = beforeCount !== null && afterCount !== null ? ` Windows process total: ${beforeCount} → ${afterCount}.` : "";
+    const stayedOpen = summary.stillRunning > 0 ? " Check each result for the reason an app stayed open." : "";
     toast({
-      title: accepted ? "Close results verified" : "No processes closed",
-      description: `${accepted} of ${results.length} selected processes exited. Check each result for any app that stayed open.`,
-      variant: accepted ? "default" : "destructive",
+      title: summary.confirmedClosed ? "Close results verified" : "No processes closed",
+      description: `${summary.confirmedClosed} of ${summary.requested} selected processes exited.${totals}${stayedOpen}`,
+      variant: summary.confirmedClosed ? "default" : "destructive",
     });
-    await refresh();
+    if (afterScan) {
+      // The list and total just read are the page's current state; a second scan is not needed.
+      setSnapshot(afterScan);
+      setTaskManagerProcessCount(afterCount);
+    } else {
+      await refresh();
+    }
   };
 
   const toggleBackgroundMode = async () => {
@@ -351,7 +384,11 @@ export default function ProcessReducerPage() {
         ) : (
           <>
             <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Process and memory summary">
-              <SummaryCard label="Processes in Task Manager" value={snapshot ? String(processes.length) : loading ? "Reading…" : "—"} detail="Individual PIDs, not grouped names" />
+              <SummaryCard
+                label="Processes in Task Manager"
+                value={taskManagerProcessCount !== null ? String(taskManagerProcessCount) : loading ? "Reading…" : "Unavailable"}
+                detail="Windows system-wide total; apps may start or exit while you play"
+              />
               <SummaryCard label="Available physical RAM" value={snapshot ? formatBytes(snapshot.available_physical_bytes) : "—"} detail={snapshot?.total_physical_bytes ? `of ${formatBytes(snapshot.total_physical_bytes)} installed` : "Windows-reported free RAM"} />
               <SummaryCard label="Known optional app processes" value={String(recommendedCount)} detail="Only selected after you click Select known apps" />
               <SummaryCard label="Selected RAM estimate" value={formatBytes(selectedMemory)} detail={`${selectedProcesses.length} selected · working-set estimate`} />
@@ -565,19 +602,7 @@ export default function ProcessReducerPage() {
               </div>
             </section>
 
-            {lastResults.length > 0 && (
-              <section className="rounded-xl border border-white/[0.08] bg-zinc-950/60 p-4" aria-live="polite">
-                <h2 className="mb-2 text-xs font-bold uppercase tracking-wider text-zinc-400">Close request results</h2>
-                <div className="space-y-1.5">
-                  {lastResults.map((result) => (
-                    <p key={`${result.pid}-${result.name}`} className={cn("text-xs", result.ok ? "text-emerald-300" : "text-amber-300")}>
-                      {result.ok ? <Check className="mr-1 inline h-3 w-3" /> : <X className="mr-1 inline h-3 w-3" />}
-                      {result.name} (PID {result.pid}): {result.message}
-                    </p>
-                  ))}
-                </div>
-              </section>
-            )}
+            {lastReductionSummary && <ProcessReductionReport summary={lastReductionSummary} />}
             {backgroundEvents.length > 0 && (
               <section className="rounded-xl border border-white/[0.08] bg-zinc-950/60 p-4" aria-live="polite">
                 <h2 className="mb-2 text-xs font-bold uppercase tracking-wider text-zinc-400">Background cleanup log</h2>
@@ -733,15 +758,5 @@ export default function ProcessReducerPage() {
         </Dialog>
       </main>
     </AppLayout>
-  );
-}
-
-function SummaryCard({ label, value, detail }: { label: string; value: string; detail: string }) {
-  return (
-    <div className="rounded-xl border border-white/[0.08] bg-zinc-950/70 p-4">
-      <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-500">{label}</p>
-      <p className="mt-2 font-display text-2xl font-black text-white">{value}</p>
-      <p className="mt-1 text-[10px] text-zinc-600">{detail}</p>
-    </div>
   );
 }

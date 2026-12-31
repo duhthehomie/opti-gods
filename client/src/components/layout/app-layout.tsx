@@ -43,7 +43,7 @@ const MOBILE_PAGE_INFO: Record<string, { title: string; desc: string; tweakCount
     title: "Registry & System",
     desc: "Deep Windows registry optimizations for timer resolution, priority scheduling, network stack, memory management, and power plan tuning.",
     tweakCount: "45+",
-    highlights: ["Win32 Priority Separation", "Timer Resolution 0.5ms", "Nagle Algorithm Bypass", "Frame Pacing", "MSI Mode"],
+    highlights: ["Win32 Priority Separation", "Timer Resolution 0.5ms", "Cloudflare DNS", "Frame Pacing", "MSI Mode"],
   },
   "/bond007": {
     title: "007: First Light",
@@ -53,9 +53,9 @@ const MOBILE_PAGE_INFO: Record<string, { title: string; desc: string; tweakCount
   },
   "/fivem": {
     title: "FiveM Optimization",
-    desc: "Dedicated FiveM/GTA V tweaks: priority scheduling, cache management, streaming distance, network buffers, and GPU-specific performance stacks.",
+    desc: "Dedicated FiveM/GTA V tweaks: priority scheduling, cache management, streaming distance, and GPU-specific performance stacks.",
     tweakCount: "45+",
-    highlights: ["High Priority Mode", "Cache Clear", "Network Buffer Boost", "Full Performance Stack", "GPU Priority Stack"],
+    highlights: ["High Priority Mode", "Cache Clear", "Full Performance Stack", "GPU Priority Stack"],
   },
   "/fortnite": {
     title: "Fortnite Optimization",

@@ -281,8 +281,15 @@ export const LOW_RAM_COMPRESSION_UNDO: { label: string; commands: string[] } = {
 };
 
 function buildPowerPlanCommand(id: string): string {
-      const label = id === "IntelOldGenPowerOpt" ? "Intel 4th-8th Gen" : "Ryzen 5 3500";
+      const label = id === "IntelOldGenPowerOpt" ? "Intel 4th-8th Gen" : "Processor state";
       return String.raw`$ErrorActionPreference = 'Stop'
+    # The last two 0x values powercfg prints are the current AC and DC index on every
+    # Windows language; the labels in front of them are translated.
+    function Get-OgAcValue([string]$text) {
+      $found = [regex]::Matches($text, '0x[0-9a-fA-F]{8}')
+      if ($found.Count -ge 2) { return [Convert]::ToUInt32($found[$found.Count - 2].Value, 16) }
+      return $null
+    }
     $settings = @(
       @{ Name = 'PROCTHROTTLEMIN'; Value = 100 },
       @{ Name = 'PROCTHROTTLEMAX'; Value = 100 }
@@ -292,10 +299,21 @@ function buildPowerPlanCommand(id: string): string {
       $query = & powercfg.exe /query SCHEME_CURRENT SUB_PROCESSOR $setting.Name 2>&1
       $queryExit = $LASTEXITCODE
       $queryText = [string]::Join(' ', @($query | ForEach-Object { "$_" }))
-      if ($queryExit -ne 0 -or $queryText -notmatch '(?i)Current AC Power Setting Index:\s*0x([0-9a-f]+)') {
+      $queryValue = Get-OgAcValue $queryText
+      if ($queryExit -ne 0 -or $null -eq $queryValue) {
         throw "Not for this system: ${label} power settings unavailable on scheme SCHEME_CURRENT ($($setting.Name)); no values were changed. $queryText"
       }
-      $originalValues[$setting.Name] = [Convert]::ToUInt32($matches[1], 16)
+      $originalValues[$setting.Name] = $queryValue
+    }
+    # Keep the earlier values so Undo can put them back. One saved value per power plan; the first one wins.
+    $undoKey = 'HKCU:\Software\OptiGods\PowerUndo'
+    $undoPlan = [regex]::Match((& powercfg.exe /getactivescheme 2>&1 | Out-String), '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}').Value
+    if (-not (Test-Path -LiteralPath $undoKey)) { New-Item -Path $undoKey -Force | Out-Null }
+    foreach ($setting in $settings) {
+      $undoName = '${id}_' + $undoPlan + '_' + $setting.Name
+      if ($null -eq (Get-ItemProperty -LiteralPath $undoKey -Name $undoName -ErrorAction Ignore)) {
+        Set-ItemProperty -LiteralPath $undoKey -Name $undoName -Value ([int]$originalValues[$setting.Name]) -Type DWord
+      }
     }
     $errors = @()
     foreach ($setting in $settings) {
@@ -309,10 +327,11 @@ function buildPowerPlanCommand(id: string): string {
       $check = & powercfg.exe /query SCHEME_CURRENT SUB_PROCESSOR $setting.Name 2>&1
       $checkExit = $LASTEXITCODE
       $checkText = [string]::Join(' ', @($check | ForEach-Object { "$_" }))
-      if ($checkExit -ne 0 -or $checkText -notmatch '(?i)Current AC Power Setting Index:\s*0x([0-9a-f]+)') {
+      $checkValue = Get-OgAcValue $checkText
+      if ($checkExit -ne 0 -or $null -eq $checkValue) {
         $errors += "$($setting.Name) (read-back failed: $checkText)"
-      } elseif ([Convert]::ToUInt32($matches[1], 16) -ne [uint32]$setting.Value) {
-        $errors += "$($setting.Name) (verification expected $($setting.Value), read $($matches[1]))"
+      } elseif ($checkValue -ne [uint32]$setting.Value) {
+        $errors += "$($setting.Name) (verification expected $($setting.Value), read $checkValue)"
       }
     }
     if ($errors.Count -eq 0) {
@@ -337,10 +356,11 @@ function buildPowerPlanCommand(id: string): string {
         $restoreCheck = & powercfg.exe /query SCHEME_CURRENT SUB_PROCESSOR $setting.Name 2>&1
         $restoreCheckExit = $LASTEXITCODE
         $restoreText = [string]::Join(' ', @($restoreCheck | ForEach-Object { "$_" }))
-        if ($restoreCheckExit -ne 0 -or $restoreText -notmatch '(?i)Current AC Power Setting Index:\s*0x([0-9a-f]+)') {
+        $restoreValue = Get-OgAcValue $restoreText
+        if ($restoreCheckExit -ne 0 -or $null -eq $restoreValue) {
           $rollbackErrors += "$($setting.Name) restore verification failed ($restoreText)"
-        } elseif ([Convert]::ToUInt32($matches[1], 16) -ne [uint32]$previous) {
-          $rollbackErrors += "$($setting.Name) restore verification failed (expected $previous, read $($matches[1]))"
+        } elseif ($restoreValue -ne [uint32]$previous) {
+          $rollbackErrors += "$($setting.Name) restore verification failed (expected $previous, read $restoreValue)"
         }
       }
       $restoreActive = & powercfg.exe /setactive SCHEME_CURRENT 2>&1
@@ -349,8 +369,24 @@ function buildPowerPlanCommand(id: string): string {
       $rollbackMessage = if ($rollbackErrors.Count -gt 0) { " Rollback needs attention: $($rollbackErrors -join '; ')." } else { " Original power values and active plan were restored." }
       throw "${label} power-plan operation failed: $($errors -join '; ').$rollbackMessage"
     }
-    Write-Host "[${label}] processor limits applied to the existing active plan and verified." -ForegroundColor Green`;
+    Write-Host "[${label}] Minimum and maximum processor state set to 100% in the active power plan and verified. The power plan was not switched. The earlier values were saved for Undo." -ForegroundColor Green`;
     }
+
+/** Undo for the two tweaks served by buildPowerPlanCommand: restores the saved minimum and maximum processor state. */
+export const PROCESSOR_LIMIT_TWEAK_IDS = ["IntelOldGenPowerOpt", "Cod3500PowerPlan"] as const;
+export function buildProcessorLimitUndo(id: string): { label: string; commands: string[] } {
+  return {
+    label: "Minimum and maximum processor state -> previous values",
+    commands: [
+      String.raw`$__ogUndoKey = 'HKCU:\Software\OptiGods\PowerUndo'`,
+      String.raw`$__ogPlan = [regex]::Match((powercfg /getactivescheme | Out-String), '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}').Value; $global:LASTEXITCODE = 0`,
+      String.raw`$__ogRestored = 0; foreach ($alias in @('PROCTHROTTLEMIN','PROCTHROTTLEMAX')) { $name = '${id}_' + $__ogPlan + '_' + $alias; $prev = (Get-ItemProperty -Path $__ogUndoKey -Name $name -ErrorAction Ignore).$name; if ($null -ne $prev) { powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR $alias $prev; Remove-ItemProperty -Path $__ogUndoKey -Name $name -ErrorAction Ignore; $__ogRestored++ } }`,
+      // A build before 5.2.214 applied this without saving the earlier values. Then nothing is restored:
+      // the script says so and stops with an error, so it never prints "Undo complete".
+      `if ($__ogRestored -gt 0) { powercfg /setactive SCHEME_CURRENT; Write-Host "[OK] Minimum and maximum processor state restored to the values this PC had before ($__ogRestored of 2 saved)" -ForegroundColor Green } else { Write-Host "[NOT UNDONE] No saved earlier value was found for this power plan, so nothing was changed. The tweak was applied by an older Opti Gods version or while another power plan was active. Use Tools and Fixes, Restore Last Working State, to go back." -ForegroundColor Red; if ("$PSCommandPath" -like '*OptiGods-Undo.ps1') { Read-Host ' Press Enter to close' }; throw 'Nothing was undone: no saved earlier value was found for this power plan.' }`,
+    ],
+  };
+}
 
 function buildSearchIndexerCommand(): string {
   return String.raw`$ErrorActionPreference = 'Stop'
@@ -459,7 +495,7 @@ $listing = & powercfg.exe /list 2>&1
 if ($LASTEXITCODE -ne 0 -or [string]$listing -notmatch [regex]::Escape($plan)) {
   throw "Windows did not verify that the Opti Gods Power Plan is available."
 }
-$renamed = & powercfg.exe /changename $plan 'Opti Gods Power Plan' 'Opti Gods gaming plan; Ryzen Precision Boost manages CPU frequency.' 2>&1
+$renamed = & powercfg.exe /changename $plan 'Opti Gods Power Plan' 'Opti Gods gaming power plan.' 2>&1
 if ($LASTEXITCODE -ne 0) { throw "Windows could not label the Opti Gods Power Plan: $renamed" }
 $activated = & powercfg.exe /setactive $plan 2>&1
 if ($LASTEXITCODE -ne 0) { throw "Windows could not activate the Opti Gods Power Plan: $activated" }
@@ -467,7 +503,7 @@ $active = & powercfg.exe /getactivescheme 2>&1
 if ($LASTEXITCODE -ne 0 -or [string]$active -notmatch [regex]::Escape($plan)) {
   throw "Windows did not verify the Opti Gods Power Plan as active: $active"
 }
-Write-Host "[Ryzen 5 3500] Opti Gods Power Plan active and verified. CPU boost remains under AMD Precision Boost control." -ForegroundColor Green`;
+Write-Host "[OK] Opti Gods Power Plan active and verified. No voltage, boost limit or core pinning setting was changed." -ForegroundColor Green`;
 }
 
 

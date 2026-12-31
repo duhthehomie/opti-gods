@@ -1335,7 +1335,7 @@ function PillToggle({ on, onToggle, testId }: { on: boolean; onToggle: () => voi
 const FIVEM_PANEL_TABS = [
   { id: "tools", label: "Quick Tools" },
   { id: "citizenfx", label: "CitizenFX Settings" },
-  { id: "ping", label: "Ping Optimizer" },
+  { id: "ping", label: "Network Settings" },
   { id: "servers", label: "Saved Servers" },
 ] as const;
 type FiveMPanelTab = typeof FIVEM_PANEL_TABS[number]["id"];
@@ -1347,7 +1347,7 @@ function FiveMPanel() {
 
   const [cfx, setCfx] = useState({ enforceSingleCore: false, customBackdrop: true, asyncLoading: true, maxBandwidth: "0" });
 
-  const [pingTweaks, setPingTweaks] = useState({ routing: true, ctcp: true, buffers: true, stabilizer: true, dns: true });
+  const [pingTweaks, setPingTweaks] = useState({ routing: false, ctcp: false, buffers: false, stabilizer: false, dns: false });
   const togglePing = (k: keyof typeof pingTweaks) => setPingTweaks(p => ({ ...p, [k]: !p[k] }));
 
   const [servers, setServers] = useState<SavedServer[]>(() => {
@@ -1559,7 +1559,7 @@ Pause`, "FiveM_ClearCache.ps1");
 # Run as Administrator
 Write-Host "=== FiveM Pre-Session Boost ===" -ForegroundColor Cyan
 Write-Host ""
-Write-Host "[1/5] Flushing standby memory..." -ForegroundColor Yellow
+Write-Host "[1/4] Flushing standby memory..." -ForegroundColor Yellow
 try {
     $src = @"
 using System; using System.Runtime.InteropServices;
@@ -1569,19 +1569,13 @@ public class OGMem { [DllImport("psapi.dll")] public static extern bool EmptyWor
     Get-Process | ForEach-Object { try { [OGMem]::EmptyWorkingSet($_.Handle) } catch {} }
     Write-Host "    Standby RAM flushed" -ForegroundColor Green
 } catch { Write-Host "    Skipped (not admin or already clean)" -ForegroundColor DarkGray }
-Write-Host "[2/5] Killing bandwidth hogs..." -ForegroundColor Yellow
+Write-Host "[2/4] Killing bandwidth hogs..." -ForegroundColor Yellow
 @("OneDrive","Dropbox","GoogleDriveFS","MicrosoftEdgeUpdate","SteamService","EpicGamesLauncher","SearchIndexer") |
     ForEach-Object { if (Get-Process -Name $_ -EA SilentlyContinue) { Stop-Process -Name $_ -Force -EA SilentlyContinue; Write-Host "    Stopped: $_" -ForegroundColor Green } }
-Write-Host "[3/5] Disabling Nagle's algorithm on all NICs..." -ForegroundColor Yellow
-Get-ChildItem "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces" | ForEach-Object {
-    Set-ItemProperty -Path $_.PSPath -Name "TcpAckFrequency" -Value 1 -Type DWord -EA SilentlyContinue
-    Set-ItemProperty -Path $_.PSPath -Name "TCPNoDelay" -Value 1 -Type DWord -EA SilentlyContinue
-}
-Write-Host "    Done" -ForegroundColor Green
-Write-Host "[4/5] Flushing DNS cache..." -ForegroundColor Yellow
+Write-Host "[3/4] Flushing DNS cache..." -ForegroundColor Yellow
 ipconfig /flushdns | Out-Null
 Write-Host "    Done" -ForegroundColor Green
-Write-Host "[5/5] Boosting FiveM process priority if running..." -ForegroundColor Yellow
+Write-Host "[4/4] Boosting FiveM process priority if running..." -ForegroundColor Yellow
 Get-Process -Name "FiveM" -EA SilentlyContinue | ForEach-Object { $_.PriorityClass = "AboveNormal"; Write-Host "    Boosted: $($_.Name)" -ForegroundColor Green }
 Write-Host ""
 Write-Host "Pre-session boost complete! Launch FiveM now." -ForegroundColor Cyan
@@ -1608,48 +1602,49 @@ Pause`, "FiveM_CitizenFX_Settings.ps1");
 
   const genPingScript = () => {
     const lines: string[] = [
-      "# OptiGods — FiveM Ping Optimizer",
+      "# OptiGods — FiveM Network Settings",
+      "# Manual choices. None of these changes the route to the server; no change to FiveM ping has been measured.",
       "# Run as Administrator",
-      `Write-Host "=== FiveM Ping Optimizer ===" -ForegroundColor Cyan`,
+      `Write-Host "=== FiveM Network Settings ===" -ForegroundColor Cyan`,
       "",
     ];
     if (pingTweaks.routing) {
       lines.push(`netsh int ip set global defaultcurhoplimit=64 | Out-Null`);
       lines.push(`netsh int tcp set global ecncapability=enabled | Out-Null`);
-      lines.push(`Write-Host "[OK] Optimized routing — TTL=64, ECN on" -ForegroundColor Green`);
+      lines.push(`Write-Host "[OK] Default hop limit 64 and TCP ECN on (the route to the server does not change)" -ForegroundColor Green`);
     }
     if (pingTweaks.ctcp) {
       lines.push(`netsh int tcp set supplemental template=Internet congestionprovider=ctcp | Out-Null`);
-      lines.push(`Write-Host "[OK] Congestion avoidance — CTCP enabled" -ForegroundColor Green`);
+      lines.push(`Write-Host "[OK] TCP congestion method set to CTCP (TCP only)" -ForegroundColor Green`);
     }
     if (pingTweaks.buffers) {
       lines.push(`netsh int tcp set global autotuninglevel=normal | Out-Null`);
       lines.push(`netsh int tcp set global chimney=disabled | Out-Null`);
-      lines.push(`Write-Host "[OK] Packet loss reduction — socket buffers tuned" -ForegroundColor Green`);
+      lines.push(`Write-Host "[OK] TCP auto-tuning set to Normal (the Windows default); Chimney Offload is retired and ignored" -ForegroundColor Green`);
     }
     if (pingTweaks.stabilizer) {
       lines.push(`Set-ItemProperty "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters" -Name "KeepAliveTime" -Value 7200000 -Type DWord -EA SilentlyContinue`);
       lines.push(`Set-ItemProperty "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters" -Name "KeepAliveInterval" -Value 1000 -Type DWord -EA SilentlyContinue`);
       lines.push(`Set-ItemProperty "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\NetBT\\Parameters" -Name "NodeType" -Value 2 -Type DWord -EA SilentlyContinue`);
-      lines.push(`Write-Host "[OK] Connection stabilizer — keep-alives on, NetBIOS off" -ForegroundColor Green`);
+      lines.push(`Write-Host "[OK] TCP keep-alive timers written (Windows defaults); NetBIOS node type set to 2" -ForegroundColor Green`);
     }
     if (pingTweaks.dns) {
       lines.push(`try {`);
       lines.push(`    Get-NetAdapter | Where-Object {$_.Status -eq 'Up'} | Set-DnsClientServerAddress -ServerAddresses ('1.1.1.1','8.8.8.8') -EA SilentlyContinue`);
       lines.push(`    ipconfig /flushdns | Out-Null`);
-      lines.push(`    Write-Host "[OK] Smart DNS — Cloudflare+Google, cache flushed" -ForegroundColor Green`);
+      lines.push(`    Write-Host "[OK] DNS set to Cloudflare + Google, cache flushed (name lookups only)" -ForegroundColor Green`);
       lines.push(`} catch { Write-Host "[SKIP] DNS — run as admin to apply" -ForegroundColor Yellow }`);
     }
-    lines.push(``, `Write-Host ""`, `Write-Host "Ping optimizer complete! Restart FiveM for best results." -ForegroundColor Cyan`, `Pause`);
-    downloadPs1(lines.join("\n"), "FiveM_PingOptimizer.ps1");
+    lines.push(``, `Write-Host ""`, `Write-Host "Network settings written. In-match ping is not expected to change." -ForegroundColor Cyan`, `Pause`);
+    downloadPs1(lines.join("\n"), "FiveM_NetworkSettings.ps1");
   };
 
   const PING_ROWS = [
-    { key: "routing" as const, label: "Optimized routing", desc: "ECN enabled, TTL=64 for efficient packet delivery" },
-    { key: "ctcp" as const, label: "Congestion avoidance", desc: "Compound TCP (CTCP) — better throughput on lossy links" },
-    { key: "buffers" as const, label: "Packet loss reduction", desc: "Socket buffer tuning, chimney disabled" },
-    { key: "stabilizer" as const, label: "Connection stabilizer", desc: "TCP keep-alives + disable NetBIOS over TCP/IP" },
-    { key: "dns" as const, label: "Smart DNS relay", desc: "Cloudflare 1.1.1.1 + Google 8.8.8.8, flush DNS cache" },
+    { key: "routing" as const, label: "Hop limit 64 + TCP ECN", desc: "Sets the default hop limit to 64 and turns on ECN for TCP. Neither changes the route your packets take; ECN can break connections through some old routers." },
+    { key: "ctcp" as const, label: "TCP congestion method: CTCP", desc: "Changes how TCP speeds up large transfers. TCP only: FiveM gameplay uses UDP, so ping does not change." },
+    { key: "buffers" as const, label: "TCP auto-tuning: Normal", desc: "Sets TCP auto-tuning to Normal, already the Windows default, and turns off Chimney Offload, which no longer exists on current Windows. It does not reduce packet loss." },
+    { key: "stabilizer" as const, label: "TCP keep-alive timers + NetBIOS node type", desc: "Writes the Windows default TCP keep-alive timers and sets the NetBIOS node type to 2. No effect on FiveM's UDP connection." },
+    { key: "dns" as const, label: "DNS: Cloudflare + Google", desc: "Sets DNS to 1.1.1.1 and 8.8.8.8 on connected adapters and clears the DNS cache. DNS only looks up server names when you connect; it does not change in-match ping." },
   ];
 
   const CFX_ROWS = [
@@ -1700,7 +1695,7 @@ Pause`, "FiveM_CitizenFX_Settings.ps1");
                 <Zap className="w-4 h-4 text-yellow-400 shrink-0" />
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-bold text-white">Pre-Session Boost</p>
-                  <p className="text-[11px] text-zinc-500">Launch prep: flush RAM, kill BW hogs, disable Nagle, boost FiveM priority</p>
+                  <p className="text-[11px] text-zinc-500">Launch prep: flush RAM, kill BW hogs, flush DNS, boost FiveM priority</p>
                 </div>
                 <Button
                   data-testid="button-fivem-pre-boost"
@@ -1716,7 +1711,7 @@ Pause`, "FiveM_CitizenFX_Settings.ps1");
                 </Button>
               </div>
               <div className="px-4 py-2.5 grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-1">
-                {["Flush standby RAM", "Kill bandwidth hogs", "Disable Nagle's algorithm", "Flush DNS cache", "Boost FiveM priority"].map(s => (
+                {["Flush standby RAM", "Kill bandwidth hogs", "Flush DNS cache", "Boost FiveM priority"].map(s => (
                   <div key={s} className="flex items-center gap-1.5">
                     <CheckCircle className="w-3 h-3 text-zinc-600 shrink-0" />
                     <span className="text-[11px] text-zinc-500">{s}</span>
@@ -1814,11 +1809,11 @@ Pause`, "FiveM_CitizenFX_Settings.ps1");
           </div>
         )}
 
-        {/* ── Ping Optimizer ── */}
+        {/* ── Network Settings ── */}
         {tab === "ping" && (
           <div className="space-y-3">
             <p className="text-[11px] text-zinc-500 leading-relaxed">
-              Generates a PowerShell script with selected network tweaks. Run as Administrator.
+              Generates a PowerShell script with the network settings you turn on. These are manual choices: none of them changes your route to the server, and no change to FiveM ping has been measured. Run as Administrator.
             </p>
             <div className="space-y-2">
               {PING_ROWS.map(({ key, label, desc }) => (
@@ -1841,7 +1836,7 @@ Pause`, "FiveM_CitizenFX_Settings.ps1");
               className="w-full bg-red-600 hover:bg-red-700 text-white text-xs font-bold border border-red-500/30 flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Download className="w-3.5 h-3.5" />
-              Download Ping Optimizer Script
+              Download Network Settings Script
             </Button>
           </div>
         )}
@@ -2075,12 +2070,12 @@ function FortnitePanel() {
     downloadPs1(`# OptiGods — Fortnite Performance Tweaks
 # Run as Administrator
 Write-Host "=== Fortnite Performance Tweaks ===" -ForegroundColor Cyan
-# Above Normal CPU priority for Fortnite via IFEO
+# High CPU priority for Fortnite via IFEO (value 3 = High)
 $ifeo = "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\FortniteClient-Win64-Shipping.exe\\PerfOptions"
 New-Item -Path $ifeo -Force | Out-Null
 Set-ItemProperty -Path $ifeo -Name "CpuPriorityClass" -Value 3 -Type DWord
 Set-ItemProperty -Path $ifeo -Name "IoPriority" -Value 3 -Type DWord
-Write-Host "[OK] CPU Above Normal priority + High I/O (IFEO persistent)" -ForegroundColor Green
+Write-Host "[OK] CPU High priority + High I/O (IFEO persistent)" -ForegroundColor Green
 # Disable Game DVR / Xbox captures
 Set-ItemProperty "HKCU:\\System\\GameConfigStore" -Name "GameDVR_Enabled" -Value 0 -Type DWord -EA SilentlyContinue
 Set-ItemProperty "HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\GameDVR" -Name "AppCaptureEnabled" -Value 0 -Type DWord -EA SilentlyContinue
@@ -2176,14 +2171,7 @@ $ifeo = "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Exec
 New-Item -Path $ifeo -Force | Out-Null
 Set-ItemProperty -Path $ifeo -Name "CpuPriorityClass" -Value 3 -Type DWord
 Set-ItemProperty -Path $ifeo -Name "IoPriority" -Value 3 -Type DWord
-Write-Host "[OK] CPU Above Normal priority + High I/O for cod.exe" -ForegroundColor Green
-# Network socket buffers (reduces packet batching lag on BR servers)
-Set-ItemProperty "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\AFD\\Parameters" -Name "DefaultSendWindow" -Value 262144 -Type DWord -EA SilentlyContinue
-Set-ItemProperty "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\AFD\\Parameters" -Name "DefaultReceiveWindow" -Value 262144 -Type DWord -EA SilentlyContinue
-Write-Host "[OK] Socket buffers set to 256 KB" -ForegroundColor Green
-# Disable TCP timestamps
-Set-ItemProperty "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters" -Name "Tcp1323Opts" -Value 0 -Type DWord -EA SilentlyContinue
-Write-Host "[OK] TCP timestamps disabled — lower RTT variance" -ForegroundColor Green
+Write-Host "[OK] CPU High priority + High I/O for cod.exe" -ForegroundColor Green
 # Disable Game DVR
 Set-ItemProperty "HKCU:\\System\\GameConfigStore" -Name "GameDVR_Enabled" -Value 0 -Type DWord -EA SilentlyContinue
 Write-Host "[OK] Game DVR disabled" -ForegroundColor Green
@@ -2206,9 +2194,7 @@ Pause`, "COD_Perf.ps1");
       <div className="p-4">
         <div className="space-y-2 mb-4">
           {[
-            { label: "IFEO CPU priority — Above Normal for cod.exe (persistent)", icon: <CheckCircle className="w-3 h-3 text-orange-400 shrink-0" /> },
-            { label: "Socket buffers 256 KB — reduces packet batching on BR servers", icon: <CheckCircle className="w-3 h-3 text-orange-400 shrink-0" /> },
-            { label: "TCP timestamps disabled — lower RTT variance", icon: <CheckCircle className="w-3 h-3 text-orange-400 shrink-0" /> },
+            { label: "IFEO CPU priority — High for cod.exe (persistent)", icon: <CheckCircle className="w-3 h-3 text-orange-400 shrink-0" /> },
             { label: "Game DVR disabled — eliminates capture overhead", icon: <CheckCircle className="w-3 h-3 text-orange-400 shrink-0" /> },
           ].map(({ label, icon }) => (
             <div key={label} className="flex items-center gap-2 text-[11px] text-zinc-400">
@@ -2234,7 +2220,8 @@ Pause`, "COD_Perf.ps1");
 
 // ─── Background Ping Guardian ─────────────────────────────────────────────────
 const GUARDIAN_PS1 = `# OptiGods — Background Ping Guardian v4
-# Monitors ANY game launch and instantly applies network optimizations.
+# Watches for a game launch and closes background sync and update apps, so their traffic does not compete with the game.
+# It does not change Windows network settings or your route to the game server.
 # Keep this window open (minimized is fine). Press Ctrl+C to stop.
 # Run as Administrator for full effect.
 $ErrorActionPreference = "SilentlyContinue"
@@ -2264,16 +2251,7 @@ function Apply-Optimizations {
     # Kill bandwidth hogs
     @("OneDrive","Dropbox","GoogleDriveFS","EpicGamesLauncher","SearchIndexer","MicrosoftEdgeUpdate") |
         ForEach-Object { Stop-Process -Name $_ -Force -EA SilentlyContinue }
-    # Disable Nagle on all active NICs
-    Get-ChildItem "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces" | ForEach-Object {
-        Set-ItemProperty -Path $_.PSPath -Name "TcpAckFrequency" -Value 1 -Type DWord -EA SilentlyContinue
-        Set-ItemProperty -Path $_.PSPath -Name "TCPNoDelay"       -Value 1 -Type DWord -EA SilentlyContinue
-    }
-    # QoS: tag all UDP game traffic with DSCP EF (expedited forwarding)
-    netsh qos add policy "OptiGods-Game-QoS" DSCP=46 PriorityValue8021Action=6 Protocol=UDP 2>$null | Out-Null
-    # Flush DNS for clean server resolution
-    ipconfig /flushdns | Out-Null
-    Write-Host ("[{0}] Applied: Nagle off, QoS tagged, bandwidth cleared, DNS flushed" -f (Get-Date -Format "HH:mm:ss")) -ForegroundColor Green
+    Write-Host ("[{0}] Closed background sync and update apps" -f (Get-Date -Format "HH:mm:ss")) -ForegroundColor Green
 }
 
 function Get-RunningGame {
@@ -2290,14 +2268,14 @@ while ($true) {
     $isRunning = ($null -ne $game)
     if ($isRunning -and -not $wasRunning) {
         Write-Host ""
-        Write-Host ("[{0}] Game detected: {1} — applying launch optimizations..." -f (Get-Date -Format "HH:mm:ss"), $game) -ForegroundColor Cyan
+        Write-Host ("[{0}] Game detected: {1} — closing background sync apps..." -f (Get-Date -Format "HH:mm:ss"), $game) -ForegroundColor Cyan
         Apply-Optimizations
         $wasRunning = $true
     } elseif (-not $isRunning -and $wasRunning) {
         Write-Host ("[{0}] Game closed. Guardian watching for next session..." -f (Get-Date -Format "HH:mm:ss")) -ForegroundColor Gray
         $wasRunning = $false
     } elseif ($isRunning) {
-        Write-Host ("[{0}] {1} running — re-checking ping optimizations..." -f (Get-Date -Format "HH:mm:ss"), $game) -ForegroundColor DarkGray
+        Write-Host ("[{0}] {1} running — checking for background sync apps..." -f (Get-Date -Format "HH:mm:ss"), $game) -ForegroundColor DarkGray
         Apply-Optimizations
     } else {
         Write-Host ("[{0}] No game detected — Guardian watching..." -f (Get-Date -Format "HH:mm:ss")) -ForegroundColor DarkGray
@@ -2326,9 +2304,9 @@ function PingGuardianCard({ currentGameId }: { currentGameId: string | null }) {
 
   const statusConfig = enabled
     ? isGameRunning
-      ? { dot: "bg-emerald-400 animate-pulse", text: "Game active — network optimizations applied", badge: "Active", badgeCls: "bg-emerald-600/15 text-emerald-400 border-emerald-500/25" }
+      ? { dot: "bg-emerald-400 animate-pulse", text: "Game active — background sync apps closed", badge: "Active", badgeCls: "bg-emerald-600/15 text-emerald-400 border-emerald-500/25" }
       : { dot: "bg-zinc-500", text: "No game detected — Guardian watching for any game launch", badge: "Watching", badgeCls: "bg-zinc-800 text-zinc-400 border-zinc-700" }
-    : { dot: "bg-zinc-700", text: "Guardian inactive — enable to auto-boost on any game launch", badge: "Inactive", badgeCls: "bg-zinc-800/80 text-zinc-500 border-zinc-700" };
+    : { dot: "bg-zinc-700", text: "Guardian inactive — enable to close background sync apps when a game starts", badge: "Inactive", badgeCls: "bg-zinc-800/80 text-zinc-500 border-zinc-700" };
 
   return (
     <motion.div
@@ -2340,7 +2318,7 @@ function PingGuardianCard({ currentGameId }: { currentGameId: string | null }) {
         <div className="flex-1 min-w-0">
           <p className="text-sm font-bold text-white">Background Ping Guardian</p>
           <p className="text-[11px] text-zinc-500 mt-1 leading-relaxed max-w-lg">
-            Runs silently in the background. Detects when <span className="text-zinc-300 font-medium">any game</span> launches — FiveM, Warzone, Fortnite, VALORANT, CS2, Apex and more — instantly applies QoS + Nagle + traffic kill, then monitors every 30 seconds. Ping spike? It re-applies automatically.
+            Runs silently in the background. Detects when <span className="text-zinc-300 font-medium">any game</span> launches — FiveM, Warzone, Fortnite, VALORANT, CS2, Apex and more — closes cloud-sync and updater apps (OneDrive, Dropbox, Google Drive, the Epic launcher, Edge update), then checks again every 30 seconds. That stops their uploads and downloads from competing with your game. It does not change Windows network settings or your route to the server.
           </p>
         </div>
         <span className={cn("text-[10px] px-2 py-0.5 rounded border font-bold shrink-0 mt-0.5", statusConfig.badgeCls)}>
@@ -2369,7 +2347,7 @@ function PingGuardianCard({ currentGameId }: { currentGameId: string | null }) {
             <p className="text-[10px] text-zinc-600 leading-snug flex-1">
               {isGameRunning
                 ? "Guardian script is running — keep the PowerShell window open."
-                : "Guardian is watching. Launch any game and it will auto-optimize."}
+                : "Guardian is watching. Launch any game and it will close background sync apps."}
             </p>
           </div>
         ) : (

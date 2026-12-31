@@ -28,7 +28,7 @@ const ROBLOX_RECOMMENDED = [
 const SECTION_RECOMMENDED: Record<string, string[]> = {
   fps:     ["RobloxFPSUnlock", "RobloxDisablePostFX", "RobloxDisableSSAO", "RobloxReduceLightUpdates"],
   cpu:     ["RobloxHighPriority", "RobloxDisableThrottling", "RobloxGameMode"],
-  network: ["RobloxNetworkBuffer", "RobloxNagleOff"],
+  network: [],
 };
 
 const FFLAGS_PREVIEW = `// ClientAppSettings.json — written to:
@@ -144,7 +144,7 @@ export default function RobloxPage() {
                       ? <>Your <span className="text-white font-semibold">{gpuLabel}</span> shares RAM with the CPU — Roblox's post-processing effects (bloom, SSAO, depth of field) are especially expensive on shared-memory GPUs. <span className="text-amber-300 font-semibold">Disable Post-FX and SSAO first</span> — these are your highest-impact tweaks and won't require a reboot.</>
                       : isLowVramNvidia
                       ? <>Your <span className="text-white font-semibold">{gpuLabel}</span> has 4–6GB VRAM. Roblox's shader cache and post-FX stack can eat into that headroom on GPU-heavy Roblox experiences. Disabling post-FX and SSAO frees GPU budget for higher FPS and cleaner frame times.</>
-                      : <>All FFlag tweaks apply to any GPU — FPS unlock and post-FX removal are universal wins. CPU priority and network buffer tweaks apply regardless of your hardware.</>
+                      : <>All FFlag tweaks apply to any GPU — FPS unlock and post-FX removal are universal wins. CPU priority tweaks apply regardless of your hardware.</>
                     }
                   </p>
                 </div>
@@ -295,10 +295,8 @@ export default function RobloxPage() {
                 {([
                   {
                     id: "RobloxHighPriority",
-                    title: "Set Roblox to Above Normal CPU + High I/O Priority (Persistent)",
-                    desc: isAmdCpu
-                      ? `Registers RobloxPlayerBeta.exe in IFEO with CpuPriorityClass=3 (Above Normal) and IoPriority=3 (High) — persistent across every reboot. On your ${cpuLabel}, Roblox competes with the Windows scheduler at Normal priority by default. Above Normal ensures your Roblox thread gets scheduled before all background apps during Roblox gaming sessions.`
-                      : "Registers RobloxPlayerBeta.exe in IFEO with CpuPriorityClass=3 and IoPriority=3 — persistent across reboots. Ensures Windows always schedules Roblox threads before background apps. The most consistent CPU priority fix — survives every reboot and app update.",
+                    title: "Raise Roblox CPU + I/O Priority (Persistent)",
+                    desc: "Registers RobloxPlayerBeta.exe in Image File Execution Options so Windows starts it at High CPU priority on processors with 6 or more cores (Above Normal on smaller ones) and High I/O priority. It stays after a restart. Realtime priority is never used. No FPS gain has been measured for it.",
                     badge: "RECOMMENDED",
                     impact: "HIGH" as const,
                   },
@@ -331,16 +329,16 @@ export default function RobloxPage() {
                 {([
                   {
                     id: "RobloxNetworkBuffer",
-                    title: "Increase Network Socket Buffers to 256KB",
-                    desc: "Sets AFD receive and send buffers to 256KB — handles burst traffic from Roblox servers during player-dense events without packet loss. Helps with rubberbanding and player pop-in on busy Roblox game servers.",
-                    impact: "MED" as const,
+                    title: "Default Socket Buffer Size: 256 KB (Roblox)",
+                    desc: "This is one shared Windows value, not a per-game setting: whichever buffer tweak ran last wins, and every program that does not set its own buffer size gets it. Most games set their own. A bigger buffer does not make packets arrive sooner, so it does not lower ping or input delay. Manual choice.",
+                    impact: "LOW" as const,
                   },
                   {
                     id: "RobloxNagleOff",
-                    title: "Disable Nagle Algorithm (Immediate Packet Send)",
-                    desc: "Sets TcpNoDelay=1 and TcpAckFrequency=1 — forces immediate TCP packet sends instead of batching. Reduces ping variance and input lag in fast-paced Roblox PvP modes (Bedwars, Blox Fruits PvP, BIG Games). Universal benefit on any internet connection.",
-                    badge: "RECOMMENDED",
-                    impact: "MED" as const,
+                    title: "Roblox Nagle Values (Global Key)",
+                    desc: "Writes TCP no-delay and acknowledgement values to the global TCP/IP key. Microsoft documents these values per network adapter, not on this key, so Windows is not documented to read them here. They are TCP settings and Roblox gameplay uses UDP. No change to ping or input delay has been measured. Manual choice.",
+                    badge: "MANUAL",
+                    impact: "LOW" as const,
                   },
                 ]).map((item, i) => (
                   <TweakRow key={item.id} id={item.id} title={item.title} description={item.desc}

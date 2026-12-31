@@ -11,7 +11,8 @@
 // ============================================================================
 
 import { CPU_POWER_TWEAKS, buildCpuPowerUndo } from "./cpu-power-tweaks";
-import { LOW_RAM_COMPRESSION_UNDO } from "./windows-tweak-commands";
+import { RETIRED_CPU_TWEAK_UNDO } from "./cpu-tweak-audit";
+import { LOW_RAM_COMPRESSION_UNDO, PROCESSOR_LIMIT_TWEAK_IDS, buildProcessorLimitUndo } from "./windows-tweak-commands";
 
 export interface UndoEntry {
   /** Human-readable description shown in the PS1 header. */
@@ -482,6 +483,86 @@ export const TWEAK_UNDO_MAP: Record<string, UndoEntry> = {
 for (const cpuPowerId of Object.keys(CPU_POWER_TWEAKS)) {
   const entry = buildCpuPowerUndo(cpuPowerId);
   if (entry) TWEAK_UNDO_MAP[cpuPowerId] = entry;
+}
+
+// The two processor-state tweaks save the earlier minimum and maximum state when applied.
+for (const processorLimitId of PROCESSOR_LIMIT_TWEAK_IDS) {
+  TWEAK_UNDO_MAP[processorLimitId] = buildProcessorLimitUndo(processorLimitId);
+}
+
+// Retired CPU tweaks keep an exact undo for the values older builds wrote.
+for (const [retiredId, entry] of Object.entries(RETIRED_CPU_TWEAK_UNDO)) {
+  TWEAK_UNDO_MAP[retiredId] = entry;
+}
+
+// These run the same step as a tweak that already has an undo.
+for (const [aliasId, sourceId] of [
+  ["FiveM3500PerfPlan", "SetHighPerformancePlan"],
+  ["FiveM5600PowerPlan", "SetHighPerformancePlan"],
+  ["FiveMIntel14PowerPlan", "SetHighPerformancePlan"],
+  // Retired: it switched to the Windows High performance plan.
+  ["ArrowLunarLakePowerPlan", "SetHighPerformancePlan"],
+  ["Win11ParkingCoreOverride", "DisableCoreParking"],
+  ["ArrowEcoreParkPolicy", "DisableCoreParking"],
+  // Network audit (5.2.214): the game-named LSO tweaks run the same checked step.
+  ["FiveMDisableLSO", "NetDisableLargeSendOffload"],
+  ["CodDisableLSO", "NetDisableLargeSendOffload"],
+] as const) {
+  if (!TWEAK_UNDO_MAP[aliasId] && TWEAK_UNDO_MAP[sourceId]) TWEAK_UNDO_MAP[aliasId] = TWEAK_UNDO_MAP[sourceId];
+}
+
+// Network audit (5.2.214): every adapter and socket-buffer tweak has its own undo.
+const resetAdapterSettings = (selector: string) =>
+  `Get-NetAdapter -Physical -ErrorAction SilentlyContinue | ForEach-Object { Reset-NetAdapterAdvancedProperty -Name $_.Name ${selector} -NoRestart -ErrorAction SilentlyContinue }`;
+const RSS_UNDO: UndoEntry = {
+  label: "Receive-side scaling reset to the adapter defaults",
+  commands: [
+    resetAdapterSettings(`-RegistryKeyword '*NumRssQueues','*RSS'`),
+    // Builds before 5.2.214 also pinned the RSS base CPU for the FiveM tweak.
+    `Remove-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Ndis\\Parameters' -Name 'RssBaseCpu' -ErrorAction SilentlyContinue`,
+    OK("Receive-side scaling reset to the adapter defaults. Restart Windows to activate it."),
+  ],
+};
+const SOCKET_BUFFER_UNDO: UndoEntry = {
+  label: "Default socket buffer sizes restored",
+  commands: [
+    `Remove-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\AFD\\Parameters' -Name 'DefaultReceiveWindow','DefaultSendWindow' -ErrorAction SilentlyContinue`,
+    OK("Default socket buffer sizes restored to the Windows defaults. Restart Windows to activate it."),
+  ],
+};
+const NETWORK_AUDIT_UNDO: Record<string, UndoEntry> = {
+  NetRSSQueues: RSS_UNDO,
+  NetRSSTuning: RSS_UNDO,
+  FiveMEnableRSS: RSS_UNDO,
+  NetInterruptModeration: {
+    label: "Interrupt moderation reset to the adapter default",
+    commands: [
+      resetAdapterSettings(`-RegistryKeyword '*InterruptModeration'`),
+      OK("Interrupt moderation reset to the adapter default. Restart Windows to activate it."),
+    ],
+  },
+  NetAdapterPowerSave: {
+    label: "Energy Efficient Ethernet and flow control reset to the adapter defaults",
+    commands: [
+      resetAdapterSettings(`-RegistryKeyword '*EEE','*FlowControl'`),
+      OK("Energy Efficient Ethernet and flow control reset to the adapter defaults. Restart Windows to activate it."),
+    ],
+  },
+  Lap_Net_WiFiPerfMode: {
+    label: "Wi-Fi power saving and roaming reset to the adapter defaults",
+    commands: [
+      resetAdapterSettings(`-DisplayName 'Power Saving Mode','Roaming Aggressiveness'`),
+      OK("Wi-Fi power saving and roaming reset to the adapter defaults. Restart Windows to activate it."),
+    ],
+  },
+  FiveMNetworkBuffer: SOCKET_BUFFER_UNDO,
+  FortniteNetworkBuffer: SOCKET_BUFFER_UNDO,
+  CodNetworkBuffer: SOCKET_BUFFER_UNDO,
+  RustNetworkBuffer: SOCKET_BUFFER_UNDO,
+  RobloxNetworkBuffer: SOCKET_BUFFER_UNDO,
+};
+for (const [networkId, entry] of Object.entries(NETWORK_AUDIT_UNDO)) {
+  if (!TWEAK_UNDO_MAP[networkId]) TWEAK_UNDO_MAP[networkId] = entry;
 }
 
 export function getTweakUndoEntry(id: string): UndoEntry | null {

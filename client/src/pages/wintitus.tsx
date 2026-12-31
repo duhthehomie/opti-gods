@@ -68,9 +68,9 @@ const SECTIONS: SectionDef[] = [
       { key: "Win11Copilot", label: "Disable Microsoft Copilot", desc: "Removes Copilot button from taskbar and disables Copilot policy." },
       { key: "WinTitusNotifTray", label: "Disable Notification Tray / Calendar", desc: "Hides Action Center and disables toast notifications." },
       { key: "WinTitusStorageSense", label: "Disable Storage Sense", desc: "Stops Windows from auto-deleting files without your explicit permission." },
-      { key: "WinTitusTeredo", label: "Disable Teredo", desc: "Disables Teredo IPv6 tunneling — reduces network overhead on native IPv4 connections." },
+      { key: "WinTitusTeredo", label: "Disable Teredo Tunneling", desc: "Teredo is idle unless a program asks for it, so turning it off does not lower ping. Xbox party chat and some Xbox multiplayer features use it and can stop working. It also overwrites the Prefer IPv4 setting, because both use the same registry value. Manual choice." },
       { key: "WinTitusEdgeDebloat", label: "Edge Debloat", desc: "Disables Edge background sync, shopping assistant, Rewards, and promotional tabs." },
-      { key: "WinTitusIPv4Prefer", label: "Prefer IPv4 over IPv6", desc: "Sets DisabledComponents=0x20 — IPv4 wins routing decisions, IPv6 still available.", recommended: true },
+      { key: "WinTitusIPv4Prefer", label: "Prefer IPv4 Over IPv6", desc: "Makes Windows try IPv4 addresses first; IPv6 stays on and still works. This helps on connections where the provider's IPv6 route is slower or unreliable. On a healthy connection nothing changes.", recommended: true },
       { key: "DebloatOneDrive", label: "Remove OneDrive", desc: "Runs the OneDrive uninstaller and removes it from startup." },
       {
         key: "WinTitusEdgeRemove", label: "Remove Microsoft Edge",

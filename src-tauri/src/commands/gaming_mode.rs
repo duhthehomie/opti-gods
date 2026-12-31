@@ -758,9 +758,9 @@ pub(crate) mod native {
     type SetProcessDefaultCpuSetsFn = unsafe extern "system" fn(HANDLE, *const u32, u32) -> i32;
     type GetProcessDefaultCpuSetsFn = unsafe extern "system" fn(HANDLE, *mut u32, u32, *mut u32) -> i32;
 
-    /// The efficiency cores of a processor with fast and efficiency cores.
-    /// None when every core is the same kind: nothing to do there.
-    pub fn efficiency_cores() -> Option<super::fivem::CoreLayout> {
+    /// Every logical processor as Windows lists it. None when Windows does
+    /// not offer the list (very old builds) or the call fails.
+    fn system_cpu_sets() -> Option<Vec<super::fivem::CpuSet>> {
         unsafe {
             let lib = libloading::Library::new("kernel32.dll").ok()?;
             let call: libloading::Symbol<GetSystemCpuSetInformationFn> = lib.get(b"GetSystemCpuSetInformation\0").ok()?;
@@ -771,8 +771,19 @@ pub(crate) mod native {
             let size = buffer.len() * 8;
             if call(buffer.as_mut_ptr() as *mut core::ffi::c_void, size as u32, &mut needed, HANDLE::default(), 0) == 0 { return None; }
             let bytes = std::slice::from_raw_parts(buffer.as_ptr() as *const u8, (needed as usize).min(size));
-            super::fivem::efficiency_layout(&super::fivem::parse_cpu_sets(bytes))
+            Some(super::fivem::parse_cpu_sets(bytes))
         }
+    }
+
+    /// The efficiency cores of a processor with fast and efficiency cores.
+    /// None when every core is the same kind: nothing to do there.
+    pub fn efficiency_cores() -> Option<super::fivem::CoreLayout> {
+        super::fivem::efficiency_layout(&system_cpu_sets()?)
+    }
+
+    /// Cores and threads by kind, for the hardware scan.
+    pub fn cpu_topology() -> Option<super::fivem::CpuTopology> {
+        super::fivem::cpu_topology(&system_cpu_sets()?)
     }
 
     fn read_cpu_sets(handle: &Handle) -> Result<Vec<u32>, String> {

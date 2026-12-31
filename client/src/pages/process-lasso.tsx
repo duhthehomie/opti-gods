@@ -341,10 +341,10 @@ export default function ProcessLasso() {
   };
 
   const probalanceTweaks = [
-    { id: "ProcessLassoProBalance",        title: "Enable ProBalance (CPU Throttling)",               desc: "Automatically lowers the priority of processes that hog CPU while the foreground app is running.", impact: "HIGH" as const, recommended: true },
+    { id: "ProcessLassoProBalance",        title: "Enable ProBalance (Process Lasso)",                desc: "With Process Lasso installed, turns its ProBalance feature on. Without it, sets the games on the Opti Gods list to start at High CPU priority instead.", impact: "HIGH" as const, recommended: true },
     { id: "ProcessLassoSmartTrim",         title: "Enable SmartTrim (RAM)",                           desc: "Trims working set of background processes to free physical memory for your game.", impact: "HIGH" as const, recommended: true },
     { id: "ProcessLassoRestrain",          title: "Restrain Background Apps After 5s Idle",           desc: "Drops background process CPU priority 5 seconds after they stop receiving input.", impact: "MED" as const, recommended: true },
-    { id: "ProcessLassoAffinityGaming",    title: "Auto-Affinity: Gaming Mode",                       desc: "Moves background tasks to a subset of cores so your game gets dedicated CPU access.", impact: "HIGH" as const, recommended: true },
+    { id: "ProcessLassoAffinityGaming",    title: "High CPU + I/O Priority for 7 Games",              desc: "Sets High CPU priority and High I/O priority for cs2.exe, VALORANT, Apex, cod.exe, Rust, GTA5.exe and Fortnite through Image File Execution Options. It does not change which cores a game or a background app can use.", impact: "MED" as const, recommended: true },
     { id: "ProcessLassoInstanceBalancer",  title: "CPU Scheduler: Hardware-Matched Win32PrioritySeparation", desc: "Uses 0x1A below 12 logical processors or 0x26 at 12 or more, matching the main scheduler recommendation.", impact: "MED" as const },
   ];
 

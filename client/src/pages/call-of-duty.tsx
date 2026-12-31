@@ -33,20 +33,20 @@ const ALL_COD_IDS = [
 const COD_RECOMMENDED = [
   "CodHighPriority", "CodGameMode", "CodGPUPriority",
   "CodPagefileOptimize", "CodDisableHAGS",
-  "CodDefenderExclusion", "CodNetworkBuffer",
-  "CodDisableLSO", "Cod1650LowLatency", "Cod3500PowerPlan",
-  "CodMMCSS", "CodQoSPolicy", "CodDisableTelemetry",
+  "CodDefenderExclusion",
+  "Cod1650LowLatency",
+  "CodMMCSS", "CodDisableTelemetry",
   "CodFramePacing", "CodMemPriority",
 ];
 
 const SECTION_RECOMMENDED: Record<string, string[]> = {
   fps:     ["CodHighPriority", "CodGameMode", "CodGPUPriority", "CodDirectXQueue", "CodMMCSS"],
   texture: ["CodPagefileOptimize", "CodDisableHAGS", "CodDefenderExclusion", "CodTdrDelay"],
-  network: ["CodNetworkBuffer", "CodDisableLSO", "CodQoSPolicy"],
+  network: [],
   nvidia:  ["Cod1650LowLatency", "NvidiaD3DOptimize", "NvidiaPCIeGen3Force"],
   amdgpu:  ["AmdD3DOptimize", "AmdPCIeOptimize"],
-  cpu:     ["Cod3500PowerPlan"],
-  advanced: ["CodDisableTelemetry", "CodTdrDelay", "CodMMCSS", "CodQoSPolicy", "CodFramePacing", "CodMemPriority"],
+  cpu:     [],
+  advanced: ["CodDisableTelemetry", "CodTdrDelay", "CodMMCSS", "CodFramePacing", "CodMemPriority"],
 };
 
 function SectionHeader({ title, sectionKey, tweaks, setTweak, smartRecIds }: {
@@ -117,7 +117,7 @@ export default function CallOfDuty() {
               </div>
               <div>
                 <h1 className="text-2xl font-black text-white tracking-tight">Call of Duty</h1>
-                <p className="text-xs text-zinc-500">BO6 / Warzone — textures, VRAM, HAGS, network, CPU boost</p>
+                <p className="text-xs text-zinc-500">BO6 / Warzone — textures, VRAM, HAGS, CPU boost</p>
               </div>
             </div>
 
@@ -145,9 +145,9 @@ export default function CallOfDuty() {
                     {isLowVramNvidia
                       ? <>Your <span className="text-white font-semibold">{gpuLabel}</span> has limited VRAM (4–6GB). BO6 frequently overflows this mid-game — causing blurry textures, invisible players, and the parachute pop-in glitch. The Texture Fix section below is your most important fix.</>
                       : isNvidiaUser
-                      ? <>All universal tweaks apply to your <span className="text-white font-semibold">{gpuLabel}</span>. HAGS, pagefile, process priority, and network optimizations all improve BO6/Warzone performance on any NVIDIA card.</>
+                      ? <>All universal tweaks apply to your <span className="text-white font-semibold">{gpuLabel}</span>. HAGS, pagefile and process priority all improve BO6/Warzone performance on any NVIDIA card.</>
                       : hw.isAmd && !isNvidiaUser
-                      ? <>Universal tweaks (process priority, shader cache, network buffers) all apply to your rig. For AMD GPU-specific tweaks, check the AMD Radeon tab.</>
+                      ? <>Universal tweaks (process priority, shader cache) all apply to your rig. For AMD GPU-specific tweaks, check the AMD Radeon tab.</>
                       : <>Universal tweaks apply to any gaming PC. Enable what you need and download the script.</>
                     }
                   </p>
@@ -160,8 +160,8 @@ export default function CallOfDuty() {
               <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-2">
                 {[
                   { e: "🖼️", label: "Blurry textures", fix: "Shader cache clear + pagefile" },
-                  { e: "👥", label: "Battle bus pop-in", fix: "Network buffer + pagefile" },
-                  { e: "🪂", label: "Parachute / glider glitch", fix: "HAGS disable + network" },
+                  { e: "👥", label: "Battle bus pop-in", fix: "Pagefile" },
+                  { e: "🪂", label: "Parachute / glider glitch", fix: "HAGS disable" },
                 ].map(item => (
                   <div key={item.label} className="bg-zinc-900/60 border border-white/5 rounded-lg px-3 py-2.5">
                     <p className="text-sm mb-0.5">{item.e} <span className="text-white font-bold text-xs">{item.label}</span></p>
@@ -182,7 +182,7 @@ export default function CallOfDuty() {
                "Do not clear compiled shader caches during normal optimization — doing so forces a long rebuild and can leave menus black.",
               "Disable HAGS if you're on a GTX 10xx/16xx card — it causes frame-time spikes with BO6's renderer.",
               "The pagefile fix matters most if you have ≤6GB VRAM — when VRAM fills, BO6 overflows textures to system RAM via pagefile.",
-              "Network buffer + LSO off are universal wins for Warzone BR server model regardless of your hardware.",
+              "The network buffer, LSO, TCP and packet-mark rows are manual choices: none has a measured effect on Warzone ping.",
             ]}
           />
 
@@ -197,9 +197,9 @@ export default function CallOfDuty() {
                 {([
                   {
                     id: "CodHighPriority",
-                     title: "Keep COD Responsive Without Starving Windows",
-                     desc: "Uses Above Normal process priority and removes the old High-priority behavior that can make DWM, keyboard input, and Alt-Tab slow. Energy throttling remains disabled for the game.",
-                     badge: "STABILITY",
+                     title: "Start COD at High CPU Priority",
+                     desc: "Writes Image File Execution Options for cod.exe: High CPU priority (value 3), IoPriority=2, PagePriority=5 and energy throttling off, so Windows starts the game with those settings. Realtime priority is never used.",
+                     badge: "PRIORITY",
                      impact: "MED" as const,
                   },
                   {
@@ -313,23 +313,23 @@ export default function CallOfDuty() {
                 {([
                   {
                     id: "CodNetworkBuffer",
-                    title: "Increase Network Socket Buffers to 512KB",
-                    desc: "Sets AFD receive and send buffers to 512KB — handles the burst traffic from Warzone's BR server model (100 players dropping simultaneously) without packet loss. Directly helps character and loot not loading during drop on any internet connection.",
-                    badge: "RECOMMENDED",
-                    impact: "HIGH" as const,
+                    title: "Default Socket Buffer Size: 512 KB (COD)",
+                    desc: "This is one shared Windows value, not a per-game setting: whichever buffer tweak ran last wins, and every program that does not set its own buffer size gets it. Most games set their own. A bigger buffer does not make packets arrive sooner, so it does not lower ping or input delay. Manual choice.",
+                    badge: "MANUAL",
+                    impact: "LOW" as const,
                   },
                   {
                     id: "CodDisableLSO",
-                    title: "Disable Large Send Offload (LSO)",
-                    desc: "LSO batches TCP segments into large chunks, introducing 5-30ms timing spikes. In Warzone these spikes map to hit-reg and desync windows where you die behind cover. Disabling makes per-packet timing consistent on any network adapter.",
-                    badge: "RECOMMENDED",
-                    impact: "HIGH" as const,
+                    title: "Large Send Offload Off (COD)",
+                    desc: "Large Send Offload only applies to large TCP sends such as uploads. Game packets are small and mostly UDP, so they never use it, and no change to ping or input delay is expected. Turning it off can fix slow uploads on a few faulty drivers and uses slightly more CPU while uploading. The setting is read back, and adapters without it are skipped and reported. Manual choice.",
+                    badge: "MANUAL",
+                    impact: "LOW" as const,
                   },
                   {
                     id: "CodTCPOptimize",
-                    title: "TCP No-Delay + Immediate ACK + No Timestamps",
-                    desc: "Disables Nagle's algorithm (TCPNoDelay=1), forces immediate packet ACKs (TcpAckFrequency=1), and removes TCP timestamps. Tightens COD's server tick alignment by 1-5ms — noticeable in gunfights where first-bullet advantage matters.",
-                    impact: "MED" as const,
+                    title: "COD TCP Values (Global Key)",
+                    desc: "Writes TCP no-delay, acknowledgement and timestamp values to the global TCP/IP key. Microsoft documents these values per network adapter, not on this key, so Windows is not documented to read them here. They are TCP settings and Call of Duty gameplay uses UDP. No change to ping or input delay has been measured. Manual choice.",
+                    impact: "LOW" as const,
                   },
                 ]).map((item, i) => (
                   <TweakRow key={item.id} id={item.id} title={item.title} description={item.desc}
@@ -426,7 +426,7 @@ export default function CallOfDuty() {
               </section>
             )}
 
-            {/* CPU section — AMD gets power plan + core unpark; Intel gets core unpark only */}
+            {/* CPU section — one manual processor-state option on AMD */}
             <section>
               <div className="flex items-center gap-2 mb-4 px-1">
                 <div className={cn("w-1 h-4 rounded", isAmdCpu ? "bg-red-500" : "bg-blue-500")} />
@@ -439,10 +439,9 @@ export default function CallOfDuty() {
                 {isAmdCpu && (
                   <TweakRow
                     id="Cod3500PowerPlan"
-                    title="Activate AMD Ryzen Balanced Power Plan"
-                    description="Windows default Balanced plan throttles Ryzen boost clocks mid-game to save power. The AMD Ryzen Balanced plan preserves correct boost behavior — your Ryzen CPU needs this to sustain max boost clock during BO6's CPU-intensive BR phases. The script detects and activates whichever AMD Ryzen plan is on your system."
-                    badge="AMD RYZEN"
-                    impact="HIGH"
+                    title="Minimum and Maximum Processor State = 100%"
+                    description="Sets minimum and maximum processor state to 100% in the active power plan and checks both values. It does not switch the power plan and does not raise boost clocks; on Ryzen, Precision Boost decides the clock speed. No FPS gain has been measured for it, so it is never recommended automatically. Undo puts back the values this PC had before."
+                    badge="MANUAL"
                     checked={tweaks["Cod3500PowerPlan"] || false}
                     onCheckedChange={v => setTweak("Cod3500PowerPlan", v)}
                     delay={1}
@@ -488,10 +487,10 @@ export default function CallOfDuty() {
                   },
                   {
                     id: "CodQoSPolicy",
-                    title: "QoS Network Policy — Mark COD Packets as High Priority",
-                    desc: "Creates Windows Quality of Service policies for cod.exe that mark all UDP and TCP traffic with DSCP value 46 (Expedited Forwarding). Routers and switches that honor DSCP will prioritize COD packets over background downloads, Discord voice, and browser traffic. Most modern home routers honor this — reduces jitter and packet loss during Warzone drops.",
-                    badge: "NETWORK",
-                    impact: "MED" as const,
+                    title: "COD Packet Priority Mark (DSCP 46)",
+                    desc: "The mark only matters if your own router is set to prioritise it. Most home routers and internet providers ignore or remove it, and it does nothing for incoming packets. It cannot lower ping on an idle connection; it can help only when your own uploads compete with the game on a router that honours the mark. Manual choice.",
+                    badge: "MANUAL",
+                    impact: "LOW" as const,
                   },
                   {
                     id: "CodRawInput",

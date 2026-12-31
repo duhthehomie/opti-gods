@@ -27,7 +27,7 @@ const ALL_AMD_IDS = [
   "AmdDisableVariBright","AmdDisableVSR","EnableHAGS",
   "AmdSmartAccessMemory","AmdAntiLagPlus","AmdFluidMotionFrames",
   // AMD CPU
-  "AmdCpuCoalescingOff","AmdCpuPowerPinMax","AmdCpuCStatePolicy","AmdCpuCapabilities","AmdCpuSchedulerHint",
+  "AmdCpuPowerPinMax","AmdCpuCStatePolicy",
   // AMD GPU Thermal
   "AmdDisableHDMIAudio","AmdDisableReLive",
   // New AMD Tweaks
@@ -68,8 +68,6 @@ const AMD_RECOMMENDED_IDS = [
   "AmdForcePerformancePowerPlan","AmdOptimizeLatency","AmdAntiLag",
   "AmdDisableTelemetry","AmdDisableCrashDefender","AmdShaderCache","EnableHAGS",
   "AmdSmartAccessMemory","AmdAntiLagPlus",
-  // AMD CPU recommended
-  "AmdCpuCoalescingOff","AmdCpuPowerPinMax","AmdCpuCStatePolicy",
   // New AMD recommended
   "AmdResizableBAR","AmdRadeonBoost",
 ];
@@ -667,80 +665,35 @@ export default function Amd() {
           </div>
         </section>
 
-        {/* AMD CPU Performance Section */}
+        {/* AMD CPU power options: manual only, each with a saved-value Undo */}
         <section>
           <div className="flex items-center gap-2 mb-4 px-1">
             <Cpu className="w-4 h-4 text-red-400" />
-            <h2 className="text-sm font-bold uppercase tracking-wider text-red-400">AMD CPU Performance</h2>
+            <h2 className="text-sm font-bold uppercase tracking-wider text-red-400">AMD CPU Power Options</h2>
             <div className="flex-1 h-px bg-white/5 ml-2" />
-            <span className="text-[10px] text-zinc-600 uppercase tracking-wider mr-2">Zen 2 / Zen 3 — Ryzen 3000 / 5000</span>
-            {(() => {
-              const cpuRecIds = ["AmdCpuCoalescingOff","AmdCpuPowerPinMax","AmdCpuCStatePolicy"];
-              const pending = getPendingRecommendationIds(cpuRecIds, tweaks, appliedAt);
-              const allOn = cpuRecIds.length > 0 && pending.length === 0;
-              return (
-                <Button variant="ghost" size="sm" onClick={() => void applyBulk(cpuRecIds, "AMD CPU recommendations")} disabled={allOn}
-                  data-testid="button-enable-recommended-amd-cpu"
-                  className="text-[10px] font-bold uppercase tracking-wider text-red-400 hover:text-red-300 hover:bg-red-500/10 border border-red-500/20 hover:border-red-500/40 px-2.5 py-1 h-auto rounded-md transition-all disabled:opacity-40 disabled:cursor-not-allowed shrink-0">
-                  <CheckCircle2 className="w-3 h-3 mr-1" />
-                  {allOn ? (isNative() ? "Recommended CONFIRMED" : "Recommended SELECTED") : `${isNative() ? "Apply" : "Select"} Recommended (${pending.length})`}
-                </Button>
-              );
-            })()}
+            <span className="text-[10px] text-zinc-600 uppercase tracking-wider mr-2">Manual — never recommended automatically</span>
           </div>
           <p className="text-xs text-zinc-500 px-1 mb-4">
-            Windows-level registry and power plan tweaks tuned for AMD Ryzen CPUs (Zen 2 / Zen 3). These address known Windows scheduling issues with Ryzen — particularly important for Ryzen 5 3500 (6-core, no SMT) and Ryzen 7 3700X (8-core, SMT). Works for all Ryzen 3000 and 5000 series.
+            On Ryzen, Precision Boost inside the processor decides clock speeds, so no Windows switch makes boost clocks faster. These two documented Windows power settings stay as manual options. No FPS gain has been measured for either one, so they are never recommended or added to a preset. Each one saves the value this PC had, and Undo puts it back.
           </p>
           <div className="space-y-5">
             <TweakRow
-              id="AmdCpuCoalescingOff"
-              title="Disable Timer Coalescing"
-              description="Windows batches timer interrupts into 15ms groups to save power — this means your game loop, input polling, and audio callbacks may all be delayed up to 15ms. Setting CoalescingTimerInterval=0 tells Windows to process each interrupt on its exact schedule. Critical for Ryzen 5 3500 / 7 3700X gaming responsiveness."
-              badge="RECOMMENDED"
-              impact="HIGH"
-              checked={tweaks["AmdCpuCoalescingOff"] || false}
-              onCheckedChange={(v) => setTweak("AmdCpuCoalescingOff", v)}
+              id="AmdCpuPowerPinMax"
+              title="Minimum and Maximum Processor State = 100%"
+              description="Sets minimum and maximum processor state to 100% in the active power plan, so Windows stops asking for a lower clock speed on light load. It does not raise the boost clocks the processor reaches and does not switch idle states off. Idle power use and heat can go up. No FPS gain has been measured for it. Undo puts back the values this PC had before."
+              badge="MANUAL"
+              checked={tweaks["AmdCpuPowerPinMax"] || false}
+              onCheckedChange={(v) => setTweak("AmdCpuPowerPinMax", v)}
               delay={1}
             />
             <TweakRow
-              id="AmdCpuPowerPinMax"
-              title="Pin CPU Min/Max Performance to 100%"
-              description="Stops Windows from setting a performance floor below 100% in the active power plan. Without this, Windows may cap CPU frequency at 80-90% during perceived idle periods between frames, causing Precision Boost 2 to not reach its full boost clocks. Safe — Ryzen's own PB2 algorithm still controls actual power and temp."
-              badge="RECOMMENDED"
-              impact="HIGH"
-              checked={tweaks["AmdCpuPowerPinMax"] || false}
-              onCheckedChange={(v) => setTweak("AmdCpuPowerPinMax", v)}
-              delay={2}
-            />
-            <TweakRow
               id="AmdCpuCStatePolicy"
-              title="CPU Performance Decrease Policy = Single Step"
-              description="Controls how quickly Windows lowers CPU clocks after a burst of load. Single Step lowers them one step at a time, so the CPU is still at speed when the game's next frame needs it instead of ramping back up from a low state. This is the same value the Opti Gods Power Plan sets, so the two never disagree."
-              badge="RECOMMENDED"
-              impact="MED"
+              title="Processor Performance Decrease Policy = Single"
+              description="Sets the Windows 'Processor performance decrease policy' to Single in the active power plan: after load drops, Windows lowers the requested speed one step at a time. The Opti Gods Power Plan already uses this value in the Windows app. No FPS gain has been measured for it. Undo puts back the value this PC had before."
+              badge="MANUAL"
               checked={tweaks["AmdCpuCStatePolicy"] || false}
               onCheckedChange={(v) => setTweak("AmdCpuCStatePolicy", v)}
-              delay={3}
-            />
-            <TweakRow
-              id="AmdCpuCapabilities"
-              title="Processor Capabilities Register (DRAM ODT)"
-              description="Writes a capabilities hint to the Windows processor control block that improves DRAM On-Die Termination (ODT) scheduling hints for AMD memory controllers. Reduces memory latency by ~2-5ns on DDR4 Ryzen 3000/5000 systems with dual-channel memory. Most effective when combined with FCLK/UCLK 1:1 mode in BIOS."
-              badge="OPTIONAL"
-              impact="LOW"
-              checked={tweaks["AmdCpuCapabilities"] || false}
-              onCheckedChange={(v) => setTweak("AmdCpuCapabilities", v)}
-              delay={4}
-            />
-            <TweakRow
-              id="AmdCpuSchedulerHint"
-              title="CPU Scheduler Assist + SMT Thread Dispatch"
-              description="Writes SchedulerAssist=1 and a HeteroCpuPolicy hint. For Ryzen 7 3700X (8C/16T SMT): routes latency-critical game threads to highest-frequency physical cores first. For Ryzen 5 3500 (6C/6T, no SMT): sets policy=4 (all-cores-equal) — no wasted dispatch overhead for SMT. Script auto-detects your core count."
-              badge="OPTIONAL"
-              impact="LOW"
-              checked={tweaks["AmdCpuSchedulerHint"] || false}
-              onCheckedChange={(v) => setTweak("AmdCpuSchedulerHint", v)}
-              delay={5}
+              delay={2}
             />
           </div>
         </section>

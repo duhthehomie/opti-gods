@@ -24,7 +24,7 @@ import {
   stopPerformanceCapture,
 } from "@/lib/tauri-bridge";
 import type {
-  NativeFpsCaptureStatus, NativeHardwareScan, NativeLivePerformance, NativeRecordingStatus,
+  NativeFpsCaptureStatus, NativeHardwareScan, NativeLivePerformance, NativeRecordingFrameSummary, NativeRecordingStatus,
 } from "@/lib/tauri-bridge";
 import { RecorderTweakAudit, type RecorderTweakAuditSnapshot } from "@/components/admin/recorder-tweak-audit";
 import { GamingModePanel } from "@/components/admin/gaming-mode-panel";
@@ -43,6 +43,43 @@ type RecorderSample = NativeLivePerformance & {
 };
 
 type RecorderError = { at: string; phase: RecorderPhase; message: string };
+
+/** One Start-to-Stop recording and what its frames measured. */
+type RecorderRun = {
+  phase: RecorderPhase;
+  session_id: number;
+  started_at: string;
+  ended_at: string;
+  fps_counter_on: boolean;
+  frame_summary: NativeRecordingFrameSummary | null;
+};
+
+const FRAME_ROWS: Array<{ key: keyof NativeRecordingFrameSummary; label: string; unit: string; digits: number; hint: string }> = [
+  { key: "average_fps", label: "Average FPS", unit: "", digits: 1, hint: "Frames divided by the time they took" },
+  { key: "low_1pct_fps", label: "1% low FPS", unit: "", digits: 1, hint: "1 frame in 100 was slower than this" },
+  { key: "frame_time_stdev_ms", label: "Frame-time spread", unit: " ms", digits: 2, hint: "Lower means more even frames" },
+  { key: "slow_frame_pct", label: "Slow frames", unit: "%", digits: 2, hint: "Took over twice the average frame time" },
+  { key: "frames", label: "Frames counted", unit: "", digits: 0, hint: "" },
+];
+
+function latestRun(runs: RecorderRun[], phase: RecorderPhase): RecorderRun | null {
+  for (let index = runs.length - 1; index >= 0; index -= 1) {
+    if (runs[index].phase === phase) return runs[index];
+  }
+  return null;
+}
+
+function frameCell(run: RecorderRun | null, key: keyof NativeRecordingFrameSummary, digits: number, unit: string): string {
+  if (!run) return "—";
+  if (!run.frame_summary) return run.fps_counter_on ? "Too few frames" : "FPS counter off";
+  return `${run.frame_summary[key].toFixed(digits)}${unit}`;
+}
+
+function frameChange(before: RecorderRun | null, after: RecorderRun | null, key: keyof NativeRecordingFrameSummary, digits: number, unit: string): string {
+  if (!before?.frame_summary || !after?.frame_summary || key === "frames") return "—";
+  const change = after.frame_summary[key] - before.frame_summary[key];
+  return `${change > 0 ? "+" : ""}${change.toFixed(digits)}${unit}`;
+}
 type RecorderServerIdentity = { target: string; name: string | null };
 
 const STALE_AFTER_MS = 10_000;
@@ -155,6 +192,7 @@ export function PerformanceRecorder() {
   const [hardware, setHardware] = useState<NativeHardwareScan | null>(null);
   const [error, setError] = useState("");
   const [recorderErrors, setRecorderErrors] = useState<RecorderError[]>([]);
+  const [runs, setRuns] = useState<RecorderRun[]>([]);
   const [truncated, setTruncated] = useState(false);
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -390,12 +428,21 @@ export function PerformanceRecorder() {
         ...telemetryIssues,
       ];
       const nextTruncated = truncated || result.truncated;
+      const nextRuns: RecorderRun[] = [...runs, {
+        phase: result.phase,
+        session_id: sessionId,
+        started_at: new Date(result.started_at_ms).toISOString(),
+        ended_at: new Date(result.ended_at_ms).toISOString(),
+        fps_counter_on: Boolean(fps?.active),
+        frame_summary: result.frame_summary ?? null,
+      }];
+      setRuns(nextRuns);
       setSamples(nextSamples);
       setRecorderErrors(nextErrors);
       setTruncated(nextTruncated);
       setRecording(null);
       // Save automatically to Downloads so every before/after run is on disk.
-      const path = await saveRecording(nextSamples, nextErrors, nextTruncated, result.phase);
+      const path = await saveRecording(nextSamples, nextErrors, nextTruncated, result.phase, nextRuns);
       toast({
         title: `${result.phase === "before" ? "Before" : "After"} recording saved`,
         description: path ? `${rows.length} samples · saved to ${path}` : `${rows.length} samples captured, but the file could not be saved.`,
@@ -433,6 +480,7 @@ export function PerformanceRecorder() {
   /** Writes the combined before/after file to Downloads; returns the path or null after a failure toast. */
   const saveRecording = async (
     allSamples: RecorderSample[], allErrors: RecorderError[], wasTruncated: boolean, phaseTag: RecorderPhase | "combined",
+    allRuns: RecorderRun[],
   ): Promise<string | null> => {
     setSaving(true);
     try {
@@ -441,12 +489,12 @@ export function PerformanceRecorder() {
       const truncated = wasTruncated;
       const latest = samples.at(-1) ?? null;
       const content = JSON.stringify({
-        schema_version: 3,
+        schema_version: 4,
         recorder: "Opti Gods admin performance recorder",
         label: label.trim() || "perf-test",
         created_at: new Date().toISOString(),
         app_mode: "native-admin-only",
-        note: "Native sampling every 2 seconds, continuing while the game has focus. FPS is presented frames measured by PresentMon over a 2-second window when FPS capture was enabled; otherwise it is null, never estimated. FiveM server state comes from current-session CitizenFX log events; in-server script menus are not observable.",
+        note: "Native sampling every 2 seconds, continuing while the game has focus. FPS is presented frames measured by PresentMon over a 2-second window when FPS capture was enabled; otherwise it is null, never estimated. recordings[].frame_summary counts every game frame PresentMon reported between Start and Stop: average_fps is frames divided by the time they took, low_1pct_fps is the FPS at the 99th-percentile frame time, frame_time_stdev_ms and slow_frame_pct describe how even the frames were. It is null when the FPS counter was off or fewer than 100 game frames were counted. FiveM server state comes from current-session CitizenFX log events; in-server script menus are not observable.",
         windows: { caption: latest?.os_caption ?? null, version: latest?.os_version ?? null, build: latest?.os_build ?? null },
         hardware,
         tweak_audit: tweakAudit,
@@ -454,9 +502,10 @@ export function PerformanceRecorder() {
         errors: recorderErrors,
         error_count: recorderErrors.length,
         truncated,
+        recordings: allRuns,
         sessions: {
-          before: sessionSummary(samples.filter(s => s.phase === "before")),
-          after: sessionSummary(samples.filter(s => s.phase === "after")),
+          before: { ...sessionSummary(samples.filter(s => s.phase === "before")), latest_recording_frame_summary: latestRun(allRuns, "before")?.frame_summary ?? null },
+          after: { ...sessionSummary(samples.filter(s => s.phase === "after")), latest_recording_frame_summary: latestRun(allRuns, "after")?.frame_summary ?? null },
         },
         samples,
       }, null, 2);
@@ -473,7 +522,7 @@ export function PerformanceRecorder() {
 
   const download = async () => {
     if (!samples.length || saving) return;
-    const path = await saveRecording(samples, recorderErrors, truncated, "combined");
+    const path = await saveRecording(samples, recorderErrors, truncated, "combined", runs);
     if (path) toast({ title: "Recording saved", description: `Saved to ${path}` });
   };
 
@@ -509,6 +558,8 @@ export function PerformanceRecorder() {
       : fps.fps_status === "no_game" ? "No game"
         : "No frames"
     : "Off";
+  const beforeRun = latestRun(runs, "before");
+  const afterRun = latestRun(runs, "after");
   const beforeCount = samples.filter(s => s.phase === "before").length;
   const afterCount = samples.filter(s => s.phase === "after").length;
   // Unlisted games: the .exe icon arrives in the latest sample only; keep it per process.
@@ -766,6 +817,46 @@ export function PerformanceRecorder() {
                 </div>
               ))}
             </div>
+            <div className="rounded-lg border border-white/5 bg-black/30 px-3 py-2" data-testid="panel-frame-results">
+              <div className="text-[9px] font-bold uppercase tracking-widest text-zinc-600">Frame results · whole recording</div>
+              {beforeRun || afterRun ? (
+                <div className="mt-2 overflow-x-auto">
+                  <table className="w-full min-w-[420px] text-left text-xs">
+                    <thead>
+                      <tr className="text-[9px] uppercase tracking-widest text-zinc-600">
+                        <th className="py-1 pr-3 font-bold">Measure</th>
+                        <th className="py-1 pr-3 font-bold">Before</th>
+                        <th className="py-1 pr-3 font-bold">After</th>
+                        <th className="py-1 font-bold">Change</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {FRAME_ROWS.map(row => (
+                        <tr key={row.key} className="border-t border-white/5" data-testid={`row-frame-${row.key}`}>
+                          <td className="py-1.5 pr-3">
+                            <div className="font-bold text-zinc-200">{row.label}</div>
+                            {row.hint && <div className="text-[10px] text-zinc-600">{row.hint}</div>}
+                          </td>
+                          <td className="py-1.5 pr-3 font-mono text-zinc-200" data-testid={`text-frame-before-${row.key}`}>{frameCell(beforeRun, row.key, row.digits, row.unit)}</td>
+                          <td className="py-1.5 pr-3 font-mono text-zinc-200" data-testid={`text-frame-after-${row.key}`}>{frameCell(afterRun, row.key, row.digits, row.unit)}</td>
+                          <td className="py-1.5 font-mono text-zinc-400" data-testid={`text-frame-change-${row.key}`}>{frameChange(beforeRun, afterRun, row.key, row.digits, row.unit)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="mt-1 text-xs text-zinc-500">No recording yet. Average FPS, 1% low and frame-time spread show here after you stop a recording.</p>
+              )}
+              {!fps?.active && (
+                <p className="mt-2 text-[10px] text-amber-400" data-testid="text-frame-results-fps-off">
+                  The FPS counter is off. Turn it on above before you record, or the recording has no frame results.
+                </p>
+              )}
+              <p className="mt-2 text-[10px] leading-relaxed text-zinc-600">
+                Counted from every game frame between Start and Stop. Use the same place in the game and the same length for both recordings, and repeat the test: a small change can be normal run-to-run difference, not the tweak.
+              </p>
+            </div>
             {error && <p className="text-xs text-amber-400" data-testid="text-recorder-error">{error}</p>}
             {recorderErrors.length > 0 && (
               <div className="rounded-lg border border-amber-500/20 bg-amber-950/20 px-3 py-2 text-xs text-amber-300">
@@ -783,7 +874,7 @@ export function PerformanceRecorder() {
             />
 
             <p className="text-[11px] leading-relaxed text-zinc-600">
-              The file contains Windows version, hardware, the tweak audit, CPU/GPU/RAM load and temperatures, FPS when the counter is on,
+              The file contains Windows version, hardware, the tweak audit, CPU/GPU/RAM load and temperatures, FPS, 1% low and frame-time spread when the counter is on,
               process and visible-app names, FiveM server or main-menu state, and recorder errors. It stays on this PC.
             </p>
           </>

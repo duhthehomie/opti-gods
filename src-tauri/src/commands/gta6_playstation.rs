@@ -1,6 +1,9 @@
-//! PlayStation setup helpers for the GTA 6 tab. Only host discovery lives here;
-//! it sends the same UDP "SRCH" probe the PlayStation Remote Play apps send and
-//! reports which consoles answer. It changes nothing on the console.
+//! PlayStation helpers for the GTA 6 tab. Opti Gods has no PlayStation streaming
+//! engine of its own. Host discovery lives here: it sends the same UDP "SRCH" probe
+//! the PlayStation Remote Play apps send and reports which consoles answer; it
+//! changes nothing on the console. The rest downloads and starts chiaki-ng, a
+//! separate open-source player, and prepares its window so the GTA 6 page can
+//! show a capture of it.
 
 use serde::Serialize;
 use std::net::{IpAddr, SocketAddr, UdpSocket};

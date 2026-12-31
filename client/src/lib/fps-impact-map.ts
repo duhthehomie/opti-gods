@@ -42,7 +42,6 @@ const FPS_IMPACT: Record<string, number> = {
   FortniteDisableMotionBlur: 4,
   FortniteDisableThrottling: 4,
   FortniteHighPriority: 3,
-  FortniteAffinityPhysical: 3,
   FortniteEngineStreaming: 3,
   FortniteForceDirectX12: 3,
   FortniteDisableRecording: 2,

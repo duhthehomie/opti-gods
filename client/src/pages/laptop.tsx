@@ -206,32 +206,32 @@ const INTEL_LAPTOP_TWEAKS: TweakDef[] = [
 const NETWORK_TWEAKS: TweakDef[] = [
   {
     id: "Lap_Net_DisableNagle",
-    title: "Disable Nagle's Algorithm (TcpNoDelay)",
-    desc: "Sets TcpAckFrequency=1 and TCPNoDelay=1. Nagle's algorithm batches small packets to reduce bandwidth overhead — at the cost of 40-200ms of artificial latency per packet. Disabling it is the #1 network tweak for competitive gaming and FiveM.",
-    badge: "CRITICAL",
-    impact: "HIGH",
-    recommended: true,
+    title: "TCP Ack / No-Delay On Every Adapter (Laptop)",
+    desc: "Makes Windows acknowledge TCP data right away on every adapter, including virtual ones. This is the documented per-adapter location, but it only changes TCP: most game traffic is UDP and stays the same. No ping change has been measured. Restart required. Manual choice.",
+    badge: "MANUAL",
+    impact: "LOW",
+    recommended: false,
   },
   {
     id: "Lap_Net_DisableThrottle",
-    title: "Disable Network Throttling Index",
-    desc: "Sets NetworkThrottlingIndex=0xFFFFFFFF and SystemResponsivenessIndex=0 in MMCSS. Windows throttles network packets during multimedia tasks. This removes that throttle and gives game traffic full system priority.",
-    badge: "RECOMMENDED",
-    impact: "HIGH",
-    recommended: true,
+    title: "Remove Media-Playback Network Limit (Laptop)",
+    desc: "Sets NetworkThrottlingIndex to off. Windows only limits non-media traffic (to about 10 packets per millisecond) while media is playing, and a game sends far fewer packets than that, so ping and input delay do not change. It can help large downloads that run while audio plays. It also writes SystemResponsivenessIndex, which is not a value Windows reads. Manual choice.",
+    badge: "MANUAL",
+    impact: "LOW",
+    recommended: false,
   },
   {
     id: "Lap_Net_DisableAutoTuning",
-    title: "Fix TCP Auto-Tuning (Normal)",
-    desc: "netsh int tcp set global autotuninglevel=normal. Locks TCP auto-tuning to 'normal' mode instead of letting Windows randomly adjust it. Prevents the random bandwidth drops that appear as ping spikes mid-game.",
-    impact: "MED",
-    recommended: true,
+    title: "TCP Auto-Tuning: Normal (Laptop)",
+    desc: "Despite the old name, this sets auto-tuning to Normal, which is already the Windows default. It affects TCP download speed, not ping and not UDP game traffic. Manual choice.",
+    impact: "LOW",
+    recommended: false,
   },
   {
     id: "Lap_Net_OptimizeDNS",
-    title: "DNS Cache Optimization",
-    desc: "Sets MaxCacheTtl=86400 and MaxNegativeCacheTtl=0 in the DNS cache key. Forces DNS results to be cached for 24 hours and disables negative caching. Eliminates DNS lookup delays on repeated connections to game servers.",
-    impact: "MED",
+    title: "DNS Cache Lifetime (Laptop)",
+    desc: "Keeps successful name lookups for up to a day and stops keeping failed ones. DNS only turns a server name into an address when you connect. It does not carry game packets, so it cannot change in-match ping or input delay. Manual choice.",
+    impact: "LOW",
   },
   {
     id: "Lap_Net_DisableUSBSelSuspend",
@@ -243,8 +243,8 @@ const NETWORK_TWEAKS: TweakDef[] = [
   },
   {
     id: "Lap_Net_WiFiPerfMode",
-    title: "Wi-Fi Adapter Performance Mode",
-    desc: "Sets the wireless adapter to Max Performance via power management policy. By default Windows allows the Wi-Fi adapter to throttle its power to save battery — this causes the ping spikes that make online gaming feel inconsistent on laptops over Wi-Fi.",
+    title: "Wi-Fi Adapter: Maximum Performance",
+    desc: "Wi-Fi power saving lets the radio sleep between packets, which can delay packets and cause ping spikes on some laptops. Fewer roaming scans avoid short pauses. Only adapters whose driver offers these two settings are changed; each one is read back, and other adapters are skipped and reported. Uses more battery. Restart required.",
     impact: "MED",
     recommended: true,
   },
@@ -258,10 +258,10 @@ const NETWORK_TWEAKS: TweakDef[] = [
   },
   {
     id: "Lap_WifiPerfMode",
-    title: "Disable Wi-Fi Power Save — Driver Registry (Deep)",
-    desc: "Writes PowerSaveMode=0 and PnPCapabilities=24 directly to the Wi-Fi adapter's driver class registry key. Unlike the netsh power management command, this registry path survives driver reinstalls and persists after power plan changes. Disabling Wi-Fi power save at the driver level removes the ~50-200ms latency spikes on budget Wi-Fi cards.",
-    badge: "DEEP FIX",
-    impact: "HIGH",
+    title: "Wi-Fi: Stop Windows Powering The Adapter Down",
+    desc: "Clears the 'allow the computer to turn off this device' option for the Wi-Fi adapter and asks the driver to leave power-save mode. A Wi-Fi radio that powers down can cause short disconnects and ping spikes. Uses more battery. Restart required.",
+    badge: "RECOMMENDED",
+    impact: "MED",
     recommended: true,
   },
 ];
@@ -606,7 +606,7 @@ export default function LaptopPage() {
           <Section
             icon={Wifi}
             title="Network & Wi-Fi"
-            subtitle="Nagle off, USB suspend off, Wi-Fi performance mode — eliminate ping spikes on laptop Wi-Fi"
+            subtitle="USB suspend off and Wi-Fi power saving off. The TCP, throttle and DNS rows are manual choices with no measured ping change."
             tweaks={NETWORK_TWEAKS}
             gpuFilter={gpuFilter}
             recommended={ALL_RECOMMENDED}

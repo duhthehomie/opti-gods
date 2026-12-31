@@ -273,30 +273,27 @@ Write-Host ""`,
     severity: "high",
     reboot: false,
     visible: () => true,
-    desc: "Disables interrupt moderation, RSS, and LSO on all active network adapters. Also removes the Windows 10% UDP throttle that affects game server tick rates.",
+    desc: "Turns off interrupt moderation, receive-side scaling and Large Send Offload on every connected physical network adapter. This can lower the network driver's DPC time on drivers where one of these misbehaves. It does not change ping. Each setting is read back, and adapters without a setting are skipped and reported.",
     ps1: `$ErrorActionPreference = 'SilentlyContinue'
 $Host.UI.RawUI.WindowTitle = "Opti Gods — Network DPC Fix"
 Write-Host ""
 Write-Host " OPTI GODS — Network Driver DPC Fix" -ForegroundColor Red
 Write-Host " =====================================" -ForegroundColor DarkRed
 Write-Host ""
-Get-NetAdapter | Where-Object { $_.Status -eq 'Up' } | ForEach-Object {
+Get-NetAdapter -Physical | Where-Object { $_.Status -eq 'Up' } | ForEach-Object {
     $n = $_.Name
     Write-Host " [NET] Processing: $n ($($_.InterfaceDescription))" -ForegroundColor Cyan
-    Set-NetAdapterAdvancedProperty -Name $n -RegistryKeyword '*InterruptModeration' -RegistryValue 0 -EA SilentlyContinue
-    Set-NetAdapterAdvancedProperty -Name $n -RegistryKeyword '*RSS' -RegistryValue 0 -EA SilentlyContinue
-    Disable-NetAdapterLso -Name $n -EA SilentlyContinue
-    Set-NetAdapterAdvancedProperty -Name $n -RegistryKeyword '*LsoV2IPv4' -RegistryValue 0 -EA SilentlyContinue
-    Set-NetAdapterAdvancedProperty -Name $n -RegistryKeyword '*LsoV2IPv6' -RegistryValue 0 -EA SilentlyContinue
-    Write-Host " [OK] Interrupt moderation OFF, RSS OFF, LSO OFF on $n" -ForegroundColor Green
+    foreach ($kw in @('*InterruptModeration','*RSS','*LsoV2IPv4','*LsoV2IPv6')) {
+        $before = Get-NetAdapterAdvancedProperty -Name $n -RegistryKeyword $kw -EA SilentlyContinue
+        if (-not $before) { Write-Host " [SKIP] $n does not have the $kw setting; Windows did not change it." -ForegroundColor Yellow; continue }
+        Set-NetAdapterAdvancedProperty -Name $n -RegistryKeyword $kw -RegistryValue 0 -EA SilentlyContinue
+        $after = Get-NetAdapterAdvancedProperty -Name $n -RegistryKeyword $kw -EA SilentlyContinue
+        if ($after -and ("$($after.RegistryValue)" -eq '0')) { Write-Host " [OK] $kw is off on $n (it was $($before.RegistryValue))" -ForegroundColor Green }
+        else { Write-Host " [FAIL] $kw could not be turned off on $n" -ForegroundColor Red }
+    }
 }
-Set-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile' -Name 'NetworkThrottlingIndex' -Value 0xFFFFFFFF -Type DWord -Force
-Write-Host " [OK] NetworkThrottlingIndex removed — no more 10% UDP throttle on game traffic" -ForegroundColor Green
-Set-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters' -Name 'TCPNoDelay' -Value 1 -Type DWord -Force
-Set-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters' -Name 'TcpAckFrequency' -Value 1 -Type DWord -Force
-Write-Host " [OK] TCP no-delay + immediate ACK enabled" -ForegroundColor Green
 Write-Host ""
-Write-Host " Network DPC fix applied. No reboot needed — takes effect immediately." -ForegroundColor Cyan
+Write-Host " Network DPC fix finished. To undo it, open the adapter's Advanced properties in Device Manager and set these options back to Enabled." -ForegroundColor Cyan
 Write-Host ""`,
   },
   // ── USB (universal) ─────────────────────────────────────────────────────────
@@ -378,8 +375,7 @@ Write-Host " [OK] MMCSS Pro Audio task: High scheduling — Realtek/Voicemeeter 
 # ── 3. SystemResponsiveness = 10 ──────────────────────────────────────────────
 $sp = 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile'
 Set-ItemProperty $sp 'SystemResponsiveness'    10          -Type DWord  -Force
-Set-ItemProperty $sp 'NetworkThrottlingIndex'  0xFFFFFFFF  -Type DWord  -Force
-Write-Host " [OK] SystemResponsiveness=10 — game + audio threads own 90% CPU; NetworkThrottling removed" -ForegroundColor Green
+Write-Host " [OK] SystemResponsiveness=10 — game + audio threads own 90% CPU" -ForegroundColor Green
 
 # ── 4. Disable Windows Audio Enhancements on ALL render endpoints ─────────────
 Write-Host ""

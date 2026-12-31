@@ -1,4 +1,5 @@
 import { buildLoggedCommandFix } from "./native-logged-command-fixes";
+import { buildRetiredCpuTweakCommand } from "./cpu-tweak-audit";
 import { buildSafeBackgroundDebloat } from "./safe-background-debloat";
 
 const LEGACY_DRIVER_KEYS = new Set([
@@ -69,8 +70,104 @@ if (-not $appxService -or $disabled.Count) {
 ${command}`;
 }
 
+/**
+ * Network audit (5.2.214). Turns standard network-driver settings off (registry value 0) on every
+ * active physical adapter. Each setting is looked up first, written without restarting the adapter,
+ * and read back. A driver that does not offer a setting is reported, never counted as success.
+ */
+function buildAdapterKeywordOffCommand(keywords: readonly string[], label: string): string {
+  const list = keywords.map(keyword => `'${keyword}'`).join(",");
+  return [
+    `$targets = @(${list})`,
+    String.raw`$adapters = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object Status -eq 'Up')`,
+    String.raw`if (-not $adapters.Count) { Write-Output '[SKIP] No active network adapter is available; nothing was changed.'; return }`,
+    String.raw`$verified = @()`,
+    String.raw`$missing = @()`,
+    String.raw`foreach ($adapter in $adapters) {`,
+    String.raw`  $properties = @(Get-NetAdapterAdvancedProperty -Name $adapter.Name -AllProperties -ErrorAction Ignore)`,
+    String.raw`  foreach ($keyword in $targets) {`,
+    String.raw`    $before = $properties | Where-Object { $_.RegistryKeyword -eq $keyword } | Select-Object -First 1`,
+    String.raw`    if (-not $before) { $missing += "$($adapter.Name) $keyword"; continue }`,
+    String.raw`    if ([string]$before.RegistryValue -ne '0') {`,
+    String.raw`      Set-NetAdapterAdvancedProperty -Name $adapter.Name -RegistryKeyword $keyword -RegistryValue 0 -NoRestart -ErrorAction Stop`,
+    String.raw`    }`,
+    String.raw`    $after = Get-NetAdapterAdvancedProperty -Name $adapter.Name -AllProperties -ErrorAction Stop | Where-Object { $_.RegistryKeyword -eq $keyword } | Select-Object -First 1`,
+    String.raw`    if (-not $after -or [string]$after.RegistryValue -ne '0') { throw "$keyword did not read back as off on $($adapter.Name)." }`,
+    String.raw`    $verified += "$($adapter.Name) $keyword"`,
+    String.raw`  }`,
+    String.raw`}`,
+    String.raw`if (-not $verified.Count) { Write-Output '[SKIP] This network adapter does not have this setting; Windows did not change it. No success was recorded.'; return }`,
+    String.raw`if ($missing.Count) { Write-Output "[INFO] Not offered by the driver: $($missing -join ', ')." }`,
+    `Write-Output "[OK] ${label} is off and read back on: $($verified -join ', '). Restart Windows to activate the driver setting."`,
+  ].join("\n");
+}
+
+/** Network audit (5.2.214). The checked receive-side scaling step: 4 queues, 2 if the driver refuses 4, read back. Same text as the NetRSSTuning command. */
+const VERIFIED_RSS_COMMAND = String.raw`$ErrorActionPreference = 'Continue'
+$adapters = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' })
+if (-not $adapters.Count) { Write-Host '[SKIP] No active network adapter was found; nothing was changed.' -ForegroundColor Yellow; return }
+$tuned = @(); $unsupported = @()
+foreach ($adapter in $adapters) {
+  $rss = Get-NetAdapterRss -Name $adapter.Name -ErrorAction SilentlyContinue
+  if (-not $rss) { $unsupported += $adapter.Name; continue }
+  try { Enable-NetAdapterRss -Name $adapter.Name -ErrorAction Stop } catch { }
+  $done = $false
+  foreach ($queues in @(4, 2)) {
+    try {
+      Set-NetAdapterRss -Name $adapter.Name -NumberOfReceiveQueues $queues -BaseProcessorNumber 0 -MaxProcessors $queues -ErrorAction Stop
+      $after = Get-NetAdapterRss -Name $adapter.Name -ErrorAction Stop
+      if ($after.Enabled -and [int]$after.NumberOfReceiveQueues -eq $queues) { $tuned += "$($adapter.Name)=$queues queues"; $done = $true; break }
+    } catch { }
+  }
+  if (-not $done) {
+    $now = Get-NetAdapterRss -Name $adapter.Name -ErrorAction SilentlyContinue
+    if ($now -and $now.Enabled -and [int]$now.NumberOfReceiveQueues -ge 2) { $tuned += "$($adapter.Name)=$($now.NumberOfReceiveQueues) queues (driver limit)" } else { $unsupported += $adapter.Name }
+  }
+}
+if ($tuned.Count -gt 0) { Write-Host "[Network] Receive-side scaling verified: $($tuned -join '; ')." -ForegroundColor Green; return }
+Write-Host "[SKIP] This network adapter does not have this setting: its driver does not allow adjusting receive queues ($($unsupported -join ', ')). Windows did not change it." -ForegroundColor Yellow`;
+
+/** Network audit (5.2.214). Laptop Wi-Fi: only settings the driver actually offers are changed, and each one is read back. */
+const WIFI_PERFORMANCE_COMMAND = String.raw`$wifi = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.Status -eq 'Up' -and ($_.NdisPhysicalMedium -eq 9 -or $_.InterfaceDescription -match 'Wi-?Fi|Wireless|802\.11') })
+if (-not $wifi.Count) { Write-Output '[SKIP] No connected Wi-Fi adapter was found; nothing was changed.'; return }
+$wanted = @(
+  @{ Name = 'Power Saving Mode'; Value = 'Maximum Performance' },
+  @{ Name = 'Roaming Aggressiveness'; Value = 'Lowest' }
+)
+$verified = @()
+$missing = @()
+foreach ($adapter in $wifi) {
+  $properties = @(Get-NetAdapterAdvancedProperty -Name $adapter.Name -ErrorAction Ignore)
+  foreach ($item in $wanted) {
+    $before = $properties | Where-Object { $_.DisplayName -eq $item.Name } | Select-Object -First 1
+    $target = $null
+    if ($before) { $target = @($before.ValidDisplayValues) | Where-Object { $_ -like "*$($item.Value)*" } | Select-Object -First 1 }
+    if (-not $before -or -not $target) { $missing += "$($adapter.Name): $($item.Name)"; continue }
+    if ([string]$before.DisplayValue -ne [string]$target) {
+      Set-NetAdapterAdvancedProperty -Name $adapter.Name -DisplayName $item.Name -DisplayValue $target -NoRestart -ErrorAction Stop
+    }
+    $after = Get-NetAdapterAdvancedProperty -Name $adapter.Name -DisplayName $item.Name -ErrorAction Stop | Select-Object -First 1
+    if ([string]$after.DisplayValue -ne [string]$target) { throw "$($item.Name) did not read back as $target on $($adapter.Name)." }
+    $verified += "$($adapter.Name): $($item.Name) = $target"
+  }
+}
+if (-not $verified.Count) { Write-Output '[SKIP] This network adapter does not have this setting; Windows did not change it. No success was recorded.'; return }
+if ($missing.Count) { Write-Output "[INFO] Not offered by the driver: $($missing -join '; ')." }
+Write-Output "[OK] Wi-Fi settings set and read back: $($verified -join '; '). Restart Windows to activate them."`;
+
 export function buildNativeBatchCommandFix(id: string, original: string): string | undefined {
+  // Retired CPU tweaks: one skip line, whatever the old command was.
+  const retiredCpuTweak = buildRetiredCpuTweakCommand(id);
+  if (retiredCpuTweak) return retiredCpuTweak;
+  if (id === "FiveMIntel14PcoreAffinity") {
+    return "Write-Output '[SKIP] Retired fixed Intel P-core affinity mask; CPU core topology varies by model. No affinity or registry setting was changed.'; return";
+  }
   if (id === "WinTitusServicesManual" || id === "ProcSvc_ApplyAll") return buildSafeBackgroundDebloat();
+  // Network audit (5.2.214): adapter settings are checked on the hardware, read back, and reported when the driver lacks them.
+  if (id === "NetRSSQueues" || id === "FiveMEnableRSS") return VERIFIED_RSS_COMMAND;
+  if (id === "NetInterruptModeration") return buildAdapterKeywordOffCommand(["*InterruptModeration"], "Interrupt moderation");
+  if (id === "NetAdapterPowerSave") return buildAdapterKeywordOffCommand(["*EEE", "*FlowControl"], "Energy Efficient Ethernet and flow control");
+  if (id === "Lap_Net_WiFiPerfMode") return WIFI_PERFORMANCE_COMMAND;
   const loggedFix = buildLoggedCommandFix(id, original);
   if (loggedFix !== undefined) return loggedFix;
   if (LEGACY_DRIVER_KEYS.has(id)) {
@@ -79,7 +176,7 @@ export function buildNativeBatchCommandFix(id: string, original: string): string
   if (id === "AmdCpuCapabilities") {
     return "Write-Output '[SKIP] This undocumented processor capability override is not a verified performance setting. No processor registry value was changed.'; return";
   }
-  if (id.startsWith("ProcSvc_") && id !== "ProcSvc_ApplyAll") {
+  if (id.startsWith("ProcSvc_") && id !== "ProcSvc_ApplyAll" && typeof original === "string") {
     const match = original.match(/(?:Get-Service|Stop-Service|Set-Service)(?:\s+-Name)?\s+['"]([^'"]+)['"]/);
     if (match) return servicesCommand([match[1]], "Manual");
   }
@@ -177,6 +274,7 @@ Write-Output '[OK] Power throttling policy disabled and verified. Restart Window
     return String.raw`$adapters = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object Status -eq 'Up')
 if (-not $adapters.Count) { Write-Output '[SKIP] No active network adapter is available; no LSO setting was changed.'; return }
 $verified = 0
+$restartRequired = $false
 $unsupported = @()
 foreach ($adapter in $adapters) {
   # Wi-Fi and some NIC drivers do not expose MSFT_NetAdapterLsoSettingData.
@@ -191,14 +289,55 @@ foreach ($adapter in $adapters) {
         $unsupported += $adapter.Name
         continue
       }
-      if ($_.Exception.Message -match '(?i)(?:system error|error)\s*50|request is not supported|not supported by (?:the )?(?:driver|adapter)') {
+      $failureText = "$($_.Exception.Message) $($_.FullyQualifiedErrorId) $($_.ErrorDetails.Message)"
+      if ($failureText -match '(?i)(?:system error|error)\s*50|request is not supported|not supported by (?:the )?(?:driver|adapter)|failed to set .*LSOV2IPv[46].*LSO') {
         if ($global:Error.Count) { $global:Error.RemoveAt(0) }
         $afterFailure = @(Get-NetAdapterLso -Name $adapter.Name -ErrorAction Ignore)
         if (-not $afterFailure.Count) { $unsupported += $adapter.Name; continue }
         if (-not $afterFailure[0].IPv4Enabled -and -not $afterFailure[0].IPv6Enabled) { $verified++; continue }
         if ($afterFailure[0].IPv4Enabled -eq $before[0].IPv4Enabled -and $afterFailure[0].IPv6Enabled -eq $before[0].IPv6Enabled) {
-          $unsupported += $adapter.Name
-          continue
+          # Some drivers reject the NetAdapter LSO CIM write (System Error 50)
+          # but expose the same settings as advanced driver properties. Update
+          # only protocols that are currently enabled, then verify the stored
+          # driver values before counting this adapter as configured.
+          $keywords = @()
+          if ($before[0].IPv4Enabled) { $keywords += '*LsoV2IPv4' }
+          if ($before[0].IPv6Enabled) { $keywords += '*LsoV2IPv6' }
+          $properties = @(Get-NetAdapterAdvancedProperty -Name $adapter.Name -AllProperties -ErrorAction Stop)
+          $selected = @($keywords | ForEach-Object {
+            $keyword = $_
+            $properties | Where-Object { $_.RegistryKeyword -eq $keyword } | Select-Object -First 1
+          })
+          if ($selected.Count -ne $keywords.Count) {
+            $unsupported += $adapter.Name
+            continue
+          }
+          $originalValues = @{}
+          foreach ($property in $selected) { $originalValues[$property.RegistryKeyword] = [string]$property.RegistryValue }
+          try {
+            foreach ($keyword in $keywords) {
+              if ($originalValues[$keyword] -ne '0') {
+                Set-NetAdapterAdvancedProperty -Name $adapter.Name -RegistryKeyword $keyword -RegistryValue 0 -NoRestart -ErrorAction Stop
+              }
+            }
+            $readback = @(Get-NetAdapterAdvancedProperty -Name $adapter.Name -AllProperties -ErrorAction Stop)
+            foreach ($keyword in $keywords) {
+              $configured = $readback | Where-Object { $_.RegistryKeyword -eq $keyword } | Select-Object -First 1
+              if (-not $configured -or [string]$configured.RegistryValue -ne '0') {
+                throw "Driver property $keyword did not read back as disabled."
+              }
+            }
+            $verified++
+            $restartRequired = $true
+            continue
+          } catch {
+            foreach ($keyword in $keywords) {
+              if ($originalValues.ContainsKey($keyword)) {
+                Set-NetAdapterAdvancedProperty -Name $adapter.Name -RegistryKeyword $keyword -RegistryValue $originalValues[$keyword] -NoRestart -ErrorAction SilentlyContinue
+              }
+            }
+            throw "Windows rejected native LSO control on $($adapter.Name), and its driver-property fallback failed: $($_.Exception.Message)"
+          }
         }
         throw "Windows partially changed LSO on $($adapter.Name) before reporting that the setting is unsupported. Current settings were not counted as successful."
       }
@@ -212,7 +351,11 @@ foreach ($adapter in $adapters) {
 }
 if (-not $verified) { Write-Output '[SKIP] This network adapter does not have this setting; Windows did not change it. No success was recorded.'; return }
 if ($unsupported.Count) { Write-Output "[INFO] LSO is not exposed by: $($unsupported -join ', ')." }
-Write-Output "[OK] LSO is disabled and verified on $verified active physical adapter(s), without restarting them. Restart Windows after this batch to activate it."`;
+if ($restartRequired) {
+  Write-Output "[OK] LSO driver properties are disabled and verified on $verified active physical adapter(s). Restart Windows to activate the driver settings."
+} else {
+  Write-Output "[OK] LSO is disabled and verified on $verified active physical adapter(s). Restart Windows after this batch to activate it."
+}`;
   }
   if (id === "NetTCPAutotuneAggressive") {
     return String.raw`$before = Get-NetTCPSetting -SettingName Internet -ErrorAction Stop
@@ -228,10 +371,6 @@ $after = Get-NetTCPSetting -SettingName Internet -ErrorAction Stop
 if ($after.CongestionProvider -ne 'CTCP' -or $after.AutoTuningLevelLocal -ne 'Experimental') { throw 'TCP configuration did not read back as CTCP / Experimental.' }
 Write-Output '[OK] TCP Experimental autotuning and CTCP Internet-template configuration verified.'`;
   }
-  if (id === "FortniteAffinityPhysical") {
-    return original.replace(/-EA SilentlyContinue/g, "-EA Ignore")
-      .replace(/\[Fortnite\] Launch Fortnite first/g, "[SKIP] Launch Fortnite first");
-  }
   if (id === "DiscordClearCache") {
     return String.raw`if (Get-Process -Name Discord -ErrorAction Ignore) { Write-Output '[SKIP] Close Discord before clearing its cache; no cache files were removed.'; return }
 $dirs = @("$env:APPDATA\discord\Cache","$env:APPDATA\discord\Code Cache","$env:APPDATA\discord\GPUCache","$env:APPDATA\discord\blob_storage")
@@ -244,11 +383,6 @@ foreach ($dir in $dirs) {
 }
 if (-not $found) { Write-Output '[SKIP] No Discord cache folders are installed.'; return }
 Write-Output '[OK] Discord cache folders cleared and verified.'`;
-  }
-  if (id === "FiveMi5CoreAffinity") {
-    return String.raw`$cpu = (Get-CimInstance Win32_Processor -ErrorAction Stop | Select-Object -First 1).Name
-if ($cpu -notmatch '(?i)Intel.*i5-') { Write-Output '[SKIP] This Intel i5 affinity action does not apply to this CPU.'; return }
-` + original;
   }
   if (id === "FiveM5060LowLatency") {
     return String.raw`$gpus = @(Get-CimInstance Win32_VideoController -ErrorAction Stop)

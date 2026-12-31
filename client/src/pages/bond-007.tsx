@@ -35,14 +35,13 @@ const BOND007_RECOMMENDED = [
   "CodDisableHAGS",
   "CodMemPriority",
   "CodMMCSS",
-  "Cod3500PowerPlan",
 ];
 
 const SECTION_RECOMMENDED: Record<string, string[]> = {
   pack:    ["game_007firstlight"],
   shaders: ["CodPagefileOptimize", "CodDisableHAGS", "CodTdrDelay"],
   nvidia:  ["Cod1650LowLatency", "NvidiaD3DOptimize", "NvidiaPCIeGen3Force"],
-  cpu:     ["Cod3500PowerPlan", "CodMMCSS", "CodMemPriority", "CodFramePacing"],
+  cpu:     ["CodMMCSS", "CodMemPriority", "CodFramePacing"],
 };
 
 function SectionHeader({ title, sectionKey, tweaks, setTweak, smartRecIds }: {
@@ -163,7 +162,7 @@ export default function Bond007() {
             tweakIds={ALL_007_IDS}
             recommendedIds={BOND007_RECOMMENDED}
             label="007: First Light"
-            context="Tweaks patch UE5 Engine.ini (motion blur, Lumen, virtual shadows, volumetric fog, RT off, 2GB streaming pool), set IFEO process priority for all known exe names, add Defender exclusion, tune MMCSS, extend TDR timeout, and set 512KB network buffers. Run the .bat as Administrator. Launch the game once before running if Engine.ini paths haven't been created yet."
+            context="Tweaks patch UE5 Engine.ini (motion blur, Lumen, virtual shadows, volumetric fog, RT off, 2GB streaming pool), set IFEO process priority for all known exe names, add Defender exclusion, tune MMCSS, and extend TDR timeout. Run the .bat as Administrator. Launch the game once before running if Engine.ini paths haven't been created yet."
             tips={[
               "Run the Full Pack first — it auto-detects your install path across Steam/Epic/EA and patches Engine.ini in one shot.",
               "If the game hasn't been launched yet, Engine.ini won't exist — run the pack after your first launch.",
@@ -182,14 +181,14 @@ export default function Bond007() {
               <div className="mb-3 flex items-start gap-2 bg-zinc-800/30 border border-zinc-700/30 rounded-lg px-3 py-2">
                 <Info className="w-3.5 h-3.5 text-zinc-400 mt-0.5 shrink-0" />
                 <p className="text-[11px] text-zinc-400">
-                  Auto-detects your 007: First Light install. Patches <span className="text-zinc-200 font-semibold">Engine.ini</span> to disable Lumen, Virtual Shadow Maps, Volumetric Fog, Ray Tracing, and cap the streaming pool to 2GB. Also sets <span className="text-zinc-200 font-semibold">process priority</span>, Defender exclusion, MMCSS, TDR delay, and 512KB network buffers in one script.
+                  Auto-detects your 007: First Light install. Patches <span className="text-zinc-200 font-semibold">Engine.ini</span> to disable Lumen, Virtual Shadow Maps, Volumetric Fog, Ray Tracing, and cap the streaming pool to 2GB. Also sets <span className="text-zinc-200 font-semibold">process priority</span>, Defender exclusion, MMCSS, and TDR delay in one script.
                 </p>
               </div>
               <div className="space-y-5">
                 <TweakRow
                   id="game_007firstlight"
                   title="007: First Light — Full Optimization Pack"
-                  description={`Detects install at all common Steam/Epic/EA paths. Applies all at once:\n\n• IFEO process priority (Above Normal / High based on CPU cores), IO=High, GPU=8, energy throttle OFF, foreground boost ON — for all known exe names (007FirstLight.exe, 007FirstLight-Win64-Shipping.exe, ProjectBond.exe)\n• Windows Defender exclusion on the install folder (faster load times, no mid-game scan hitches)\n• Game Mode enabled + Xbox DVR disabled\n• MMCSS: Priority=6, GPU=8, High scheduling category, SystemResponsiveness=10\n• TDR delay extended to 8s — prevents GPU timeout crash during UE5 shader compilation on new areas\n• Network buffers: AFD 512KB send/receive\n• Engine.ini patches: Lumen OFF, Virtual Shadow Maps OFF, Volumetric Fog OFF, Ray Tracing OFF, Motion Blur OFF, Lens Flare OFF, SSR quality=1, Shadow max res=1024, Streaming pool=2048MB, TAA mode, mouse smoothing OFF\n\n⚠️ Launch 007: First Light at least once before running — UE5 creates the config folder on first boot.`}
+                  description={`Detects install at all common Steam/Epic/EA paths. Applies all at once:\n\n• IFEO process priority (Above Normal / High based on CPU cores), IO=High, GPU=8, energy throttle OFF, foreground boost ON — for all known exe names (007FirstLight.exe, 007FirstLight-Win64-Shipping.exe, ProjectBond.exe)\n• Windows Defender exclusion on the install folder (faster load times, no mid-game scan hitches)\n• Game Mode enabled + Xbox DVR disabled\n• MMCSS: Priority=6, GPU=8, High scheduling category, SystemResponsiveness=10\n• TDR delay extended to 8s — prevents GPU timeout crash during UE5 shader compilation on new areas\n• Engine.ini patches: Lumen OFF, Virtual Shadow Maps OFF, Volumetric Fog OFF, Ray Tracing OFF, Motion Blur OFF, Lens Flare OFF, SSR quality=1, Shadow max res=1024, Streaming pool=2048MB, TAA mode, mouse smoothing OFF\n\n⚠️ Launch 007: First Light at least once before running — UE5 creates the config folder on first boot.`}
                   badge="FULL PACK"
                   impact="HIGH"
                   checked={tweaks["game_007firstlight"] || false}
@@ -301,12 +300,9 @@ export default function Bond007() {
                 {([
                   {
                     id: "Cod3500PowerPlan",
-                    title: isAmdCpu ? "Switch to High Performance Power Plan (AMD Ryzen)" : "Switch to High Performance Power Plan",
-                    desc: isAmdCpu
-                      ? "Ryzen 5 3500 defaults to Balanced plan — this throttles clock speed and core response time. High Performance locks the multiplier at max boost, eliminating the 10-30ms clock recovery delay when UE5 suddenly demands a CPU burst for streaming or physics. Single biggest CPU fix for UE5 games on Ryzen."
-                      : "High Performance plan eliminates Windows' power-state recovery delay — the CPU stays at max clock. Reduces UE5 streaming hitches caused by clock ramp-up latency on any CPU.",
-                    badge: isAmdCpu ? "RYZEN FIX" : "RECOMMENDED",
-                    impact: "HIGH" as const,
+                    title: "Minimum and Maximum Processor State = 100%",
+                    desc: "Sets minimum and maximum processor state to 100% in the active power plan and checks both values. It does not switch the power plan and does not raise boost clocks; on Ryzen, Precision Boost decides the clock speed. No FPS gain has been measured for it, so it is never recommended automatically. Undo puts back the values this PC had before.",
+                    badge: "MANUAL",
                   },
                   {
                     id: "CodMMCSS",

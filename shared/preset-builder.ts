@@ -9,6 +9,10 @@
 // `buildSafePreset` enforces V2.1 rules in one place.
 
 import { MANUAL_ONLY_TWEAK_IDS } from "./manual-only-tweak-ids";
+import {
+  CORE_PARKING_SENSITIVE_TWEAK_IDS, CORE_PARKING_SETUP_REASON, RETIRED_CPU_TWEAK_REASONS,
+  intelCoreGenerationFromName, usesWindowsCoreParkingForGames,
+} from "./cpu-topology";
 import { validationActionCompatible } from "./pro-validation-actions";
 export { MANUAL_ONLY_TWEAK_IDS } from "./manual-only-tweak-ids";
 
@@ -182,6 +186,13 @@ const LOW_RAM_KEEP_COMPRESSION_BLOCKED: ReadonlySet<string> = new Set([
 export function isHardwareCompatible(id: string, hw: PresetHardware): { ok: boolean; reason?: string } {
   const validation = validationActionCompatible(id, hw);
   if (validation) return validation;
+  // Retired by the CPU audit: the Windows script always skips, so the toggle
+  // is never offered, recommended or put in a preset on any hardware.
+  const retiredCpuReason = RETIRED_CPU_TWEAK_REASONS[id];
+  if (retiredCpuReason) return { ok: false, reason: retiredCpuReason };
+  if (CORE_PARKING_SENSITIVE_TWEAK_IDS.has(id) && hw.cpuBrand === "amd" && usesWindowsCoreParkingForGames(hw.cpuLabel)) {
+    return { ok: false, reason: CORE_PARKING_SETUP_REASON };
+  }
   const isNvidiaTweak = startsWithAny(id, NVIDIA_PREFIXES);
   const isAmdCpuTweak = id.startsWith("AmdCpu");
   const isAmdDgpuTweak = startsWithAny(id, AMD_DGPU_PREFIXES) && !startsWithAny(id, AMD_IGPU_PREFIXES) && !isAmdCpuTweak;
@@ -213,10 +224,12 @@ export function isHardwareCompatible(id: string, hw: PresetHardware): { ok: bool
   if (id.startsWith("FiveM5600") && (hw.cpuBrand !== "amd" || !/\bryzen\s+5\s+5600(?:x|g|u|h)?\b/i.test(cpu))) {
     return { ok: false, reason: "Ryzen 5 5600 tweak skipped — matching CPU was not detected" };
   }
-  // The P-core mask 0xFFF (threads 0-11) is only right for 6 P-core chips: every i5-14xxx.
-  // i7/i9 14th gen have 8 P-cores (threads 0-15), so they must not get this mask.
-  if (id.startsWith("FiveMIntel14") && (hw.cpuBrand !== "intel" || !/\b(?:core\s+)?i5-?14\d{3}[a-z]{0,2}\b/i.test(cpu))) {
-    return { ok: false, reason: "Intel i5 14th-gen tweak skipped — a matching i5-14xxx CPU was not detected" };
+  if (id === "FiveMIntel14PcoreAffinity") {
+    return { ok: false, reason: "Retired fixed P-core affinity mask — no fixed CPU topology is assumed" };
+  }
+  // The generation field is optional; a scanned or hand-built record may carry only the processor name.
+  if (id === "FiveMIntel14PowerPlan" && (hw.cpuBrand !== "intel" || (hw.cpuGeneration || intelCoreGenerationFromName(hw.cpuLabel) || 0) < 12)) {
+    return { ok: false, reason: "Intel hybrid power-plan tweak skipped — an Intel 12th-gen or newer CPU was not detected" };
   }
 
   const gtxFamily = nvidiaGtxFamily(hw);
@@ -313,25 +326,20 @@ export function isHardwareCompatible(id: string, hw: PresetHardware): { ok: bool
  */
 const UNIVERSAL_CORE: string[] = [
   "Win32PrioritySeparation", "SetResponsiveness", "GameModeTweaks",
-  "DisableHungAppDetection", "NetworkThrottling", "ActiveAdapterTcpLatency",
-  "SetDNSPriority", "DisableNDU", "EnableTCPAutoTuning",
-  "OptimizeTCP", "DisablePowerThrottling", "DisablePowerThrottlingAdv",
+  "DisableHungAppDetection", "ActiveAdapterTcpLatency",
+  "DisablePowerThrottling", "DisablePowerThrottlingAdv",
   "DisableXboxGameBar", "DisableGameDVR", "DisableAnimations",
   "SysVisualBestPerf", "SysHibernateOff", "DisableFastStartup",
   "DisableWindowsError", "SetHighPerformancePlan", "DisableUSBSuspend",
   "DisableCoreParking", "DisableDynamicTick", "OptimizeRAMUsage",
   "MemTrimStandbyList", "MemTrimOnMinimize",
-  "NetDNSCloudflare", "NetDisableQoS", "NetInterruptModeration",
-  "NetRSSQueues", "NetAdapterPowerSave",
+  "NetDNSCloudflare", "NetInterruptModeration",
   "ProcGPUSchedulerHigh", "PrivacyTelemetry", "PrivacyAdvertisingID",
   "DisablePointerPrecision", "DisableAutoUpdate",
 ];
 
 /** Extra network tweaks — safe for any gaming PC */
 const NET_EXTRA: string[] = [
-  "NetMTUAutotune", "NetTCPAutotuneAggressive", "NetRSSTuning",
-  "NetDisableLargeSendOffload", "NetTCPChimneyOffload",
-  "ProcNUMAAware", "ProcAffinityFPS",
 ];
 
 /** Extra memory tweaks — safe for any gaming PC */
@@ -344,7 +352,7 @@ const MEMORY_EXTRA: string[] = [
 
 /** Registry / system tuning — safe for any gaming PC */
 const REGISTRY_SYSTEM: string[] = [
-  "RegistryNTFSOptimize", "RegistryIOPageLock", "RegistryDPCLatency",
+  "RegistryNTFSOptimize", "RegistryIOPageLock",
   "RegistryLargePageHeap",
 ];
 
@@ -403,10 +411,11 @@ const PROCESS_EXTRA: string[] = [
   "ProcessAutoKillHung",
 ];
 
-/** CPU game priority tweaks — IFEO-based for common launchers */
+/** CPU game priority tweaks — IFEO-based for common launchers.
+ * Boost mode and minimum processor state are manual options only: neither has
+ * a measured FPS gain, so no preset adds them. */
 const CPU_GAME_IFEO: string[] = [
   "CpuFortniteIFEO", "CpuCodIFEO", "CpuGenericGameIFEO",
-  "CpuBoostModeAggressive", "CpuIdleMin100",
 ];
 
 /** Conservative FiveM tweaks safe for any GPU/CPU.
@@ -421,15 +430,9 @@ const FIVEM_UNIVERSAL: string[] = [
   "FiveMReduceNPCDensity", "FiveMReduceShadowQuality",
 ];
 
-/** FiveM Ryzen CPU affinity tweaks — AMD only */
-const FIVEM_RYZEN_AFFINITY: string[] = [
-  "FiveM3500CoreAffinity",
-  "FiveM5600CoreAffinity",
-];
-
-/** FiveM Intel 12th–14th gen hybrid CPU tweaks (P-core affinity + Ultra perf plan) */
-const FIVEM_INTEL_12_14: string[] = [
-  "FiveMIntel14PcoreAffinity",
+/** FiveM Intel hybrid CPU tweak; fixed affinity masks are excluded across SKUs. */
+const FIVEM_INTEL_HYBRID: string[] = [
+  "FiveMIntel14PowerPlan",
 ];
 
 /** FiveM tweaks that require NVIDIA */
@@ -442,8 +445,8 @@ const FIVEM_NVIDIA: string[] = [
 const FORTNITE_TWEAKS: string[] = [
   "FortniteHighPriority", "FortniteUncapLobbyFPS", "FortniteUncapGameFPS",
   "FortniteDisableVSync", "FortniteEngineStreaming", "FortniteDisableMotionBlur",
-  "FortniteNetworkBuffer", "FortniteLowShadows", "FortniteDisableLumen",
-  "FortniteForceDirectX12", "FortniteDisableRecording", "FortniteAffinityPhysical",
+  "FortniteLowShadows", "FortniteDisableLumen",
+  "FortniteForceDirectX12", "FortniteDisableRecording",
   "FortniteInputLatency", "FortniteGameMode", "FortniteDisableThrottling",
 ];
 
@@ -452,14 +455,14 @@ const RUST_TWEAKS: string[] = [
   "RustHighPriority", "RustDisableThrottling", "RustGameMode",
   "RustFPSUncap", "RustDisableVSync", "RustLowShadows",
   "RustDisableBloom", "RustDisableMotionBlur", "RustWaterOff",
-  "RustGrassShadowOff", "RustNetworkBuffer", "RustOcclusionOff",
+  "RustGrassShadowOff", "RustOcclusionOff",
 ];
 
 /** Roblox performance pack */
 const ROBLOX_TWEAKS: string[] = [
   "RobloxHighPriority", "RobloxDisableThrottling", "RobloxGameMode",
   "RobloxFPSUnlock", "RobloxDisablePostFX", "RobloxReduceLightUpdates",
-  "RobloxNetworkBuffer", "RobloxDisableSSAO", "RobloxNagleOff",
+  "RobloxDisableSSAO",
 ];
 
 /** Game detection packs — auto-detect install path and apply targeted tweaks */
@@ -512,7 +515,7 @@ const WINTITUS_TWEAKS: string[] = [
   "WinTitusHibernation", "WinTitusIPv4Prefer", "WinTitusNotifTray",
   "WinTitusPosh7Telemetry", "WinTitusServicesManual",
   "WinTitusShowExtensions", "WinTitusShowHidden", "WinTitusStorageSense",
-  "WinTitusTeredo", "WinTitusWPBT", "WinTitusXboxComponents",
+  "WinTitusWPBT", "WinTitusXboxComponents",
   "WinTitusAdobeBlock", "WinTitusClassicMenu", "WinTitusEdgeRemove",
   "WinTitusRazerBlock",
 ];
@@ -550,7 +553,7 @@ const FORTNITE_EXTRA: string[] = [
 
 /** Rust extra tweaks */
 const RUST_EXTRA: string[] = [
-  "RustDisableAniso", "RustNagleOff",
+  "RustDisableAniso",
 ];
 
 /** AMD GPU driver reapply tweaks (FRTC, texture filter, surface format, tess) */
@@ -583,14 +586,8 @@ const INTEL_ARROW_TWEAKS: string[] = [
 /** Intel laptop CPU tweaks */
 const LAPTOP_INTEL: string[] = [
   "Lap_Intel_DisableTurboLimits", "Lap_Intel_DisableSpeedShift",
-  "Lap_Net_DisableAutoTuning", "Lap_TimerResolution",
+  "Lap_TimerResolution",
   "Lap_DisableHAGS",
-];
-
-/** Zen 5 CPU specific tweaks */
-const ZEN5_TWEAKS: string[] = [
-  "Zen5CurveOptimizer", "Zen5PBOScalarLock",
-  "Zen5SMTSchedulerHint", "Zen5AGESACStatePolicy", "Zen5X3DCachePin",
 ];
 
 /** NVIDIA frame limit / driver reapply options (all variants) */
@@ -639,8 +636,6 @@ const AMD_DGPU_CORE: string[] = [
   "AmdAntiLagPlus", "AmdFluidMotionFrames", "AmdResizableBAR",
   "AmdRadeonBoost", "AmdEnhancedSync", "AmdDisableHDMIAudio",
   "AmdDisableReLive", "AmdD3DOptimize", "AmdPCIeOptimize",
-  "AmdCpuCoalescingOff", "AmdCpuPowerPinMax", "AmdCpuCStatePolicy",
-  "AmdCpuCapabilities", "AmdCpuSchedulerHint",
 ];
 
 const AMD_IGPU_CORE: string[] = [
@@ -648,7 +643,7 @@ const AMD_IGPU_CORE: string[] = [
   "IGpu_ForcePerformancePower", "IGpu_AmdAntiLag", "IGpu_SharedMemoryHint",
   "IGpu_DisableMPO", "IGpu_AmdTdrLevel",
   "IGpu_MaxProcessorState", "IGpu_DisableCoreParking", "IGpu_GameModeOn",
-  "IGpu_NetworkThrottling", "IGpu_DisableHAGSForIGpu",
+  "IGpu_DisableHAGSForIGpu",
   "IGpu_AmdDisableHDCP", "IGpu_AmdVegaAudioOff",
 ];
 
@@ -664,7 +659,6 @@ const LAPTOP_CORE: string[] = [
   "Lap_MaxProcessorStateAC", "Lap_USBPowerSave", "Lap_WifiPerfMode",
   "Lap_DisablePowerThrottling", "Lap_DisableHibernate",
   "Lap_DisableTurboOnBattery", "Lap_DisableAdaptiveBrightness",
-  "Lap_Net_DisableNagle", "Lap_Net_DisableThrottle", "Lap_Net_OptimizeDNS",
   "Lap_Net_DisableUSBSelSuspend", "Lap_Net_WiFiPerfMode",
   "Lap_DisableXboxGameBar", "Lap_DisableFullscreenOpt",
   "Lap_DisableMPO", "Lap_VisualPerformance",
@@ -689,16 +683,16 @@ const WIN11_CORE: string[] = [
   "Win11AdsInStart", "Win11OneDriveBackup", "Win11StartRecommended",
   "Win11EdgeSidebar", "Win11ChatIcon", "Win11NotepadAI",
   "Win11Snap", "Win11TPMAlert",
-  "Win11ParkingCoreOverride", "Win11ProcessorIdleMin",
+  // Win11ProcessorIdleMin is left out: its script only skips (not a supported Windows setting).
+  "Win11ParkingCoreOverride",
 ];
 
 /** COD / Warzone tweaks — universal (no GPU prefix); safe to include for any gaming PC */
 const COD_UNIVERSAL: string[] = [
   "CodHighPriority", "CodGameMode",
-  "CodPagefileOptimize", "CodDisableHAGS", "CodNetworkBuffer",
-  "CodDisableLSO", "CodTCPOptimize",
+  "CodPagefileOptimize", "CodDisableHAGS",
   "CodDisableTelemetry", "CodTdrDelay",
-  "CodQoSPolicy", "CodFramePacing", "CodMemPriority",
+  "CodFramePacing", "CodMemPriority",
 ];
 /** COD tweaks that only apply on NVIDIA hardware */
 const COD_NVIDIA: string[] = ["Cod1650LowLatency"];
@@ -843,23 +837,17 @@ export function buildSafePreset(
     reasons.push("GPU vendor unknown — vendor-specific tweaks skipped, safe defaults only");
   }
 
-  // AMD CPU — Ryzen FiveM affinity tweaks (3500/5600 core-count specific)
-  if (hw.cpuBrand === "amd") {
-    FIVEM_RYZEN_AFFINITY.forEach(id => candidates.add(id));
-    reasons.push("AMD Ryzen CPU — FiveM Ryzen core affinity + performance plan tweaks added");
+  // AMD CPU: no core pinning and no Ryzen-only registry switches are added.
+  // Windows and the chipset driver place game threads; Precision Boost picks
+  // the clock speed.
+  if (hw.cpuBrand === "amd" && usesWindowsCoreParkingForGames(hw.cpuLabel)) {
+    reasons.push(`${hw.cpuLabel} — the power plan and core parking tweaks are left out because AMD's setup for this processor relies on the Balanced plan and Windows core parking in games`);
   }
 
-  // Intel 12th–14th gen hybrid CPU — P-core affinity + Ultra Performance plan for FiveM
+  // Intel 12th–14th gen hybrid CPU — power plan only; no fixed P-core mask.
   if (hw.cpuBrand === "intel" && hw.cpuGeneration && hw.cpuGeneration >= 12) {
-    FIVEM_INTEL_12_14.forEach(id => candidates.add(id));
-    reasons.push(`Intel ${hw.cpuGeneration}th gen hybrid CPU detected — FiveM P-core affinity + Ultra Performance plan added`);
-  }
-
-  // Zen 5 CPU extras — Ryzen 9000 series only (e.g. 9600X, 9700X, 9950X)
-  // Do NOT match "Ryzen 5 3500" — require explicit 9xxx model number after tier digit
-  if (hw.cpuBrand === "amd" && !!hw.cpuLabel && /ryzen\s+[579]\s+9[0-9]{3}[a-z]*\b/i.test(hw.cpuLabel)) {
-    ZEN5_TWEAKS.forEach(id => candidates.add(id));
-    reasons.push(`Zen 5 CPU detected (${hw.cpuLabel}) — Curve Optimizer, PBO scalar lock, SMT scheduler hint, AGESA C-State, X3D cache pin`);
+    FIVEM_INTEL_HYBRID.forEach(id => candidates.add(id));
+    reasons.push(`Intel ${hw.cpuGeneration}th gen hybrid CPU detected — FiveM power plan added; fixed affinity masks are excluded because core topology varies by SKU`);
   }
 
   if (hw.isLaptop) {
@@ -1061,11 +1049,8 @@ export function hardwareFromRig(rig: {
     || (gpuVendor === "amd" && /\brx\s*\d{3,4}/i.test(rig.gpu));
 
   // Intel Core generation from the model number (i5-14400F → 14, i7-9700K → 9).
-  // Needed for the Intel 12th–14th gen hybrid-CPU tweaks in buildSafePreset.
-  const intelModel = cpuBrand === "intel" ? /\bi[3579]-?(\d{4,5})[a-z]{0,2}\b/i.exec(rig.cpu) : null;
-  const cpuGeneration = intelModel
-    ? Number(intelModel[1].length === 5 ? intelModel[1].slice(0, 2) : intelModel[1].slice(0, 1))
-    : undefined;
+  // Needed for the Intel 12th–14th gen hybrid-CPU rules.
+  const cpuGeneration = cpuBrand === "intel" ? intelCoreGenerationFromName(rig.cpu) : undefined;
 
   return {
     gpuVendor,
@@ -1074,7 +1059,8 @@ export function hardwareFromRig(rig: {
     cpuLabel: rig.cpu,
     cpuGeneration,
     osBuild: rig.osBuild ?? undefined,
-    cpuCores: rig.cpuCores ?? rig.cpuThreads ?? undefined,
+    // PresetHardware.cpuCores is the thread count; cores are only the fallback.
+    cpuCores: rig.cpuThreads ?? rig.cpuCores ?? undefined,
     ramGB: rig.ramGb ?? undefined,
     osVersion,
     isLaptop,

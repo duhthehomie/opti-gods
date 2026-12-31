@@ -124,27 +124,24 @@ export default function CpuPage() {
   ];
 
   const POWER_TWEAKS: TweakDef[] = [
-    { id: "SetHighPerformancePlan",      title: "Activate Ultimate Performance Power Plan", desc: "Unlocks and applies the hidden Ultimate Performance plan (powercfg -duplicatescheme). Eliminates ALL power-saving frequency scaling — CPU runs at full speed 100% of the time.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
-    { id: "DisableCoreParking",          title: "Disable CPU Core Parking", desc: "Forces all cores to stay active via PowerSettings registry path and powercfg. Parked cores take 1–3ms to wake — this eliminates that latency spike when your game suddenly needs all cores.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
-    { id: "CpuBoostModeAggressive",      title: "Processor Performance Boost Mode = Aggressive", desc: "Sets the Processor Performance Boost Mode powercfg GUID to 2 (Aggressive). CPU ramps to maximum boost frequency instantly on any load spike — eliminates the frequency-ramp delay that causes frame drops at the start of firefights.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
+    { id: "SetHighPerformancePlan",      title: "Activate the Opti Gods Power Plan", desc: "Creates the Opti Gods Power Plan from the Windows Ultimate Performance plan (or from your current plan when Windows does not offer that one) and makes it the active plan. The Windows app also sets four processor speed-up and slow-down settings in it and turns USB 3 link power saving off. No voltage, boost limit or core pinning setting is changed. Undo switches back to the Balanced plan.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
+    { id: "DisableCoreParking",          title: "Disable CPU Core Parking", desc: "Sets the minimum number of unparked cores to 100% in the active power plan and checks the value, so Windows keeps every core awake instead of parking idle ones. Held back on the six Ryzen 9 chips that rely on Windows core parking in games. Undo puts the Windows default back.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
+    { id: "CpuBoostModeAggressive",      title: "Processor Performance Boost Mode = Aggressive", desc: "Sets the Windows 'Processor performance boost mode' setting to Aggressive (value 2) in the active power plan. It does not raise the clock speeds the processor can reach. No FPS gain has been measured for it, so it is never recommended automatically. Undo puts back the value this PC had before.", badge: "MANUAL" },
     { id: "CpuEppPerformance",            title: "CPU Energy Performance Preference = Performance", desc: "Sets Energy Performance Preference to 0 in the active power plan so Intel and AMD CPUs favour speed over saving power. Skipped automatically if Windows does not expose it on this PC. Undo restores your previous value.", impact: "MED" },
     { id: "CpuFastRampUp",                title: "CPU Ramps to Full Speed on First Busy Moment", desc: "Performance-increase threshold 10% and increase time of one interval, so the CPU jumps to full speed sooner under game load. Undo restores your previous values.", impact: "MED" },
     { id: "CpuActiveCooling",             title: "System Cooling Policy = Active", desc: "Fan speeds up before the CPU throttles. Needs a controllable CPU fan; skipped if Windows does not expose it. Undo restores your previous value.", impact: "LOW" },
-    { id: "CpuIdleMin100",               title: "Minimum Processor State = 100% (No C-States)", desc: "Forces CPU minimum state to 100% via powercfg — prevents the processor from ever downclocking. On Ryzen 5 3500 this eliminates the 1–2ms frequency wake-up latency. Pairs with Ultimate Performance plan.", impact: "MED" },
+    { id: "CpuIdleMin100",               title: "Minimum Processor State = 100%", desc: "Sets Minimum Processor State to 100% in the active power plan, so Windows stops asking for a lower clock speed on light load. It does not switch idle states (C-states) off and does not make boost clocks faster; on Ryzen, Precision Boost still decides the clock speed. Idle power use and heat can go up. No FPS gain has been measured for it. Undo puts back the value this PC had before.", badge: "MANUAL" },
     { id: "DisableDynamicTick",          title: "Disable Dynamic Tick (bcdedit)", desc: "Forces constant timer interrupt regardless of idle — reduces scheduler jitter at the cost of ~0.5% idle power. Complements SetTimerResolution.", impact: "MED" },
     { id: "DisablePowerThrottlingAdv",   title: "Disable Power Throttling (Advanced Registry Path)", desc: "Sets PowerThrottlingOff=1 via the specific GUID key path in PowerSettings — disables CPU power throttling at the driver level, not just the policy level.", badge: "NEW", impact: "MED" },
     { id: "DisableUSBSuspend",           title: "Disable USB Selective Suspend", desc: "Prevents Windows from sleeping USB ports mid-session. Eliminates controller input stutter and headset audio glitches caused by USB port power transitions.", impact: "MED", recommended: true },
-    { id: "Win11ParkingCoreOverride",    title: "Core Parking Override: MinCores = 100% (Win 11)", desc: "Sets CPMINCORES to 100% via powercfg on Windows 11 — a separate Win11-only power plane that also controls core parking above the registry path.", badge: "WIN11", impact: "MED" },
-    { id: "Win11ProcessorIdleMin",       title: "Processor Idle: C0 Only (No Deep Sleep, Win 11)", desc: "Sets IDLEDISABLE=1 and PROCIDLEMIN=100 via powercfg — restricts the CPU to C0 idle state on Win11. Prevents C6/C7 transitions that add 2–5ms wake latency during frame bursts.", badge: "WIN11", impact: "MED" },
+    { id: "Win11ParkingCoreOverride",    title: "Core Parking: Keep All Cores Unparked (same step)", desc: "Runs the same step as Disable CPU Core Parking: minimum unparked cores = 100% in the active power plan. There is no separate Windows 11 setting, so turning on either one is enough.", badge: "WIN11" },
   ];
 
   const GAME_IFEO_TWEAKS: TweakDef[] = [
-    { id: "FiveMFullPerfStack",    title: "FiveM / GTA V — Full IFEO Priority Stack", desc: "Applies CpuPriorityClass=3 (AboveNormal), CpuPriorityBoost, DisableEnergyThrottling, ForceForegroundBoost, IoPriority=2, PagePriority=5 to all 13 known FiveM+GTA5 executable variants. Also writes MMCSS Games keys.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
-    { id: "CpuFortniteIFEO",       title: "Fortnite — AboveNormal CPU + IO Priority (IFEO)", desc: "Writes IFEO PerfOptions for FortniteClient-Win64-Shipping.exe, FortniteLauncher.exe, and EpicGamesLauncher.exe: CpuPriorityClass=3, CpuPriorityBoost, ForceForegroundBoost, IoPriority=2, GpuPriority=8.", badge: "FORTNITE", impact: "HIGH", recommended: true },
-    { id: "CpuCodIFEO",            title: "Call of Duty — AboveNormal CPU + IO Priority (IFEO)", desc: "Writes IFEO PerfOptions for cod.exe, BlackOpsColdWar.exe, ModernWarfare.exe, MW2, MW3, Warzone.exe, MWIII.exe: AboveNormal CPU priority, boost on, energy throttle off, IoPriority=2.", badge: "COD", impact: "HIGH", recommended: true },
-    { id: "CpuGenericGameIFEO",    title: "CS2, Valorant, Apex, Tarkov, PUBG, Rust — IFEO Boost", desc: "Writes AboveNormal IFEO priority for cs2.exe, valorant.exe, r5apex.exe, EscapeFromTarkov.exe, pubg.exe, RustClient.exe, RainbowSix.exe and more — ensures Windows schedules these games above all background apps.", badge: "MULTI-GAME", impact: "HIGH", recommended: true },
-    { id: "ProcNUMAAware",         title: "NUMA-Aware Scheduling for Game Processes", desc: "Sets NUMAAware=1 via IFEO for GTA5, FiveM, Valorant, CS2, Fortnite. On Ryzen multi-CCX CPUs this keeps game threads on the same core cluster — reduces cross-CCX latency by 10–40ns per cache miss.", badge: "RYZEN", impact: "MED" },
-    { id: "ProcAffinityFPS",       title: "Pin Games to Physical Cores Only (No SMT Pairs)", desc: "Calculates a physical-cores-only affinity mask and applies it to game exes via IFEO + live process update. Reduces context-switch overhead on SMT/HyperThreading CPUs in CPU-bound games.", badge: "SMT", impact: "MED" },
+    { id: "FiveMFullPerfStack",    title: "FiveM / GTA V — High CPU Priority Stack (IFEO)", desc: "Applies CpuPriorityClass=3 (High), CpuPriorityBoost, DisableEnergyThrottling, ForceForegroundBoost, IoPriority=2, PagePriority=5 to all 13 known FiveM+GTA5 executable variants. Also writes MMCSS Games keys.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
+    { id: "CpuFortniteIFEO",       title: "Fortnite — Above Normal CPU + IO Priority (IFEO)", desc: "Writes IFEO PerfOptions for FortniteClient-Win64-Shipping.exe, FortniteLauncher.exe, and EpicGamesLauncher.exe: CpuPriorityClass=6 (Above Normal), CpuPriorityBoost, ForceForegroundBoost, IoPriority=2, GpuPriority=8.", badge: "FORTNITE", impact: "HIGH", recommended: true },
+    { id: "CpuCodIFEO",            title: "Call of Duty — High CPU + IO Priority (IFEO)", desc: "Writes IFEO PerfOptions for cod.exe, BlackOpsColdWar.exe, ModernWarfare.exe, MW2, MW3, Warzone.exe, MWIII.exe: CpuPriorityClass=3 (High), boost on, energy throttle off, IoPriority=2.", badge: "COD", impact: "HIGH", recommended: true },
+    { id: "CpuGenericGameIFEO",    title: "CS2, Valorant, Apex, Tarkov, PUBG, Rust — High CPU Priority (IFEO)", desc: "Writes CpuPriorityClass=3 (High) for cs2.exe, valorant.exe, r5apex.exe, EscapeFromTarkov.exe, pubg.exe, RustClient.exe, RainbowSix.exe and more, so Windows schedules these games ahead of normal-priority background apps.", badge: "MULTI-GAME", impact: "HIGH", recommended: true },
   ];
 
   const VIRTUALIZATION_TWEAKS: TweakDef[] = [
@@ -160,7 +157,7 @@ export default function CpuPage() {
   ];
 
   const intelTweaks: TweakDef[] = hw.isIntelCore && (hw.cpuGeneration ?? 0) >= 4 && (hw.cpuGeneration ?? 0) <= 8 ? [
-    { id: "IntelOldGenPowerOpt", title: "Intel 4th–8th Gen: Lock Frequency + Disable Throttle", desc: "Activates High Performance plan, locks CPU min/max processor state to 100%, disables Windows Power Throttling. On Haswell–Coffee Lake CPUs (no speed-shift hardware), prevents the 50–150ms frequency ramp delay that causes frame-time spikes when a firefight starts.", badge: "Intel 4th–8th Gen", impact: "HIGH" },
+    { id: "IntelOldGenPowerOpt", title: "Intel 4th–8th Gen: Minimum and Maximum Processor State = 100%", desc: "Sets minimum and maximum processor state to 100% in the active power plan and checks both values. It does not switch the power plan and does not change Windows power throttling. No FPS gain has been measured for it, so it is never recommended automatically. Undo puts back the values this PC had before.", badge: "Intel 4th–8th Gen" },
   ] : [];
 
   return (
@@ -180,7 +177,7 @@ export default function CpuPage() {
         <PageGuide pageName="CPU Tweaks" />
         <Button data-testid="button-apply-all-cpu-recommendations" className="bg-red-600 hover:bg-red-500"
           onClick={() => enableRecommended(
-            [...SCHEDULER_TWEAKS, ...POWER_TWEAKS, ...GAME_IFEO_TWEAKS, ...intelTweaks].filter(t => t.recommended !== false).map(t => t.id)
+            [...SCHEDULER_TWEAKS, ...POWER_TWEAKS, ...GAME_IFEO_TWEAKS, ...intelTweaks].filter(t => t.recommended === true).map(t => t.id)
           )}>
           Apply all compatible CPU recommendations
         </Button>
@@ -200,7 +197,7 @@ export default function CpuPage() {
             <Cpu className="w-4 h-4 text-red-400 shrink-0" />
             <p className="text-[11px] text-zinc-300">
               <span className="font-bold text-red-400">AMD Ryzen detected.</span>{" "}
-              NUMA-Aware Scheduling and the Aggressive Boost Mode tweak have the biggest impact on multi-CCX Ryzen CPUs (3500, 3600, 5600X, 7600X). Enable those first.
+              Precision Boost inside the processor decides clock speeds, so no tweak here makes boost clocks faster. On the Ryzen 9 chips that rely on Windows core parking in games, the power plan and core parking tweaks are held back.
             </p>
           </motion.div>
         )}

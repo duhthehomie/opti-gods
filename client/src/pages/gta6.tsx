@@ -18,6 +18,7 @@ import { XhomePlayer, fgOn, UNCAPPED, uncappedTip, savedHz, type XhomePlayerHand
 import { Gta6HudZones } from "@/components/gta6-hud-zones";
 import { GTA_HUD_ZONES } from "@/lib/framegen-v2";
 import { Gta6StatsPanel } from "@/components/gta6-stats-panel";
+import { PS_PICKER_NOTE, PS_SETUP_PLAYER } from "@/lib/gta6-stat-labels";
 import Gta6PresetManager from "@/components/gta6-presets/gta6-preset-manager";
 import { PlayStationSetup, loadPsSaved } from "@/components/gta6-playstation";
 import {
@@ -37,7 +38,9 @@ import { BRAND } from "@/components/branding/assets";
  * Xbox: Microsoft's official web player runs in an embedded view inside this
  * tab (sign-in, console list and Wake/Refresh are Microsoft's pages). Once the
  * video starts, the Opti Gods layer upscales it and multiplies the frames.
- * PlayStation: setup screen only (search, Account ID, pairing steps); streaming is not built yet.
+ * PlayStation: no streaming engine is built into Opti Gods. The setup screen finds the console and saves its
+ * details; the picture comes from chiaki-ng, a separate open-source player that Opti Gods downloads and starts,
+ * and whose window it captures into this page (frame generation runs on that capture).
  */
 // 0 = Max FPS: one new frame for every screen refresh (165 on a 165 Hz monitor). 2x-8x are caps.
 // Uncapped (9): 8 new frames per game frame (240 from 30), above the refresh rate; the screen still shows up to its Hz.
@@ -136,7 +139,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   const [snap, setSnap] = useState<string | null>(null);
   const [fs, setFs] = useState(false);
   const [platform, setPlatform] = useState<null | "xbox" | "playstation">(null);
-  // PlayStation: after Start streaming on the setup screen, the picture plays in this page like the Xbox one.
+  // PlayStation: after Start streaming on the setup screen, Opti Gods starts the separate chiaki-ng player and shows a capture of its window in this page.
   const [psLive, setPsLive] = useState(false);
   const psIssued = useRef(false);
   const psSkipAuto = useRef(false);
@@ -483,7 +486,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
   // and presets are read and until changes have rested for 0.8 s (a slider being dragged gives one line).
   const setupUncapped = unc ? !!unc.active : null;
   const setupPreset = activePreset ? `${activePreset.name} (${currentMatchesActive ? "settings unchanged since it was applied" : "settings changed since it was applied"})` : "none applied";
-  const setupPlayer = platform === "xbox" ? (usePage ? "Microsoft's Xbox page" : "Opti Gods (Xbox)") : platform === "playstation" ? "Opti Gods (PlayStation)" : "none picked yet";
+  const setupPlayer = platform === "xbox" ? (usePage ? "Microsoft's Xbox page" : "Opti Gods (Xbox)") : platform === "playstation" ? PS_SETUP_PLAYER : "none picked yet";
   useEffect(() => {
     if (!allowed || !fileChecked || !presetStoreChecked) return;
     const t = window.setTimeout(() => {
@@ -807,7 +810,7 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
           <p className="text-sm text-amber-300">Streaming needs the Opti Gods Windows app.</p>
         ) : platform === null ? (
           <div className="flex-1 min-h-0 flex items-center justify-center gap-6 flex-wrap" data-testid="gta6-platform-picker">
-            {([{ id: "xbox", name: "Xbox", note: "Stream from your Xbox with Microsoft's Remote Play", c: "#10c24a" }, { id: "playstation", name: "PlayStation", note: "Remote Play from your PlayStation", c: "#3a7bff" }] as const).map(p => (
+            {([{ id: "xbox", name: "Xbox", note: "Stream from your Xbox with Microsoft's Remote Play", c: "#10c24a" }, { id: "playstation", name: "PlayStation", note: PS_PICKER_NOTE, c: "#3a7bff" }] as const).map(p => (
               <button key={p.id} type="button" data-testid={`button-gta6-platform-${p.id}`} onClick={() => {
                 if (p.id === "xbox") { autoStartXbox.current = true; autoStartXboxIssued.current = false; }
                 else { autoStartXbox.current = false; autoStartXboxIssued.current = false; }
@@ -838,9 +841,9 @@ export default function Gta6Page({ away = false, outlet = null }: { away?: boole
                     {!playing && <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-white/60" data-testid="gta6-own-status">{ownStatus}</div>}
                   </div>
                 ) : !usePage ? null : blocked ? "Paused while a popup is open" : null}</div>
-              {panelOn && statsSide && <div className="absolute left-0 bottom-0 z-10"><Gta6StatsPanel st={stats!} s={s} side unc={uncActive} scr={scrLast} /></div>}
+              {panelOn && statsSide && <div className="absolute left-0 bottom-0 z-10"><Gta6StatsPanel st={stats!} s={s} side source={platform === "playstation" ? "PlayStation" : "Xbox"} unc={uncActive} scr={scrLast} /></div>}
             </div>
-            {panelOn && !statsSide && <div ref={panelRef} className="shrink-0 flex justify-center" style={{ minHeight: panelH || undefined }}><Gta6StatsPanel st={stats!} s={s} unc={uncActive} scr={scrLast} /></div>}
+            {panelOn && !statsSide && <div ref={panelRef} className="shrink-0 flex justify-center" style={{ minHeight: panelH || undefined }}><Gta6StatsPanel st={stats!} s={s} source={platform === "playstation" ? "PlayStation" : "Xbox"} unc={uncActive} scr={scrLast} /></div>}
             {showSettings && (
             <div className="shrink-0 overflow-auto grid sm:grid-cols-2 gap-4 rounded-2xl p-4" style={{ maxHeight: "36vh", background: "rgba(255,255,255,.04)", border: "1px solid rgba(180,92,255,.35)" }}>
               <div className="sm:col-span-2 flex flex-wrap items-end gap-x-6 gap-y-3" data-testid="gta6-simple-settings">

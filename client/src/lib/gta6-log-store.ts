@@ -50,8 +50,9 @@ const I = Object.fromEntries(COLS.map(([n], i) => [n, i])) as Record<string, num
 const fmtRow = (c: string[], notes: string[]) => (c.map((v, i) => v.padEnd(COLS[i][1])).join(" ") + (notes.length ? `  ${notes.join("; ")}` : "")).trimEnd();
 export const GTA6_TABLE_HEAD = fmtRow(COLS.map(([n]) => n), ["notes"]);
 export const GTA6_TABLE_LEGEND = [
-  "clock = time of the report (UTC, the same clock as the detailed lines); time = stream time; setup = see \"Setups used\"; made = frames made per second; shown = FPS counter;",
-  "sent = frames from the Xbox in the 10 s; delay = delay added by frame generation (ms); buf = pacing buffer in use (ms); waits / wait-ms / longest = times the picture waited for the Xbox, the total and the longest wait (ms);",
+  "clock = time of the report (UTC, the same clock as the detailed lines); time = stream time; setup = see \"Setups used\"; made = frames Opti Gods made per second (the console's frames plus generated ones);",
+  "shown = the FPS counter: in Capped, new pictures per second at page draws (they follow the screen); in Uncapped, frames sent straight to Windows per second, or page draws when that is off (the \"uncapped check\" line says which); the screen shows at most its refresh rate, and \"screen check\" lines hold what really reached it;",
+  "sent = video frames from the Xbox in the 10 s, repeats included (about 600 is a full 60 a second stream; the game's own frame rate is the \"new\" count in the frames line); delay = delay added by frame generation (ms); buf = pacing buffer in use (ms); waits / wait-ms / longest = times the picture waited for the Xbox, the total and the longest wait (ms);",
   "away = seconds of the 10 s with Opti Gods out of focus; q = frame generation quality (man = set by hand, L0-L4 = auto level, v1 = legacy engine); cuts = scene cuts; bad% = bad motion match; mot = motion (px), as in the frames line;",
   "late95 = frame arrival late p95 (ms); arr-gap = longest gap between video frames arriving (ms); made-gap = longest gap between frames made (ms) and slow = how many of those gaps were longer than 2.5 frame steps (Uncapped only);",
   "draw-gap = longest gap between page draws (ms); work = longest frame work on the page (ms); gpu = graphics card time per made frame (ms);",
@@ -59,6 +60,7 @@ export const GTA6_TABLE_LEGEND = [
   "jit = network jitter (ms); held = time a frame was held in WebRTC in these 10 s (ms); rtt = network round trip to the console (ms);",
   "even = speed of the picture p5-p95 (1.00 = even); off% = page draws off by more than half; \"-\" = not in the log lines of that report;",
   "notes = what was logged in those 10 s: MARK, no video N ms and PC paused N ms (the two \"freeze:\" lines), stuck stream, dropout, black screen, busy network, long tasks, changed to S (a new setup), ERROR.",
+  "PlayStation sessions: the picture is a capture of the separate chiaki-ng player's window, so \"Xbox\" in these lines means that captured window, measured on this PC and not on the console.",
 ];
 const pick = (m: RegExpExecArray | null, i = 1) => (m ? m[i] : "-");
 

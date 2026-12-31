@@ -1,4 +1,5 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from "react";
+import { MADE_LABEL, sourceLabel } from "@/lib/gta6-stat-labels";
 import { Player, ApiClient, Gamepad } from "@/lib/xcloud-player.js";
 import { gta6XhomeLogin, gta6XhomeRequest, gta6XhomeTransferToken, gta6UncappedStatus, gta6PsCaptureStart, gta6PsCaptureStop, isNative, scanHardware, type Gta6LayerSettings } from "@/lib/tauri-bridge";
 import { Cadence } from "@/lib/gta6-cadence";
@@ -1028,7 +1029,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
         if (ghudOn && ghud) {
           const tm = st.timer ? ` · Timer ${st.timer}` : "";
           const parts = st.fps === 0 && st.sent > 0 ? [{ text: "Still picture", color: "#ff9a3d" }, { text: tm, color: "#ffffff" }] : st.eff > 1
-            ? [{ text: `Made with Framegen ${st.out}`, color: "#ff9a3d" }, { text: ` · From Xbox ${st.fps} · 1% LOW ${st.low.toFixed(0)} · ${st.eff}x${tm}`, color: "#ffffff" }]
+            ? [{ text: `${MADE_LABEL} ${st.out}`, color: "#ff9a3d" }, { text: ` · ${sourceLabel(captureRef.current ? "PlayStation" : "Xbox")} ${st.fps} · 1% LOW ${st.low.toFixed(0)} · ${st.eff}x${tm}`, color: "#ffffff" }]
             : [{ text: `FPS ${st.out}`, color: "#ff9a3d" }, { text: ` · 1% LOW ${st.low.toFixed(0)}${tm}`, color: "#ffffff" }];
           try { ghud.setText(parts, cv.width / cv.clientWidth); } catch (e) { ghudFail = true; ghudOn = false; setGlHud(false); log(`counter in the picture failed: ${String(e)}`); }
         }
@@ -1443,7 +1444,7 @@ export const XhomePlayer = forwardRef<XhomePlayerHandle, Props>(function XhomePl
               {hud.fps === 0 && hud.sent > 0 ? <span className="text-[#ff9a3d]">Still picture</span> : (
                 hud.eff > 1 ? (
                 // Frame gen on: frames we made, and the console's own raw game frames they are made from.
-                <><span className="text-[#ff9a3d]" data-testid="text-gta6-fps">Made with Framegen {hud.out}</span> · <span data-testid="text-gta6-fps-source">From Xbox {hud.fps}</span> · 1% LOW {hud.low.toFixed(0)} · {hud.eff}x{hud.rtx === "fg" ? " · RTX" : ""}</>
+                <><span className="text-[#ff9a3d]" data-testid="text-gta6-fps">{MADE_LABEL} {hud.out}</span> · <span data-testid="text-gta6-fps-source">{sourceLabel(capture ? "PlayStation" : "Xbox")} {hud.fps}</span> · 1% LOW {hud.low.toFixed(0)} · {hud.eff}x{hud.rtx === "fg" ? " · RTX" : ""}</>
               ) : (
                 <><span className="text-[#ff9a3d]" data-testid="text-gta6-fps">FPS {hud.out}</span> · 1% LOW {hud.low.toFixed(0)}{hud.rtx === "fg" ? " · RTX" : ""}</>
               )

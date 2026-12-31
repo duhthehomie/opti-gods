@@ -11,7 +11,7 @@
 // boot. We deliberately do NOT statically import @tauri-apps/api so that
 // `npm run build` for the web bundle doesn't try to resolve it.
 import { PRO_SESSION_KEY, getPersistentDeviceId } from "@/lib/queryClient";
-import { FREE_EXTRA_TWEAK_ID_SET } from "@shared/native-tweak-ids";
+import { SERVER_UNDO_TWEAK_ID_SET } from "@shared/native-tweak-ids";
 
 export interface NativeTweakResult {
   ok: boolean;
@@ -48,6 +48,11 @@ export interface NativeHardwareScan {
   os_build?: number | null;
   cpu_cores?: number | null;
   cpu_threads?: number | null;
+  /** Core layout by kind, counted by Windows. Missing when Windows did not report it. */
+  cpu_performance_cores?: number | null;
+  cpu_performance_threads?: number | null;
+  cpu_efficiency_cores?: number | null;
+  cpu_efficiency_threads?: number | null;
   is_laptop?: boolean | null;
 }
 
@@ -201,7 +206,7 @@ export async function undoTweak(
   if (!isNative()) {
     return webFallbackTweak(id, "undo");
   }
-  if (FREE_EXTRA_TWEAK_ID_SET.has(id)) {
+  if (SERVER_UNDO_TWEAK_ID_SET.has(id)) {
     // Free-allowance extras are reversed by a reviewed command from the server.
     const nativeAuth = await getNativeAuthToken();
     let proSession: string | null = null;
@@ -387,6 +392,23 @@ export interface NativeRecordingResult {
   samples: NativeLivePerformance[];
   errors: { at_ms: number; message: string }[];
   truncated: boolean;
+  /** Missing on older app builds; null when the FPS counter was off or too few game frames were counted. */
+  frame_summary?: NativeRecordingFrameSummary | null;
+}
+
+/** Counted from every game frame PresentMon reported during one recording. */
+export interface NativeRecordingFrameSummary {
+  frames: number;
+  seconds: number;
+  /** Frames divided by the time they took. */
+  average_fps: number;
+  /** FPS at the 99th-percentile frame time: 1 frame in 100 was slower. */
+  low_1pct_fps: number;
+  p99_frame_ms: number;
+  /** Standard deviation of frame time in ms; lower means more even pacing. */
+  frame_time_stdev_ms: number;
+  /** Share of frames that took more than twice the average frame time. */
+  slow_frame_pct: number;
 }
 
 export interface FirmwareRestartInfo {
@@ -1301,3 +1323,47 @@ export const gta6StreamController = (on: boolean) => invoke<void>("gta6_stream_c
 export const gta6StreamSignIn = () => invoke<void>("gta6_stream_signin");
 export const gta6StreamSignOut = () => invoke<void>("gta6_stream_signout");
 export const listenGta6LayerUser = (h: (json: string) => void) => tauriListen<string>("optigods:gta6-layer-user", h);
+
+// ── Graphics Pack Maker: FiveM's own sky files ───────────────────────────────
+export interface NativeFivemSkyStatus {
+  fivem_found: boolean;
+  fivem_running: boolean;
+  /** Folder that holds the sky files. */
+  folder: string;
+  /** Sky files on this PC that a look can edit. */
+  files: string[];
+  /** Name of the Opti Gods look that is in the game files right now. */
+  installed_pack: string | null;
+  installed_files: number;
+  /** A look was installed, but something else (usually a FiveM update) replaced its files since. */
+  replaced: boolean;
+  message: string;
+}
+
+export interface NativeFivemSkyFile {
+  name: string;
+  content: string;
+}
+
+const SKY_NEEDS_APP = "Installing a look needs the Opti Gods Windows app.";
+
+export async function fivemSkyStatus(): Promise<NativeFivemSkyStatus> {
+  if (!isNative()) throw new Error(SKY_NEEDS_APP);
+  return invoke<NativeFivemSkyStatus>("fivem_sky_status");
+}
+
+/** The sky files a look starts from: the saved originals while a look is installed. Changes nothing. */
+export async function fivemSkyReadBase(): Promise<NativeFivemSkyFile[]> {
+  if (!isNative()) throw new Error(SKY_NEEDS_APP);
+  return invoke<NativeFivemSkyFile[]>("fivem_sky_read_base");
+}
+
+export async function fivemSkyInstall(packName: string, files: NativeFivemSkyFile[]): Promise<NativeFivemSkyStatus> {
+  if (!isNative()) throw new Error(SKY_NEEDS_APP);
+  return invoke<NativeFivemSkyStatus>("fivem_sky_install", { args: { pack_name: packName, files } });
+}
+
+export async function fivemSkyRestore(): Promise<NativeFivemSkyStatus> {
+  if (!isNative()) throw new Error(SKY_NEEDS_APP);
+  return invoke<NativeFivemSkyStatus>("fivem_sky_restore");
+}

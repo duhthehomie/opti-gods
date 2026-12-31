@@ -190,6 +190,8 @@ fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
 pub struct CpuSet {
     pub id: u32,
     pub group: u16,
+    /// The same for every hardware thread of one core (within its group).
+    pub core_index: u8,
     /// Higher class = faster core.
     pub efficiency_class: u8,
     /// Reserved by Windows for another program.
@@ -209,6 +211,7 @@ pub fn parse_cpu_sets(bytes: &[u8]) -> Vec<CpuSet> {
                 out.push(CpuSet {
                     id,
                     group: u16::from_le_bytes([bytes[at + 12], bytes[at + 13]]),
+                    core_index: bytes[at + 15],
                     efficiency_class: bytes[at + 18],
                     allocated: bytes[at + 19] & 0b10 != 0,
                 });
@@ -241,6 +244,46 @@ pub fn efficiency_layout(sets: &[CpuSet]) -> Option<CoreLayout> {
     let fast_threads = sets.iter().filter(|set| set.efficiency_class == fastest).count() as u32;
     if efficiency_ids.len() < 4 || fast_threads == 0 { return None; }
     Some(CoreLayout { fast_threads, efficiency_threads: efficiency_ids.len() as u32, efficiency_ids })
+}
+
+/// Cores and threads of this processor by kind, counted from what Windows
+/// reports. No model list and no fixed pattern: an i7-14700F reads as 8 fast
+/// cores (16 threads) plus 12 efficiency cores, a Ryzen 5 3500 as 6 cores.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CpuTopology {
+    pub performance_cores: u32,
+    pub performance_threads: u32,
+    /// 0 when every core is the same kind.
+    pub efficiency_cores: u32,
+    pub efficiency_threads: u32,
+    pub groups: u32,
+}
+
+/// None when Windows returned no processors. The fastest class counts as
+/// performance cores; every slower class counts as efficiency cores.
+pub fn cpu_topology(sets: &[CpuSet]) -> Option<CpuTopology> {
+    let fastest = sets.iter().map(|set| set.efficiency_class).max()?;
+    let mut fast_cores = std::collections::BTreeSet::new();
+    let mut slow_cores = std::collections::BTreeSet::new();
+    let mut groups = std::collections::BTreeSet::new();
+    let (mut performance_threads, mut efficiency_threads) = (0u32, 0u32);
+    for set in sets {
+        groups.insert(set.group);
+        if set.efficiency_class == fastest {
+            performance_threads += 1;
+            fast_cores.insert((set.group, set.core_index));
+        } else {
+            efficiency_threads += 1;
+            slow_cores.insert((set.group, set.core_index));
+        }
+    }
+    Some(CpuTopology {
+        performance_cores: fast_cores.len() as u32,
+        performance_threads,
+        efficiency_cores: slow_cores.len() as u32,
+        efficiency_threads,
+        groups: groups.len() as u32,
+    })
 }
 
 // ─── Process snapshot ─────────────────────────────────────────────────────────
@@ -550,6 +593,58 @@ mod tests {
         assert_eq!(parse_cpu_sets(&bytes[..bytes.len() - 5]).len(), 6);
         assert_eq!(parse_cpu_sets(&bytes[..10]).len(), 0);
         assert!(parse_cpu_sets(&[0u8; 64]).is_empty());
+    }
+
+    /// Windows numbers logical processors in order and gives every thread of
+    /// one core the index of that core's first thread.
+    fn layout_bytes(fast_cores: u32, threads_per_fast_core: u32, efficiency_cores: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut logical = 0u32;
+        let mut push = |core_first: u32, class: u8, logical: u32| {
+            let mut entry = vec![0u8; 32];
+            entry[0..4].copy_from_slice(&32u32.to_le_bytes());
+            entry[8..12].copy_from_slice(&(256 + logical).to_le_bytes());
+            entry[14] = logical as u8;
+            entry[15] = core_first as u8;
+            entry[18] = class;
+            out.extend(entry);
+        };
+        for _ in 0..fast_cores {
+            let first = logical;
+            for _ in 0..threads_per_fast_core { push(first, 1, logical); logical += 1; }
+        }
+        for _ in 0..efficiency_cores { push(logical, 0, logical); logical += 1; }
+        out
+    }
+
+    #[test]
+    fn counts_cores_and_threads_by_kind_from_windows() {
+        // i7-14700F: 8 fast cores with two threads each, 12 efficiency cores, 28 threads.
+        let i7 = cpu_topology(&parse_cpu_sets(&layout_bytes(8, 2, 12))).unwrap();
+        assert_eq!(i7, CpuTopology { performance_cores: 8, performance_threads: 16, efficiency_cores: 12, efficiency_threads: 12, groups: 1 });
+        assert_eq!(i7.performance_threads + i7.efficiency_threads, 28);
+        // i5-14400F: 6 fast cores (12 threads), 4 efficiency cores, 16 threads.
+        let i5 = cpu_topology(&parse_cpu_sets(&layout_bytes(6, 2, 4))).unwrap();
+        assert_eq!((i5.performance_cores, i5.performance_threads, i5.efficiency_cores, i5.efficiency_threads), (6, 12, 4, 4));
+        // Ryzen 5 3500: 6 cores, one thread each. Every core is the same kind,
+        // so Windows reports one class and nothing counts as an efficiency core.
+        let mut same = layout_bytes(6, 1, 0);
+        for entry in same.chunks_mut(32) { entry[18] = 0; }
+        let r3500 = cpu_topology(&parse_cpu_sets(&same)).unwrap();
+        assert_eq!((r3500.performance_cores, r3500.performance_threads, r3500.efficiency_cores, r3500.efficiency_threads), (6, 6, 0, 0));
+        // Ryzen 5 5600: 6 cores with two threads each.
+        let mut smt = layout_bytes(6, 2, 0);
+        for entry in smt.chunks_mut(32) { entry[18] = 0; }
+        let r5600 = cpu_topology(&parse_cpu_sets(&smt)).unwrap();
+        assert_eq!((r5600.performance_cores, r5600.performance_threads, r5600.efficiency_cores), (6, 12, 0));
+        // The same core index in another processor group is a different core.
+        let mut two_groups = layout_bytes(2, 2, 0);
+        two_groups.extend(layout_bytes(2, 2, 0));
+        for entry in two_groups.chunks_mut(32).skip(4) { entry[12] = 1; }
+        let grouped = cpu_topology(&parse_cpu_sets(&two_groups)).unwrap();
+        assert_eq!((grouped.performance_cores, grouped.performance_threads, grouped.groups), (4, 8, 2));
+        // Nothing from Windows: no layout is made up.
+        assert_eq!(cpu_topology(&[]), None);
     }
 
     fn process_bytes(pid: u64, working_set: u64, hard_faults: u32, cpu: (u64, u64), threads: &[(u64, u64, u64)], last: bool) -> Vec<u8> {

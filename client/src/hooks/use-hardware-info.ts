@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { describeCpuLayout, resolveCpuLayout, type CpuLayout } from "@shared/cpu-topology";
 
 export type GpuVendor = "nvidia" | "amd" | "intel" | "unknown";
 export type GpuTier = "low" | "mid" | "high" | "pro" | "unknown";
@@ -16,7 +17,9 @@ export interface GpuEntry {
 
 export interface HardwareInfo {
   cpuCores: number;           // logical processors (threads)
-  cpuPhysicalCores: number;   // physical cores (threads / 2 when scanned data unavailable)
+  cpuPhysicalCores: number;   // physical cores Windows reported; 0 until a hardware scan has run (never guessed from the thread count)
+  /** Fast and efficiency core layout counted by Windows; null or missing when it was not reported. */
+  cpuLayout?: CpuLayout | null;
   cpuLabel: string;
   ramGB: number;
   ramLabel: string;
@@ -61,6 +64,11 @@ export interface ScannedSysInfo {
   CPU?: string;
   Cores?: number;
   Threads?: number;
+  /** Core layout by kind from the Windows app scan. Missing on older scans. */
+  PerformanceCores?: number;
+  PerformanceThreads?: number;
+  EfficiencyCores?: number;
+  EfficiencyThreads?: number;
   RAM_GB?: number;
   RAM_MHz?: number;
   OsName?: string;
@@ -375,11 +383,23 @@ export function useHardwareInfo(): HardwareInfo {
     const scannedThreads = scanned?.Threads ?? 0;
     const scannedCores = scanned?.Cores ?? 0;
     const cpuCores = scannedThreads || nativeCores;
-    const physicalCores = scannedCores || (cpuCores > 0 ? Math.max(1, Math.ceil(cpuCores / 2)) : 0);
+    // Core counts come only from the Windows scan. A thread count is never
+    // halved to guess them: an i7-14700F has 28 threads on 20 cores.
+    const cpuLayout = resolveCpuLayout({
+      cores: scanned?.Cores, threads: scanned?.Threads,
+      performanceCores: scanned?.PerformanceCores, performanceThreads: scanned?.PerformanceThreads,
+      efficiencyCores: scanned?.EfficiencyCores, efficiencyThreads: scanned?.EfficiencyThreads,
+    });
+    const physicalCores = cpuLayout?.cores ?? scannedCores;
+    const cpuCounts = cpuLayout
+      ? describeCpuLayout(cpuLayout)
+      : physicalCores > 0
+      ? `${physicalCores} cores, ${cpuCores} threads`
+      : `${cpuCores} threads`;
     const cpuLabel = scanned?.CPU
-      ? `${scanned.CPU.trim()} (${cpuCores}T / ${physicalCores}C)`
+      ? (cpuCores > 0 ? `${scanned.CPU.trim()} (${cpuCounts})` : scanned.CPU.trim())
       : cpuCores > 0
-      ? `${cpuCores} Threads (${physicalCores} cores)`
+      ? cpuCounts
       : "Unknown";
 
     const cpuInfo = detectCpuInfo(scanned?.CPU || "");
@@ -462,6 +482,7 @@ export function useHardwareInfo(): HardwareInfo {
     setInfo({
       cpuCores,
       cpuPhysicalCores: physicalCores,
+      cpuLayout,
       cpuLabel,
       ramGB,
       ramLabel,

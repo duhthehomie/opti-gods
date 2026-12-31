@@ -2,9 +2,10 @@ import type { Gta6LayerSettings } from "@/lib/tauri-bridge";
 import type { Gta6Stats } from "@/components/gta6-xhome-player";
 import { mixName, mixOf } from "@/lib/gta6-framegen";
 import { UNCAPPED, uncappedTip } from "@/components/gta6-xhome-player";
+import { delayTip, headlineTip, LOW_LABEL, lowTip, MADE_LABEL, madeTip, SCREEN_LABEL, SCREEN_TIP, screenValue, sourceLabel, sourceTip, type Gta6Source } from "@/lib/gta6-stat-labels";
 
 /** Frame rate and pacing box next to or under the picture (outside fullscreen), so the numbers never cover the game. */
-export function Gta6StatsPanel({ st, s, side, source = "Xbox", unc: uncRun = false, scr = null }: { st: Gta6Stats; s: Gta6LayerSettings; side?: boolean; source?: "Xbox" | "PlayStation"; unc?: boolean; scr?: { shown: number; tearing: boolean } | null }) {
+export function Gta6StatsPanel({ st, s, side, source = "Xbox", unc: uncRun = false, scr = null }: { st: Gta6Stats; s: Gta6LayerSettings; side?: boolean; source?: Gta6Source; unc?: boolean; scr?: { shown: number; tearing: boolean } | null }) {
   const still = st.fps === 0 && st.sent > 0;
   // Pacing: how evenly frames reach the screen. Wobble under 10% of the frame time looks even.
   const ratio = st.ftMs ? st.jitterMs / st.ftMs : 0;
@@ -17,18 +18,18 @@ export function Gta6StatsPanel({ st, s, side, source = "Xbox", unc: uncRun = fal
   const unc = (s.mult | 0) === UNCAPPED, fgMade = st.eff > 1;
   const rows: { label: string; value: string; color?: string; testId: string; tip?: string }[] = [
     ...(fgMade ? [
-      { label: "Made with Framegen", value: `${st.out} FPS`, testId: "text-gta6-panel-made", tip: uncRun ? "Uncapped: frames sent to Windows each second, counted like a game's FPS counter" : unc ? uncappedTip(st.hz) : "Frames Opti Gods frame gen makes each second" },
+      { label: MADE_LABEL, value: `${st.out} FPS`, testId: "text-gta6-panel-made", tip: madeTip(uncRun, unc ? uncappedTip(st.hz) : undefined) },
     ] : []),
     // Uncapped: how many of those Windows really showed, from the last Screen check (PresentMon).
-    ...(uncRun ? [{ label: "Reached the screen", value: scr ? `${scr.shown}/s (${scr.tearing ? "tearing on" : "no tearing"})` : "press Screen check", testId: "text-gta6-panel-reached", tip: "From the last Screen check: frames Windows really put on the screen" }] : []),
-    // The console's own raw game frames (before frame gen).
-    { label: `From ${source}`, value: `${st.fps} FPS`, testId: "text-gta6-panel-game", tip: `Raw game frames coming from your ${source}, before Opti Gods frame gen` },
-    { label: "1% low", value: st.low ? st.low.toFixed(0) : "–", testId: "text-gta6-panel-low" },
+    ...(uncRun ? [{ label: SCREEN_LABEL, value: screenValue(scr), testId: "text-gta6-panel-reached", tip: SCREEN_TIP }] : []),
+    // The console's own new game frames (before frame gen). Never the same label as the Opti Gods number above.
+    { label: sourceLabel(source), value: `${st.fps} FPS`, testId: "text-gta6-panel-game", tip: sourceTip(source) },
+    { label: LOW_LABEL, value: st.low ? st.low.toFixed(0) : "–", testId: "text-gta6-panel-low", tip: lowTip(fgMade) },
     ...(st.busy ? [{ label: "Network", value: `Busy, smoothing +${st.busy} ms`, color: "#ffcf3d", testId: "text-gta6-panel-busy", tip: "Something else is using your connection (a download?). Opti Gods holds a little more video so late frames play evenly instead of freezing. Turns off by itself after 45 s without a freeze." }] : []),
     { label: "Frame gen", value: fg, testId: "text-gta6-panel-fg" },
     { label: v2 ? "Pacing v2" : `Pacing ${s.pace ? "ON" : "OFF"}`, value: pacing, color: pacingColor, testId: "text-gta6-panel-pacing" },
     { label: "Frame time", value: st.ftMs ? `${st.ftMs.toFixed(1)} ± ${st.jitterMs.toFixed(1)} ms` : "–", testId: "text-gta6-panel-ft" },
-    ...(v2 && st.latMs ? [{ label: "Added delay", value: `≈ ${Math.round(st.latMs)} ms`, color: st.latMs <= 45 ? "#3ee07a" : st.latMs <= 65 ? "#ffcf3d" : "#ff5a6a", testId: "text-gta6-panel-delay", tip: "Estimate of what Opti Gods adds. Green up to 45 ms, yellow up to 65 ms. Does not include the game, the Xbox, the network or your screen." }] : []),
+    ...(v2 && st.latMs ? [{ label: "Added delay", value: `≈ ${Math.round(st.latMs)} ms`, color: st.latMs <= 45 ? "#3ee07a" : st.latMs <= 65 ? "#ffcf3d" : "#ff5a6a", testId: "text-gta6-panel-delay", tip: delayTip(source) }] : []),
     ...(v2 && st.eff > 1 ? [
       { label: "Quality", value: st.q < 0 ? "Manual" : `L${st.q}`, testId: "text-gta6-panel-quality" },
       { label: "Strength", value: `${Math.round(st.str * 100)}%${st.cut ? "  CUT" : ""}`, color: st.cut ? "#ff4fa3" : undefined, testId: "text-gta6-panel-strength" },
@@ -43,7 +44,7 @@ export function Gta6StatsPanel({ st, s, side, source = "Xbox", unc: uncRun = fal
     <div className={side ? "w-[210px] rounded-xl px-3 py-2 space-y-1" : "shrink-0 self-center flex flex-wrap items-center justify-center gap-x-4 gap-y-1 rounded-xl px-3 py-1.5 max-w-full"} data-testid="gta6-stats-panel"
       style={{ background: "rgba(29,0,46,.85)", border: "1px solid rgba(180,92,255,.35)", fontFamily: "Consolas, monospace" }}>
       <div className={side ? "flex items-baseline justify-between" : "flex items-baseline gap-1.5"}>
-        <span className="text-lg font-black leading-none text-[#ff9a3d]" data-testid="text-gta6-panel-fps">{still ? "Still" : st.out}<span className="ml-1 text-[10px] text-white/60">FPS</span></span>
+        <span className="text-lg font-black leading-none text-[#ff9a3d]" data-testid="text-gta6-panel-fps" title={headlineTip(fgMade, source)}>{still ? "Still" : st.out}<span className="ml-1 text-[10px] text-white/60">FPS</span></span>
         <span className="text-[10px] text-white/60">{`${st.hz} Hz screen`}</span>
       </div>
       {rows.map(r => (

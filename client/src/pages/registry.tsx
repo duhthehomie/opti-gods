@@ -31,20 +31,19 @@ const ALL_REGISTRY_IDS = [
   "SetHighPerformancePlan","DisableUSBSuspend","DisableCoreParking","DisablePowerThrottlingAdv",
   "DisableDefender","DisableAutoUpdate",
   "NetDNSCloudflare","NetDNSGoogle","NetDisableQoS","NetInterruptModeration","NetRSSQueues","NetAdapterPowerSave","NetTCPChimneyOffload",
-  "Win11DisableVBS","Win11DisableHVCI","Win11ParkingCoreOverride","Win11ProcessorIdleMin",
-  "ProcNUMAAware","ProcAffinityFPS","ProcMMCSSGaming","ProcGPUSchedulerHigh",
+  "Win11DisableVBS","Win11DisableHVCI","Win11ParkingCoreOverride",
+  "ProcMMCSSGaming","ProcGPUSchedulerHigh",
   "IntelOldGenPowerOpt",
   "DisableAutoMaintenance",
   "ToolDPCLatencyCheck","CodDisableTelemetry","CodTdrDelay","CodMMCSS","CodQoSPolicy",
 ];
 const REGISTRY_RECOMMENDED_IDS = [
   "Win32PrioritySeparation","SetTimerResolution","SetResponsiveness","GameModeTweaks","EnableMSIMode","DisableCoreParking",
-  "NetworkThrottling","InputLagTCP","DisableNagle","SetDNSPriority",
   "OptimizeRAMUsage",
   "DisableXboxGameBar","DisableGameDVR","EnableHAGS",
   "SysVisualBestPerf","SysHibernateOff",
   "SetHighPerformancePlan",
-  "NetDNSCloudflare","NetDisableQoS","NetInterruptModeration","ProcMMCSSGaming","ProcGPUSchedulerHigh",
+  "NetDNSCloudflare","NetInterruptModeration","ProcMMCSSGaming","ProcGPUSchedulerHigh",
 ];
 
 type Impact = "HIGH" | "MED" | "LOW";
@@ -145,21 +144,21 @@ export default function Registry() {
     { id: "SetResponsiveness", title: "SystemResponsiveness = 10 (Universal)", desc: "Uses the same stable value on every PC: SystemResponsiveness=10 (0x0A), leaving 10% for audio and background apps.", badge: "RECOMMENDED", impact: "MED", recommended: true },
     { id: "GameModeTweaks", title: "MMCSS Games Task: High Priority", desc: "Sets Scheduling Category=High, SFIO Priority=High, GPU Priority=8 (DWORD), Priority=6 (DWORD), and MaximumPreRenderedFrames=1.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
     { id: "EnableMSIMode", title: "Enable MSI Mode for GPU", desc: "Forces Message Signaled Interrupts on the GPU — eliminates interrupt sharing latency with other PCI-e devices.", impact: "HIGH", badge: "RECOMMENDED", recommended: true },
-    { id: "DisableCoreParking", title: "Disable CPU Core Parking (Advanced)", desc: "Forces all CPU cores active via PowerSettings registry path + powercfg — removes 1–3ms wake latency on parked cores.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
+    { id: "DisableCoreParking", title: "Disable CPU Core Parking", desc: "Sets the minimum number of unparked cores to 100% in the active power plan and checks the value, so Windows keeps every core awake instead of parking idle ones. Held back on the six Ryzen 9 chips that rely on Windows core parking in games. Undo puts the Windows default back.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
     { id: "DisableDynamicTick", title: "Disable Dynamic Tick (bcdedit)", desc: "Forces constant timer interrupt — reduces scheduler jitter at the cost of ~0.5% idle power.", impact: "MED" },
     { id: "DisableAutoMaintenance", title: "Disable Automatic Maintenance", desc: "Sets MaintenanceDisabled=1 in the Windows schedule — prevents Defender scans, disk cleanup, and maintenance tasks from launching mid-session. Re-enable via Control Panel > Security and Maintenance if needed.", impact: "MED" },
   ];
 
   const NETWORK_TWEAKS: TweakDef[] = [
-    { id: "NetworkThrottling", title: "Disable Network Throttling Index (FFFFFFFF)", desc: "Sets NetworkThrottlingIndex=FFFFFFFF — removes Windows' artificial 10-packet-per-100ms limit. Critical for high-tick servers.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
-    { id: "InputLagTCP", title: "Reduce Input Lag via TCP (ACK Frequency + NoDelay)", desc: "Sets TcpAckFrequency=1, TCPNoDelay=1, EnablePMTUBHDetect=0 — eliminates ACK batching delay for lower ping response.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
-    { id: "DisableNagle", title: "Disable Nagle's Algorithm", desc: "Forces immediate packet sends — reduces ping variability (jitter) in real-time games.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
-    { id: "SetDNSPriority", title: "Optimize DNS Resolver Priority", desc: "Sets DNS cache TTL=86400 and disables negative caching — faster hostname resolution on game server connects.", impact: "MED", recommended: true },
-    { id: "DisableNDU", title: "Disable NDU (Network Diagnostics Usage)", desc: "Disables ndis.sys usage tracking service — eliminates the periodic I/O spikes it causes during gameplay.", impact: "MED" },
-    { id: "OptimizeTCP", title: "Optimize TCP/IP Stack", desc: "Tunes autotuninglevel, DCA, and netDMA for lower-latency packet processing.", impact: "MED" },
-    { id: "EnableTCPAutoTuning", title: "Enable TCP Auto-Tuning (Normal)", desc: "Allows Windows to dynamically adjust TCP receive window for maximum bandwidth.", impact: "LOW" },
-    { id: "DisablePowerThrottling", title: "Disable Network Power Throttling", desc: "Stops NIC from throttling throughput to save power — ensures full bandwidth at all times.", impact: "MED" },
-    { id: "DisableIPv6", title: "Disable IPv6 on All Adapters", desc: "Removes IPv6 binding from all network adapters — reduces routing overhead if your ISP/router is IPv4 only.", impact: "LOW" },
+    { id: "NetworkThrottling", title: "Remove Media-Playback Network Limit", desc: "Sets NetworkThrottlingIndex to off. Windows only limits non-media traffic (to about 10 packets per millisecond) while media is playing, and a game sends far fewer packets than that, so ping and input delay do not change. It can help large downloads that run while audio plays. Manual choice.", badge: "MANUAL", impact: "LOW", recommended: false },
+    { id: "InputLagTCP", title: "TCP Ack / No-Delay Values (Global Key)", desc: "Writes TCP no-delay and acknowledgement values to the global TCP/IP key. Microsoft documents these values per network adapter, not on this key, so Windows is not documented to read them here. They are TCP settings and most game traffic uses UDP. No change to ping or input delay has been measured. The per-adapter version is Active Adapter TCP Latency Settings. Manual choice.", badge: "MANUAL", impact: "LOW", recommended: false },
+    { id: "DisableNagle", title: "Nagle Values (Shared Keys)", desc: "Writes TCP no-delay and acknowledgement values to the shared TCP/IP keys instead of to a network adapter. Microsoft documents these values per network adapter, not on this key, so Windows is not documented to read them here. They are TCP settings and most game traffic uses UDP. No change to ping or input delay has been measured. The per-adapter version is Active Adapter TCP Latency Settings. Manual choice.", badge: "MANUAL", impact: "LOW", recommended: false },
+    { id: "SetDNSPriority", title: "DNS Cache Lifetime", desc: "Keeps successful name lookups for up to a day, stops keeping failed ones, and turns off TCP timestamps. DNS only turns a server name into an address when you connect. It does not carry game packets, so it cannot change in-match ping or input delay. Manual choice.", impact: "LOW", recommended: false },
+    { id: "DisableNDU", title: "Disable Network Data Usage Monitor", desc: "This driver only counts traffic for the data-usage pages in Task Manager and Settings; it does not decide how fast packets travel, so ping does not change. Turning it off fixed a memory leak on some older network drivers. Data-usage figures stop updating. Restart required. Manual choice.", impact: "LOW" },
+    { id: "OptimizeTCP", title: "TCP Global Defaults", desc: "Auto-tuning sizes the TCP download window. It affects download speed, not ping, and Normal is already the default on Windows 10 and 11. The chimney and DCA options in this command no longer exist on current Windows and are ignored. Manual choice.", impact: "LOW" },
+    { id: "EnableTCPAutoTuning", title: "TCP Auto-Tuning: Normal", desc: "Only useful if another tool turned auto-tuning off. It affects TCP download speed, not ping and not UDP game traffic. Manual choice.", impact: "LOW" },
+    { id: "DisablePowerThrottling", title: "USB 3 Link Power Management Off", desc: "Sets USB 3 Link Power Management to Off in the active power plan, on battery and plugged in. This is a USB setting, not a network or CPU setting: it can stop USB devices such as headsets, mice or Wi-Fi dongles from briefly dropping out. It does not change ping.", impact: "MED" },
+    { id: "DisableIPv6", title: "Prefer IPv4 Over IPv6 (Old 'Disable IPv6')", desc: "Despite the old name, this no longer turns IPv6 off: it writes the same value as Prefer IPv4 Over IPv6. It does not lower ping. Manual choice.", impact: "LOW" },
   ];
 
   const MEMORY_TWEAKS: TweakDef[] = [
@@ -187,41 +186,38 @@ export default function Registry() {
   ];
 
   const POWER_TWEAKS: TweakDef[] = [
-    { id: "SetHighPerformancePlan", title: "Force Ultimate Performance Power Plan", desc: "Unlocks the hidden Ultimate Performance plan and sets it active — eliminates all power-saving throttling.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
+    { id: "SetHighPerformancePlan", title: "Activate the Opti Gods Power Plan", desc: "Creates the Opti Gods Power Plan from the Windows Ultimate Performance plan (or from your current plan when Windows does not offer that one) and makes it the active plan. The Windows app also sets four processor speed-up and slow-down settings in it and turns USB 3 link power saving off. No voltage, boost limit or core pinning setting is changed. Undo switches back to the Balanced plan.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
     { id: "DisableUSBSuspend", title: "Disable USB Selective Suspend", desc: "Prevents Windows from sleeping USB ports — eliminates controller and headset input stutter.", impact: "MED", recommended: true },
     { id: "DisablePowerThrottlingAdv", title: "Disable Power Throttling (Advanced Registry Path)", desc: "Targets the specific PowerSettings GUID path and disables power throttling at the driver level.", badge: "NEW", impact: "MED" },
     ...(hw.isIntelCore && hw.cpuGeneration >= 4 && hw.cpuGeneration <= 8 ? [
-      { id: "IntelOldGenPowerOpt", title: "Intel 4th–8th Gen: Disable CPU Frequency Scaling + Power Throttle", desc: "Activates High Performance plan and locks CPU Min/Max processor state to 100%. Also disables Windows Power Throttling — on older Intel CPUs (Haswell through Coffee Lake) with no speed-shift hardware, this prevents the 50–150ms frequency ramp-up delay that causes frame-time spikes when shooting starts. Pair with Disable Core Parking for maximum effect.", badge: "Intel 4th–8th Gen", impact: "HIGH" as const, recommended: true },
+      { id: "IntelOldGenPowerOpt", title: "Intel 4th–8th Gen: Minimum and Maximum Processor State = 100%", desc: "Sets minimum and maximum processor state to 100% in the active power plan and checks both values. It does not switch the power plan and does not change Windows power throttling. No FPS gain has been measured for it, so it is never recommended automatically. Undo puts back the values this PC had before.", badge: "Intel 4th–8th Gen" },
     ] : []),
   ];
 
   const KERNEL_TWEAKS: TweakDef[] = [
-    { id: "RegistryNTFSOptimize", title: "NTFS: Disable Last Access Timestamp + 8.3 Filenames", desc: "Disables NtfsDisableLastAccessUpdate (removes per-read disk write), NtfsDisable8dot3NameCreation (no legacy short filenames), and sets MftZoneReservation=2 (12.5% MFT reserve). Reduces disk I/O by ~5-10% during game asset streaming — especially noticeable in GTA V's streaming zones.", badge: "NTFS", impact: "MED" },
+    { id: "RegistryNTFSOptimize", title: "NTFS: Disable Last Access Timestamp + 8.3 Filenames", desc: "Turns off NTFS last-access timestamps (removes a disk write on each file read) and legacy 8.3 short file names, and sets MftZoneReservation=2. It removes some disk writes; no FPS or input-delay change has been measured.", badge: "NTFS", impact: "MED" },
     { id: "RegistryIOPageLock", title: "Raise IOPageLockLimit for 16GB/32GB RAM Systems", desc: "Sets IOPageLockLimit based on total RAM — 2GB for 32GB systems, 1GB for 16GB. Allows the kernel to lock more physical pages for DMA/I/O operations. Reduces streaming stutter and improves asset throughput in open-world games. Safe on systems with 16GB+.", badge: "MEMORY", impact: "MED", warning: "Only beneficial on systems with 16 GB+ RAM. On 8 GB or less, raising IOPageLockLimit can starve user-space processes of physical pages." },
-    { id: "RegistryDPCLatency", title: "Reduce DPC Latency: AHCI Link Power Off + TSC Clock + No Dynamic Tick", desc: "Disables AHCI link power management (eliminates DPC spikes from storage sleep states), switches boot clock to TSC (lower overhead than HPET), sets TSC sync=enhanced, and disables dynamic tick. Targets DPC latency spikes from 100-500µs down to under 50µs during GTA V streaming.", badge: "KERNEL", impact: "HIGH" },
+    { id: "RegistryDPCLatency", title: "Retired — DPC Latency Bundle", desc: "This legacy action no longer changes anything. It used to turn off AHCI link power management, switch the boot clock to TSC and disable dynamic tick, and it was switched off because it destabilized some driver and hardware combinations. No DPC or input-delay figure was ever measured for it. To look for DPC spikes, use the DPC Latency page.", badge: "RETIRED", impact: "LOW" },
     { id: "RegistryLargePageHeap", title: "Set Accurate CPU Cache Hints + Disable Superfetch", desc: "Writes SecondLevelDataCache=512KB and ThirdLevelDataCache=16384KB (matching Ryzen 5 3500 L2/L3). Enables Prefetcher mode 3 (App+Boot) and disables Superfetch. Windows uses cache size hints for heap allocation alignment — accurate values reduce cache line conflicts in memory-intensive game threads.", badge: "MEMORY", impact: "LOW" },
   ];
 
   const ADVANCED_NETWORK_TWEAKS: TweakDef[] = [
-    { id: "NetDNSCloudflare", title: "Set DNS to Cloudflare (1.1.1.1)", desc: "Sets primary DNS to 1.1.1.1 and secondary to 1.0.0.1 — faster DNS resolution, lower latency on first-connect to game servers.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
-    { id: "NetDNSGoogle", title: "Set DNS to Google (8.8.8.8)", desc: "Sets primary DNS to 8.8.8.8, secondary to 8.8.4.4 — reliable alternative DNS with global anycast coverage.", impact: "MED" },
-    { id: "NetDisableQoS", title: "Disable QoS Packet Scheduler", desc: "Removes the QoS Packet Scheduler protocol binding from adapters — eliminates the 20% bandwidth reservation Windows applies by default.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
-    { id: "NetInterruptModeration", title: "Disable Interrupt Moderation", desc: "Disables NIC interrupt coalescing — each packet triggers an immediate CPU interrupt instead of batching. Reduces ping by 0.5–2ms at the cost of slightly higher CPU usage.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
-    { id: "NetRSSQueues", title: "Maximize RSS Queues", desc: "Sets Receive Side Scaling queue count to maximum — distributes network interrupt processing across all CPU cores.", impact: "MED" },
-    { id: "NetAdapterPowerSave", title: "Disable Network Adapter Power Saving", desc: "Prevents the NIC from entering low-power sleep states — eliminates 50–200ms wake latency when packets arrive after idle.", impact: "MED" },
-    { id: "NetTCPChimneyOffload", title: "Disable TCP Chimney Offload", desc: "Forces TCP processing back to the OS stack instead of NIC firmware — more consistent latency on modern NICs.", impact: "LOW" },
+    { id: "NetDNSCloudflare", title: "Cloudflare DNS (1.1.1.1)", desc: "DNS turns a name into an address when you connect. Cloudflare can resolve names faster or more reliably than a slow provider DNS. It does not carry game packets and does not change in-match ping.", badge: "RECOMMENDED", impact: "MED", recommended: true },
+    { id: "NetDNSGoogle", title: "Google DNS (8.8.8.8)", desc: "An alternative to Cloudflare DNS; apply only one DNS choice. DNS only turns a server name into an address when you connect. It does not carry game packets, so it cannot change in-match ping or input delay. Manual choice.", impact: "LOW" },
+    { id: "NetDisableQoS", title: "QoS Reservable Bandwidth Limit: Zero", desc: "Windows does not hold back part of your connection: Microsoft states the reserve is only used when a program asks for priority, and every other program uses it the rest of the time. This setting does not free bandwidth and does not lower ping. Manual choice.", badge: "MANUAL", impact: "LOW", recommended: false },
+    { id: "NetInterruptModeration", title: "Interrupt Moderation Off", desc: "Adapters normally wait a moment so several packets can share one interrupt. Turning that off removes the wait, which is a fraction of a millisecond per packet, and costs more CPU work during large downloads. The setting is read back, and adapters without it are skipped and reported. Restart required. It does not change your route to the game server.", badge: "RECOMMENDED", impact: "MED", recommended: true },
+    { id: "NetRSSQueues", title: "RSS Receive Queues", desc: "Runs the same checked step as RSS: 4 Receive Queues. Receive-side scaling spreads incoming packets across CPU cores. That matters at very high packet rates such as large downloads; a game receives too few packets for it to change ping or input delay. The setting is read back, and adapters without it are skipped and reported. Manual choice.", impact: "LOW" },
+    { id: "NetAdapterPowerSave", title: "Ethernet Energy Saving + Flow Control Off", desc: "Energy Efficient Ethernet lets the link sleep between packets; on a few adapters and switches that causes short drops, and turning it off fixes them. Flow control off stops the adapter pausing traffic, which can add packet loss on a congested link. Neither changes ping on a healthy connection. Each setting is read back, and adapters without them are skipped and reported. Restart required. Manual choice.", impact: "LOW" },
+    { id: "NetTCPChimneyOffload", title: "TCP Chimney Offload Off (Retired Setting)", desc: "Chimney Offload was retired in Windows 10, so this does nothing on current PCs apart from setting auto-tuning to Normal, the default. It does not change ping. Manual choice.", impact: "LOW" },
   ];
 
   const WIN11_GAMING_TWEAKS: TweakDef[] = [
     { id: "Win11DisableVBS", title: "Disable VBS (Virtualization-Based Security)", desc: "Disables VBS via registry and bcdedit — recovers 5–10% CPU overhead from hypervisor-enforced code integrity checks. Safe to disable on personal gaming PCs.", badge: "WIN11", impact: "HIGH", warning: "Disabling VBS removes memory integrity protection. Only safe on personal gaming PCs — not recommended for enterprise or shared systems." },
     { id: "Win11DisableHVCI", title: "Disable HVCI (Memory Integrity)", desc: "Turns off Hypervisor-Enforced Code Integrity — eliminates kernel-mode validation overhead on every driver call. 3–8% FPS improvement in CPU-bound titles.", badge: "WIN11", impact: "HIGH", warning: "Disabling HVCI allows unsigned or vulnerable kernel drivers to load. Only disable on a personal gaming-only PC." },
-    { id: "Win11ParkingCoreOverride", title: "Core Parking Override (MinCores=100%)", desc: "Forces all processor cores to remain unparked via hidden power plan setting — eliminates core wake latency during sudden frame spikes.", badge: "WIN11", impact: "MED" },
-    { id: "Win11ProcessorIdleMin", title: "Minimum Processor Idle State (C0 Only)", desc: "Restricts CPU to C0 idle state only — prevents deep C-state transitions that add 2–5ms wake latency during game threads.", badge: "WIN11", impact: "MED" },
+    { id: "Win11ParkingCoreOverride", title: "Core Parking: Keep All Cores Unparked (same step)", desc: "Runs the same step as Disable CPU Core Parking: minimum unparked cores = 100% in the active power plan. There is no separate Windows 11 setting, so turning on either one is enough.", badge: "WIN11" },
   ];
 
   const PROCESS_TWEAKS: TweakDef[] = [
-    { id: "ProcNUMAAware", title: "Enable NUMA-Aware Scheduling", desc: "Hints Windows scheduler to keep game threads on the same NUMA node — reduces cross-node memory latency on multi-CCX Ryzen CPUs.", badge: "RYZEN", impact: "MED" },
-    { id: "ProcAffinityFPS", title: "Set Game Affinity to Physical Cores Only", desc: "Configures IFEO to assign game processes to physical cores only (skip hyperthreaded/SMT cores) — reduces context-switch overhead in CPU-bound games.", badge: "SMT", impact: "MED" },
     { id: "ProcMMCSSGaming", title: "MMCSS Gaming Profile: High Priority", desc: "Sets Scheduling Category=High, SFIO Priority=High, GPU Priority=8, Priority=6, and Background Only=False.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
     { id: "ProcGPUSchedulerHigh", title: "GPU Scheduler Priority: High", desc: "Sets GPU scheduling priority to 8 (High) for game processes via IFEO PerfOptions — ensures GPU work queue is serviced before background compute.", badge: "RECOMMENDED", impact: "HIGH", recommended: true },
   ];
@@ -293,7 +289,7 @@ export default function Registry() {
           context="These tweaks modify Windows registry keys that control CPU scheduling, network stack behavior, GPU scheduling, and power plan. All changes are reversible — download the script and run it as Administrator."
           tips={[
             "Win32PrioritySeparation + Timer Resolution are the two most impactful tweaks for gaming.",
-            "NetworkThrottling + Nagle's Algorithm disable gives the biggest raw ping improvement.",
+            "Network rows do not change your route to the game server. Cloudflare DNS only speeds up name lookups; most other network rows are manual choices.",
             "Disable XboxGameBar and GameDVR — both inject into game processes even when 'off' in settings.",
           ]}
         />
@@ -362,7 +358,7 @@ export default function Registry() {
           </section>
 
           <V2TweakSection
-            heading="Network — Advanced Tuning"
+            heading="Network — DNS and Manual Settings"
             accent="blue"
             testIdSuffix="net-advanced"
             ids={["NetDNSCloudflare","NetDNSGoogle","NetDNSQuad9","NetMTUAutotune","NetTCPAutotuneAggressive","NetRSSTuning","NetDisableLargeSendOffload"]}
@@ -391,21 +387,7 @@ export default function Registry() {
             ids={["InputUSBPollingCheck","InputRawAccelBanner","InputMousePollHzVerify"]}
           />
 
-          <V2TweakSection
-            heading="AMD Zen 5 (Ryzen 9000-Series)"
-            accent="red"
-            testIdSuffix="zen5"
-            description="Curve Optimizer guidance, V-Cache pinning, and AGESA C-state policy for Ryzen 9000 / 9000X3D."
-            ids={["Zen5CurveOptimizer","Zen5PBOScalarLock","Zen5SMTSchedulerHint","Zen5AGESACStatePolicy","Zen5X3DCachePin"]}
-          />
 
-          <V2TweakSection
-            heading="Intel Arrow Lake / Lunar Lake (Core Ultra 200)"
-            accent="blue"
-            testIdSuffix="arrow-lake"
-            description="APO opt-in, Thread Director hints, and E-core park policy for Core Ultra 200-series."
-            ids={["ArrowAPOOptIn","ArrowThreadDirectorHint","ArrowEcoreParkPolicy","ArrowLunarLakePowerPlan","ArrowITDTelemetryOff"]}
-          />
         </div>
       </div>
     </AppLayout>

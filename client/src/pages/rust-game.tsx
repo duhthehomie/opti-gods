@@ -32,7 +32,7 @@ const SECTION_RECOMMENDED: Record<string, string[]> = {
   fps:      ["RustFPSUncap", "RustDisableVSync"],
   cpu:      ["RustHighPriority", "RustDisableThrottling", "RustGameMode"],
   graphics: ["RustLowShadows", "RustDisableMotionBlur", "RustWaterOff", "RustGrassShadowOff", "RustOcclusionOff", "RustDisableAniso", "RustDisableBloom"],
-  network:  ["RustNagleOff", "RustNetworkBuffer"],
+  network:  [],
 };
 
 const CFG_PREVIEW = `# Rust client.cfg — written to %AppData%\\Rust\\cfg\\client.cfg
@@ -202,7 +202,7 @@ export default function RustGame() {
                 : "fps.limit -1 and vsync.enabled false are the two biggest single wins — Rust has a default cap that tanks competitive play.",
               "Reducing shadow distance to 50 gives a large FPS boost in open-world areas with minimal visual impact.",
               isAmdCpu
-                ? `${cpuLabel} benefits most from the High Priority IFEO tweak — Rust's Unity engine is CPU-bound in raid scenarios and raids are where you need every frame.`
+                ? `${cpuLabel}: the priority tweak starts Rust ahead of normal-priority background apps. Compare your 1% lows with it on and off; no FPS gain has been measured for it.`
                 : "RustHighPriority via IFEO persists across reboots — more reliable than Steam's -high launch option.",
               "graphics.water 0 is especially effective on mid-range GPUs — water reflections are expensive in Rust's Unity renderer.",
             ]}
@@ -245,10 +245,8 @@ export default function RustGame() {
                 {([
                   {
                     id: "RustHighPriority",
-                    title: `Set Rust to Above Normal CPU + High I/O Priority (${cpuLabel})`,
-                    desc: isAmdCpu
-                      ? `Registers RustClient.exe in IFEO with CpuPriorityClass=3 (Above Normal) and IoPriority=3 (High) — persistent across every reboot. On ${cpuLabel}, Rust's Unity engine is CPU-bound in raid scenarios with many players and structures. Above Normal priority ensures Rust threads are scheduled before all background apps during peak raid moments.`
-                      : "Registers RustClient.exe in IFEO with CpuPriorityClass=3 and IoPriority=3 — persistent across every reboot. Ensures Windows always schedules Rust threads above background apps. More reliable than Steam's -high launch option, which only applies when Steam launches the game.",
+                    title: "Raise Rust CPU + I/O Priority (Persistent)",
+                    desc: "Registers RustClient.exe in Image File Execution Options so Windows starts it at High CPU priority on processors with 6 or more cores (Above Normal on smaller ones) and High I/O priority. It stays after a restart. Realtime priority is never used. No FPS gain has been measured for it.",
                     badge: "RECOMMENDED",
                     impact: "HIGH" as const,
                   },
@@ -355,16 +353,16 @@ export default function RustGame() {
                 {([
                   {
                     id: "RustNagleOff",
-                    title: "Disable Nagle Algorithm (Immediate Packet Send)",
-                    desc: "Sets TcpNoDelay=1 and TcpAckFrequency=1 — forces immediate TCP packet sends instead of batching segments. Reduces ping variance during raids and PvP. Nagle's algorithm adds up to 200ms of buffering on slow connections — disabling it tightens Rust's server tick alignment on any connection.",
-                    badge: "RECOMMENDED",
-                    impact: "MED" as const,
+                    title: "Rust Nagle Values (Global Key)",
+                    desc: "Writes TCP no-delay and acknowledgement values to the global TCP/IP key. Microsoft documents these values per network adapter, not on this key, so Windows is not documented to read them here. They are TCP settings and Rust gameplay uses UDP. No change to ping or input delay has been measured. Manual choice.",
+                    badge: "MANUAL",
+                    impact: "LOW" as const,
                   },
                   {
                     id: "RustNetworkBuffer",
-                    title: "Increase Network Socket Buffers to 256KB",
-                    desc: "Sets AFD receive and send buffers to 256KB — handles burst traffic from Rust servers during large raids (many players, structures, explosions) without packet loss or rubberbanding. Direct improvement during online-heavy scenarios like zerg raids.",
-                    impact: "MED" as const,
+                    title: "Default Socket Buffer Size: 256 KB (Rust)",
+                    desc: "This is one shared Windows value, not a per-game setting: whichever buffer tweak ran last wins, and every program that does not set its own buffer size gets it. Most games set their own. A bigger buffer does not make packets arrive sooner, so it does not lower ping or input delay. Manual choice.",
+                    impact: "LOW" as const,
                   },
                 ]).map((item, i) => (
                   <TweakRow key={item.id} id={item.id} title={item.title} description={item.desc}

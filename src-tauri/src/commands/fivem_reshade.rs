@@ -82,7 +82,7 @@ fn fivem_app_dir() -> Result<PathBuf, String> {
 }
 
 #[cfg(windows)]
-fn fivem_running() -> Result<bool, String> {
+pub(crate) fn fivem_running() -> Result<bool, String> {
     let processes = crate::commands::gaming_mode::native::list()?;
     Ok(processes.iter().any(|p| {
         let name = p.name.to_ascii_lowercase();
@@ -91,7 +91,7 @@ fn fivem_running() -> Result<bool, String> {
 }
 
 #[cfg(not(windows))]
-fn fivem_running() -> Result<bool, String> { Ok(false) }
+pub(crate) fn fivem_running() -> Result<bool, String> { Ok(false) }
 
 fn read_manifest(plugins: &Path) -> Option<Manifest> {
     let text = std::fs::read_to_string(plugins.join(MANIFEST)).ok()?;

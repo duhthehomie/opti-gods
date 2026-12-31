@@ -11,7 +11,8 @@ import {
   exportGta6Preset, freeGta6PresetName, GTA6_PRESET_DEFAULTS, importGta6Preset, parseGta6PresetCollection, presetSettingsMatch, presetSnapshot, presetToApply,
 } from "../client/src/lib/gta6-presets";
 import { summarizeGta6Log } from "../client/src/lib/gta6-log-summary";
-import { DETAIL_MAX, GTA6_TABLE_HEAD, Gta6LogStore, isRoutineLine, summarizeGta6History, type Gta6LogEntry } from "../client/src/lib/gta6-log-store";
+import { delayTip, headlineTip, LOW_LABEL, lowTip, MADE_LABEL, madeTip, PS_PICKER_NOTE, PS_PLAYER_NOTE, PS_SETUP_PLAYER, SCREEN_LABEL, SCREEN_TIP, screenValue, sourceLabel, sourceTip } from "../client/src/lib/gta6-stat-labels";
+import { DETAIL_MAX, GTA6_TABLE_HEAD, GTA6_TABLE_LEGEND, Gta6LogStore, isRoutineLine, summarizeGta6History, type Gta6LogEntry } from "../client/src/lib/gta6-log-store";
 import type { Gta6LayerSettings } from "../client/src/lib/tauri-bridge";
 
 let passed = 0;
@@ -76,6 +77,23 @@ test("the numbers for the buttons: all four save 16 ms and use 16 to 36 ms; Smoo
   assert.deepEqual(pacingRule(1, 10, true), { floorMs: 16, extraMs: 30, pct: 0.95, coverGaps: true });
   assert.equal(pacingRuleText(pacingRule(15, 16, true)), "16 ms, up to 36 ms, covers 95% of late frames and uneven game frames");
   assert.equal(pacingRuleText(pacingRule(0, 16, true)), "16 ms, up to 28 ms, covers 95% of late frames");
+});
+
+test("the approved Capped setup (4x, Lowest delay + Low-end GPU) keeps its buffer rule: 2 ms, up to 14 ms", () => {
+  const s = clicks({ ...FRESH, mult: 4 }, [4, 8]);
+  assert.deepEqual([s.mult, s.presets, s.jitterMs, s.vsr], [4, 12, 2, false]);
+  assert.deepEqual(pacingRule(s.presets ?? 0, s.jitterMs ?? 6, false), { floorMs: 2, extraMs: 12, pct: 0.95, coverGaps: false });
+  assert.equal(pacingRuleText(pacingRule(s.presets ?? 0, s.jitterMs ?? 6, false)), "2 ms, up to 14 ms, covers 95% of late frames");
+});
+test("every preset combination, mode and saved buffer: starts at or above the saved value, never above 52 ms", () => {
+  for (const uncapped of [false, true]) for (let presets = 0; presets < 16; presets++) for (let saved = 0; saved <= 16; saved++) {
+    const r = pacingRule(presets, saved, uncapped), where = `presets ${presets}, ${saved} ms, ${uncapped ? "Uncapped" : "Capped"}`;
+    assert.ok(r.floorMs >= saved, `floor, ${where}`);
+    assert.ok(r.extraMs >= 0, `extra, ${where}`);
+    assert.ok(r.floorMs + r.extraMs <= 52, `highest buffer, ${where}`);
+    assert.ok(r.pct === 0.9 || r.pct === 0.95, `share of late frames, ${where}`);
+    assert.equal(r.coverGaps, (presets & 1) !== 0, `uneven game frames, ${where}`);
+  }
 });
 
 console.log("The four preset buttons on leaq's hand-tuned setup");
@@ -387,7 +405,8 @@ test("made-up log: numbers, tabbed-out reports on their own line, freezes and er
   assert.match(out, /with Opti Gods tabbed out for part or all of the 10 s \(2 reports, not in the numbers above\): frames made per second middle 231, waits for the Xbox per 10 s middle 30/);
   assert.match(out, /frames made per second: lowest 234, middle 236, highest 238/);
   assert.match(out, /frames shown per second \(FPS counter\): lowest 239, middle 240, highest 242/);
-  assert.match(out, /frames from the Xbox per second: lowest 598, middle 600, highest 601/);
+  assert.match(out, /video frames from the Xbox per 10 s \(repeats included\): lowest 598, middle 600, highest 601/);
+  assert.doesNotMatch(out, /frames from the Xbox per second: /);
   assert.match(out, /pacing buffer in use: lowest 16\.0 ms, middle 17\.1 ms, highest 19\.5 ms/);
   assert.match(out, /waits for the Xbox per 10 s: lowest 9, middle 11, highest 20 \(longest single wait 94\.1 ms\)/);
   assert.match(out, /freezes logged: 1; errors logged: 2/);
@@ -400,6 +419,84 @@ test("a log without frame generation reports says so", () => {
     "  with Opti Gods tabbed out for part or all of the 10 s (1 report): frames made per second middle 180, waits for the Xbox per 10 s middle 30"]);
   // A line that is not text (damaged saved log) makes the summary fail loudly; the log builder catches that and still saves the log.
   assert.throws(() => summarizeGta6Log([undefined as unknown as string], 0));
+});
+
+test("the summary keeps game frames, Opti Gods frames and video frames apart", () => {
+  const withNew = (t: string, fresh: number) => `${line(t, 16, 17, 10, 50, 600, 240, 236)}, ${fresh} new (2 right after another), ${600 - fresh} repeated, cadence x`;
+  const out = summarizeGta6Log([withNew("0:10", 298), withNew("0:20", 301), withNew("0:30", 305)], 0).join("\n");
+  assert.match(out, /new game frames from the Xbox per second \(the game's own frame rate, before frame generation\): lowest 30, middle 30, highest 31/);
+  assert.match(out, /frames made per second: lowest 236, middle 236, highest 236/);
+  assert.match(out, /frames shown per second \(FPS counter\): lowest 240, middle 240, highest 240/);
+  assert.match(out, /video frames from the Xbox per 10 s \(repeats included\): lowest 600, middle 600, highest 600/);
+  // Lines from before the "new" count was read still give a summary, without the game-frames line.
+  assert.doesNotMatch(summarizeGta6Log([line("0:10", 16, 17, 10, 50, 600, 240, 236)], 0).join("\n"), /new game frames/);
+});
+
+console.log("What each frame-rate number is called");
+test("console frames, Opti Gods frames and screen frames never share a label", () => {
+  const labels = [sourceLabel("Xbox"), sourceLabel("PlayStation"), MADE_LABEL, SCREEN_LABEL, LOW_LABEL];
+  assert.deepEqual(labels, ["From Xbox", "From PlayStation", "Made with Framegen", "Reached the screen", "1% low"]);
+  assert.equal(new Set(labels).size, labels.length);
+});
+test("the Opti Gods number is never described as frames the game rendered", () => {
+  for (const tip of [madeTip(false), madeTip(true), headlineTip(true, "Xbox"), headlineTip(true, "PlayStation")]) assert.match(tip, /generated ones/);
+  assert.match(madeTip(false), /not frames the game rendered/);
+  assert.match(madeTip(true), /not frames the game rendered/);
+  assert.match(madeTip(true), /sends to Windows/);
+  assert.match(madeTip(true), /at most its refresh rate: see Reached the screen/);
+  assert.equal(madeTip(false, "Uncapped is picked"), "Uncapped is picked");
+  assert.match(headlineTip(true, "Xbox"), /"From Xbox" line/);
+  assert.match(headlineTip(true, "PlayStation"), /"From PlayStation" line/);
+  assert.match(headlineTip(false, "Xbox"), /no frames are added/);
+});
+test("console frames: the game's own frame rate on Xbox, the captured chiaki-ng window on PlayStation", () => {
+  assert.match(sourceTip("Xbox"), /New game frames arriving from your Xbox each second, before Opti Gods frame generation/);
+  assert.match(sourceTip("Xbox"), /game's own frame rate/);
+  assert.doesNotMatch(sourceTip("Xbox"), /chiaki/);
+  assert.match(sourceTip("PlayStation"), /window of the separate chiaki-ng player/);
+  assert.match(sourceTip("PlayStation"), /Measured on this PC, not on the PlayStation/);
+  assert.match(delayTip("Xbox"), /Does not include the game, the Xbox, the network or your screen\.$/);
+  assert.match(delayTip("PlayStation"), /the PlayStation, the chiaki-ng player and the capture of its window, the network or your screen\.$/);
+});
+test("screen frames come only from Screen check; 1% low says when generated frames are in it", () => {
+  assert.equal(screenValue(null), "press Screen check");
+  assert.equal(screenValue({ shown: 165, tearing: false }), "165/s (no tearing)");
+  assert.equal(screenValue({ shown: 238, tearing: true }), "238/s (tearing on)");
+  assert.match(SCREEN_TIP, /Intel PresentMon/);
+  assert.match(lowTip(true), /Generated frames are included, so this is not the console's own 1% low/);
+  assert.doesNotMatch(lowTip(false), /[Gg]enerated/);
+});
+test("PlayStation is described as the separate chiaki-ng player, captured, not as an Opti Gods stream", () => {
+  assert.match(PS_PLAYER_NOTE, /^PlayStation streaming is not built into Opti Gods\./);
+  assert.match(PS_PLAYER_NOTE, /chiaki-ng, a separate free open-source Remote Play player that is not made or supported by Sony or by Opti Gods/);
+  assert.match(PS_PLAYER_NOTE, /shows a capture of its window/);
+  assert.match(PS_PLAYER_NOTE, /The capture adds some delay/);
+  assert.match(PS_PICKER_NOTE, /separate chiaki-ng player, captured/);
+  assert.equal(PS_SETUP_PLAYER, "chiaki-ng window captured by Opti Gods (PlayStation)");
+});
+test("the log legend says what made, shown and sent count, and what a PlayStation session is", () => {
+  const legend = GTA6_TABLE_LEGEND.join(" ");
+  assert.match(legend, /made = frames Opti Gods made per second \(the console's frames plus generated ones\)/);
+  assert.match(legend, /shown = the FPS counter: in Capped, new pictures per second at page draws/);
+  assert.match(legend, /"screen check" lines hold what really reached it/);
+  assert.match(legend, /sent = video frames from the Xbox in the 10 s, repeats included/);
+  assert.match(legend, /the game's own frame rate is the "new" count in the frames line/);
+  assert.match(legend, /PlayStation sessions: the picture is a capture of the separate chiaki-ng player's window/);
+});
+test("the panel, the counter over the picture and the setup screen take their words from the label file", () => {
+  const read = (...parts: string[]) => readFileSync(join(process.cwd(), "client", "src", ...parts), "utf8");
+  const panel = read("components", "gta6-stats-panel.tsx"), player = read("components", "gta6-xhome-player.tsx"), setup = read("components", "gta6-playstation.tsx"), page = read("pages", "gta6.tsx");
+  for (const [name, src] of [["panel", panel], ["player", player]] as const) {
+    assert.equal(/From Xbox|From \$\{source\}/.test(src), false, `${name}: the console label is written out`);
+    assert.match(src, /sourceLabel\(/, name);
+    assert.match(src, /MADE_LABEL/, name);
+  }
+  const panels = page.match(/<Gta6StatsPanel [^>]*>/g) ?? [];
+  assert.ok(panels.length >= 2);
+  for (const tag of panels) assert.ok(tag.includes('source={platform === "playstation" ? "PlayStation" : "Xbox"}'), `a panel is not told which console it shows: ${tag}`);
+  assert.match(setup, /\{PS_PLAYER_NOTE\}/);
+  assert.match(page, /note: PS_PICKER_NOTE/);
+  assert.equal(/streaming is not built yet|setup screen only|Opti Gods \(PlayStation\)/.test(setup + page), false, "old wording that hides the separate player");
 });
 
 console.log("Whole-session log: table, setups, marks, kept lines, restart carry");

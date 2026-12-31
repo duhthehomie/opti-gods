@@ -21,11 +21,11 @@ const MOUSE_TWEAKS = [
   },
   {
     id: "RegistryDPCLatency",
-    title: "Reduce DPC Latency (Interrupt Handling Core Fix)",
-    desc: "Disables AHCI link power management, switches boot clock to TSC, disables dynamic tick — drives DPC interrupt spikes from 100–500µs down to under 50µs. The kernel-level re-engineering that delivers sub-0.02ms mouse response.",
-    badge: "INTERRUPT FIX",
-    impact: "HIGH" as const,
-    recommended: true,
+    title: "Retired — DPC Latency Bundle",
+    desc: "This legacy action no longer changes anything. It used to turn off AHCI link power management, switch the boot clock to TSC and disable dynamic tick, and it was switched off because it destabilized some driver and hardware combinations. No DPC or input-delay figure was ever measured for it. To look for DPC spikes, use the DPC Latency page.",
+    badge: "RETIRED",
+    impact: "LOW" as const,
+    recommended: false,
   },
   {
     id: "ProcMMCSSGaming",
@@ -52,11 +52,11 @@ const MOUSE_TWEAKS = [
   },
   {
     id: "InputLagTCP",
-    title: "TCP: No-Delay + ACK Frequency = 1 (Zero Buffering)",
-    desc: "Sets TcpAckFrequency=1, TCPNoDelay=1 — mouse click network packets fire instantly with no ACK batching. Zero input buffering at the TCP layer for online games.",
-    badge: "ZERO BUFFER",
-    impact: "HIGH" as const,
-    recommended: true,
+    title: "TCP Ack / No-Delay Values (Global Key)",
+    desc: "Writes TCP no-delay and acknowledgement values to the global TCP/IP key. Microsoft documents these values per network adapter, not on this key, so Windows is not documented to read them here. They are TCP settings and most game traffic uses UDP. No change to ping or input delay has been measured. The per-adapter version is Active Adapter TCP Latency Settings. Manual choice.",
+    badge: "MANUAL",
+    impact: "LOW" as const,
+    recommended: false,
   },
   {
     id: "MouseDataQueueSize",

@@ -23,6 +23,13 @@ pub struct HardwareScan {
     pub os_build: Option<u32>,
     pub cpu_cores: Option<u32>,
     pub cpu_threads: Option<u32>,
+    /// Core layout by kind, counted from the Windows processor list. None
+    /// when Windows does not report it; never guessed from the model name.
+    /// Efficiency counts are 0 when every core is the same kind.
+    pub cpu_performance_cores: Option<u32>,
+    pub cpu_performance_threads: Option<u32>,
+    pub cpu_efficiency_cores: Option<u32>,
+    pub cpu_efficiency_threads: Option<u32>,
     pub is_laptop: Option<bool>,
 }
 
@@ -53,6 +60,12 @@ pub async fn scan_hardware() -> Result<HardwareScanResult, String> {
                 .map_err(|error| format!("WMI scan failed: {error:#}"))?;
             let monitors = display_scan::monitors();
             hardware.refresh_hz = monitors.iter().filter_map(|m| m.max_hz).max();
+            if let Some(layout) = crate::commands::gaming_mode::native::cpu_topology() {
+                hardware.cpu_performance_cores = Some(layout.performance_cores);
+                hardware.cpu_performance_threads = Some(layout.performance_threads);
+                hardware.cpu_efficiency_cores = Some(layout.efficiency_cores);
+                hardware.cpu_efficiency_threads = Some(layout.efficiency_threads);
+            }
             // Thermal zones are not CPU-package sensors. Live CPU data comes
             // only from the continuous signed-driver hardware sensor helper.
             hardware.cpu_temp_c = None;

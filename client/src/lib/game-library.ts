@@ -39,7 +39,7 @@ export const GAMES: GameEntry[] = [
       "steamapps\\common\\Call of Duty Modern Warfare 2\\cod.exe",
     ],
     processName: "cod.exe",
-    tweaks: ["Above Normal CPU priority (IFEO persistent)", "Disable TCP timestamps for lower RTT", "Set socket send/receive buffers to 256KB"],
+    tweaks: ["Above Normal CPU priority (IFEO persistent)"],
   },
   {
     id: "game_apex",
@@ -61,7 +61,7 @@ export const GAMES: GameEntry[] = [
     coverGradient: "from-zinc-900 via-slate-800 to-zinc-950",
     detectPaths: ["C:\\Program Files (x86)\\Call of Duty", "C:\\Program Files\\Battle.net Apps\\Call of Duty"],
     processName: "cod.exe",
-    tweaks: ["Above Normal CPU priority", "Disable Battle.net overlay agent", "Increase network socket buffer for BR servers"],
+    tweaks: ["Above Normal CPU priority", "Disable Battle.net overlay agent"],
   },
   {
     id: "game_lol",
@@ -83,7 +83,7 @@ export const GAMES: GameEntry[] = [
     coverGradient: "from-orange-900 via-orange-800 to-zinc-900",
     detectPaths: ["C:\\Program Files (x86)\\Overwatch\\_retail_\\Overwatch.exe", "C:\\Program Files\\Overwatch\\_retail_\\Overwatch.exe"],
     processName: "Overwatch.exe",
-    tweaks: ["Above Normal CPU priority", "Disable Blizzard agent background service", "Network buffer tuning for 64-tick servers"],
+    tweaks: ["Above Normal CPU priority", "Disable Blizzard agent background service"],
   },
   {
     id: "game_siege",
@@ -136,7 +136,7 @@ export const GAMES: GameEntry[] = [
     coverGradient: "from-stone-900 via-neutral-800 to-zinc-900",
     detectPaths: ["C:\\Battlestate Games\\EFT\\EscapeFromTarkov.exe", "C:\\Games\\EFT\\EscapeFromTarkov.exe"],
     processName: "EscapeFromTarkov.exe",
-    tweaks: ["High CPU priority (EFT is extremely CPU-heavy)", "Disable Windows Game DVR for EFT", "Expand socket buffer for server desync reduction"],
+    tweaks: ["High CPU priority (EFT is extremely CPU-heavy)", "Disable Windows Game DVR for EFT"],
   },
   {
     id: "game_pubg",
@@ -166,7 +166,7 @@ export const GAMES: GameEntry[] = [
     coverUrl: "https://cdn.cloudflare.steamstatic.com/steam/apps/570/header.jpg",
     detectPaths: ["Steam\\steamapps\\common\\dota 2 beta\\game\\bin\\win64\\dota2.exe"],
     processName: "dota2.exe",
-    tweaks: ["Above Normal CPU priority", "Disable Steam friend presence during gaming (CPU)", "Optimize network tick for South Asian servers"],
+    tweaks: ["Above Normal CPU priority", "Disable Steam friend presence during gaming (CPU)"],
   },
   {
     id: "game_warframe",
@@ -255,9 +255,7 @@ export const GAMES: GameEntry[] = [
     tweaks: [
       "Full PerfOptions stack on FiveM.exe + all FiveM_bXXXX_GTAProcess builds",
       "Add FiveM.app to Defender exclusions (biggest single cause of FiveM stutter)",
-      "DNS set to Cloudflare 1.1.1.1 for faster server resolution",
       "SystemResponsiveness=10 — 90% CPU budget to game (Discord/audio safe)",
-      "512KB send/receive network buffer — reduces packet batching lag",
     ],
   },
   {
@@ -277,7 +275,6 @@ export const GAMES: GameEntry[] = [
     tweaks: [
       "Above Normal CPU priority (IFEO persistent) + High I/O",
       "Disable Epic Games overlay service for lower frame variance",
-      "Network buffer tuning for competitive 120Hz tick servers",
       "GPU Priority 8 — critical for smooth 120/144fps physics",
     ],
   },
@@ -309,7 +306,6 @@ export const GAMES: GameEntry[] = [
       "MMCSS Games task fully tuned: Priority=6, GPU Priority=8, Scheduling Category=High, SFIO Priority=High, SystemResponsiveness=10 — game thread gets maximum CPU slice over all background tasks",
       "Windows Defender exclusion written for the full install directory — eliminates mid-raid .pak file scan stutters during hot-load asset streaming in extraction zones",
       "Windows Game Mode + Game Config registry keys registered for ARC-Win64-Shipping.exe — ensures Windows scheduler treats the process as a foreground high-priority game at all times",
-      "Network buffers expanded to 512KB (AFD DefaultReceiveWindow/DefaultSendWindow) — reduces packet batching lag during high-player-density extraction zone PvP and ARC squad synchronisation",
       "NVIDIA DXCache and GLCache shader folders added to Defender exclusions — stops shader-compile micro-stutters on first encounter with new enemy types, environments, and visual effects mid-raid",
     ],
   },
@@ -343,7 +339,6 @@ export const GAMES: GameEntry[] = [
       "MMCSS Games task: Priority=6, GPU Priority=8, Scheduling Category=High, Background Only=False, SystemResponsiveness=10 — game thread gets maximum CPU slice over background processes",
       "Windows Defender exclusion written for the full install folder — eliminates mid-match .pak scan stutters during hot-reload asset streaming",
       "Windows Game Mode + Game Config reg keys registered — ensures scheduler treats 007FirstLight-Win64-Shipping.exe as a foreground high-priority game process",
-      "Network send/receive buffers: 512KB (AFD) for low-latency online co-op lobby traffic and mission host P2P synchronisation",
       "NVIDIA shader cache pre-warming path added to Defender exclusions (LocalAppData DXCache + GLCache) — stops shader-compile stutters on first encounter with new shaders mid-mission",
       "CPU core unparking enforced + dynamic tick disabled — ensures all physical cores are available for UE5 worker thread pool during physics-heavy sequences",
     ],
@@ -366,7 +361,6 @@ export const GAMES: GameEntry[] = [
       "High I/O priority for Battle Royale asset streaming",
       "GPU Priority 8 for frame delivery consistency (critical at 144+ fps)",
       "Defender exclusion for Fortnite folder (eliminates pak-scan stutters on drop)",
-      "512KB network buffer — reduces packet batching lag on drop-phase servers",
     ],
   },
   {
@@ -387,7 +381,6 @@ export const GAMES: GameEntry[] = [
       "High I/O priority for hero ability asset streaming",
       "GPU Priority 8 for consistent team-fight frame delivery",
       "Disable NetEase telemetry background tasks",
-      "Network buffer tuning for 60-tick competitive servers",
     ],
   },
 ];
@@ -397,28 +390,28 @@ export const GAMES: GameEntry[] = [
 // Games not listed here fall back to showing their text-description tweaks.
 export const GAME_TWEAK_IDS: Partial<Record<string, string[]>> = {
   game_fivem: [
-    "FiveMCacheClear", "FiveMHighPriority", "FiveMNetworkBuffer",
+    "FiveMCacheClear", "FiveMHighPriority",
     "FiveMQueueFix", "FiveMFullPerfStack", "FiveMGTAProcessPerfOptions",
-    "FiveMRenderingBoost", "FiveMGPUPriorityStack", "FiveMDisableLSO",
-    "FiveMEnableRSS", "FiveMReduceNPCDensity", "FiveMReduceShadowQuality",
+    "FiveMRenderingBoost", "FiveMGPUPriorityStack",
+    "FiveMReduceNPCDensity", "FiveMReduceShadowQuality",
     "FiveMCommandLineTweaks", "FiveMDisableMPO",
   ],
   game_fortnite: [
     "FortniteHighPriority", "FortniteUncapLobbyFPS", "FortniteUncapGameFPS",
     "FortniteDisableVSync", "FortniteEngineStreaming", "FortniteDisableMotionBlur",
-    "FortniteNetworkBuffer", "FortniteLowShadows", "FortniteDisableLumen",
+    "FortniteLowShadows", "FortniteDisableLumen",
     "FortniteGameMode", "FortniteDisableThrottling", "CpuFortniteIFEO",
   ],
   game_cod: [
-    "CodDisableTelemetry", "CodTdrDelay", "CodMMCSS", "CodQoSPolicy",
+    "CodDisableTelemetry", "CodTdrDelay", "CodMMCSS",
     "CodFramePacing", "CodMemPriority", "CpuCodIFEO",
   ],
   game_warzone: [
-    "CodDisableTelemetry", "CodTdrDelay", "CodMMCSS", "CodQoSPolicy",
+    "CodDisableTelemetry", "CodTdrDelay", "CodMMCSS",
     "CodFramePacing", "CodMemPriority", "CpuCodIFEO",
   ],
   game_gta5: [
-    "FiveMHighPriority", "FiveMNetworkBuffer", "FiveMWorkingSet",
+    "FiveMHighPriority", "FiveMWorkingSet",
     "FiveMReduceNPCDensity", "FiveMReduceShadowQuality",
     "FiveMCommandLineTweaks", "FiveMGPUPriorityStack",
   ],

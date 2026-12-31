@@ -36,24 +36,6 @@ export const TWEAK_REGISTRY_TARGETS: Record<string, TweakRegistryTarget[]> = {
    "value": 1
   }
  ],
- "AmdCpuCoalescingOff": [
-  {
-   "hive": "HKLM",
-   "path": "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power",
-   "name": "CoalescingTimerInterval",
-   "type": "dword",
-   "value": 0
-  }
- ],
- "AmdCpuSchedulerHint": [
-  {
-   "hive": "HKLM",
-   "path": "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\kernel",
-   "name": "SchedulerAssist",
-   "type": "dword",
-   "value": 1
-  }
- ],
  "AmdD3DOptimize": [
   {
    "hive": "HKCU",
@@ -226,33 +208,6 @@ export const TWEAK_REGISTRY_TARGETS: Record<string, TweakRegistryTarget[]> = {
    "name": "TdrDelay",
    "type": "dword",
    "value": 8
-  }
- ],
- "ArrowAPOOptIn": [
-  {
-   "hive": "HKLM",
-   "path": "SOFTWARE\\Intel\\APO",
-   "name": "Enabled",
-   "type": "dword",
-   "value": 1
-  }
- ],
- "ArrowITDTelemetryOff": [
-  {
-   "hive": "HKLM",
-   "path": "SOFTWARE\\Intel\\TelemetryService",
-   "name": "Enabled",
-   "type": "dword",
-   "value": 0
-  }
- ],
- "ArrowThreadDirectorHint": [
-  {
-   "hive": "HKLM",
-   "path": "SYSTEM\\CurrentControlSet\\Control\\Power",
-   "name": "HeteroPolicyInEffect",
-   "type": "dword",
-   "value": 5
   }
  ],
  "ClearPagefileOnShutdown": [
@@ -1059,15 +1014,6 @@ export const TWEAK_REGISTRY_TARGETS: Record<string, TweakRegistryTarget[]> = {
    "value": 5
   }
  ],
- "FiveMEnableRSS": [
-  {
-   "hive": "HKLM",
-   "path": "SYSTEM\\CurrentControlSet\\Services\\Ndis\\Parameters",
-   "name": "RssBaseCpu",
-   "type": "dword",
-   "value": 1
-  }
- ],
  "FiveMFullPerfStack": [
   {
    "hive": "HKLM",
@@ -1153,13 +1099,6 @@ export const TWEAK_REGISTRY_TARGETS: Record<string, TweakRegistryTarget[]> = {
    "name": "SystemResponsiveness",
    "type": "dword",
    "value": 0
-  },
-  {
-   "hive": "HKLM",
-   "path": "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Multimedia\\SystemProfile",
-   "name": "NetworkThrottlingIndex",
-   "type": "dword",
-   "value": 4294967295
   }
  ],
  "FiveMNetworkBuffer": [
@@ -3677,24 +3616,6 @@ export const TWEAK_REGISTRY_TARGETS: Record<string, TweakRegistryTarget[]> = {
    "name": "DisableWpbtExecution",
    "type": "dword",
    "value": 1
-  }
- ],
- "Zen5SMTSchedulerHint": [
-  {
-   "hive": "HKLM",
-   "path": "SYSTEM\\CurrentControlSet\\Control\\Power",
-   "name": "HeteroPolicyInEffect",
-   "type": "dword",
-   "value": 4
-  }
- ],
- "Zen5X3DCachePin": [
-  {
-   "hive": "HKLM",
-   "path": "SOFTWARE\\Microsoft\\Windows\\GameBar",
-   "name": "PreferredCcd",
-   "type": "dword",
-   "value": 0
   }
  ],
  "su_chrome": [

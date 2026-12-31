@@ -142,6 +142,17 @@ const ryzen = buildSafeWindowsCommandOverride("FiveM3500PerfPlan");
     assert.ok(codPlan);
     assert.match(codPlan, /SCHEME_CURRENT/);
     assert.doesNotMatch(codPlan, /8c5e7fda|893dee8e|bc5038f7/);
+    // Windows translates the powercfg labels, so the current value is read by position, not by English text.
+    for (const command of [intel, codPlan]) {
+      assert.doesNotMatch(command, /Current AC Power Setting Index/);
+      assert.match(command, /function Get-OgAcValue/);
+    }
+    // An Undo that restores nothing stops with an error instead of printing "Undo complete".
+    for (const id of ["IntelOldGenPowerOpt", "Cod3500PowerPlan", "CpuIdleMin100", "CpuBoostModeAggressive", "AmdCpuPowerPinMax", "AmdCpuCStatePolicy", "CpuEppPerformance", "CpuFastRampUp", "CpuActiveCooling"]) {
+      const undo = getTweakUndoEntry(id)?.commands.join("\n") ?? "";
+      assert.match(undo, /\[NOT UNDONE\]/, id + " undo must say when nothing was restored");
+      assert.match(undo, /throw 'Nothing was undone/, id + " undo must stop when nothing was restored");
+    }
 
     const nvidia = buildSafeWindowsCommandOverride("EnableNvidiaMSIPro");
     assert.ok(nvidia);
