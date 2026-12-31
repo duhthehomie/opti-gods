@@ -1,4 +1,4 @@
-export const DISCORD_INVITE = "https://discord.gg/nQagPU5a4Z";
+export { DISCORD_INVITE } from "@shared/brand-links";
 export const SUPPORT_EMAIL = "duhthehomie@gmail.com";
 
 export type SupportDraft = {

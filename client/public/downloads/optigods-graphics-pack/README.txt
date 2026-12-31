@@ -1,7 +1,7 @@
 ============================================================
   OPTI GODS - SMOOTH GRAPHICS PACK v1.0
   For FiveM | Optimized for light-game players
-  Discord: discord.gg/C8WrQknN9k
+  Discord: https://discord.gg/nQagPU5a4Z
 ============================================================
 
 WHAT'S IN THIS PACK
@@ -43,5 +43,5 @@ NEED MORE FPS?
 Visit the Opti Gods dashboard for 329 PC tweaks +
 custom PowerShell scripts built for your hardware.
 
-Discord: discord.gg/C8WrQknN9k
+Discord: https://discord.gg/nQagPU5a4Z
 ============================================================

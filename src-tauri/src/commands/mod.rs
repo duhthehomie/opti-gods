@@ -17,6 +17,7 @@ pub mod stream_watch;
 pub mod fivem_reshade;
 pub mod fivem_sky;
 pub mod fivem_sky_store;
+pub mod graphics;
 pub mod fivem_session_profile;
 pub mod sound;
 pub mod hardware;

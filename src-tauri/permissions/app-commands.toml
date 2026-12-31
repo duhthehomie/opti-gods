@@ -164,6 +164,26 @@ description = "Open a detected FiveM application data folder in Explorer."
 commands.allow = ["open_fivem_folder"]
 
 [[permission]]
+identifier = "allow-install-fivem-reshade"
+description = "Install the current official ReShade release into FiveM without replacing existing plug-ins."
+commands.allow = ["install_fivem_reshade"]
+
+[[permission]]
+identifier = "allow-install-fivem-reshade-assets"
+description = "Import selected ReShade presets, shaders, and textures without overwriting existing files."
+commands.allow = ["install_fivem_reshade_assets"]
+
+[[permission]]
+identifier = "allow-install-realistic-sky-variant"
+description = "Install a validated realistic sky variant from the user's existing FiveM file."
+commands.allow = ["install_realistic_sky_variant"]
+
+[[permission]]
+identifier = "allow-restore-realistic-sky"
+description = "Restore the original FiveM sky file when it has not changed since installation."
+commands.allow = ["restore_realistic_sky"]
+
+[[permission]]
 identifier = "allow-open-msi-utility"
 description = "Launch the verified bundled MSI Utility v3 for an authorized Pro session."
 commands.allow = ["open_msi_utility"]
@@ -303,6 +323,9 @@ permissions = [
   "allow-save-fivem-pack-zip",
   "allow-uninstall-fivem-pack",
   "allow-open-fivem-folder",
+  "allow-install-fivem-reshade",
+  "allow-install-realistic-sky-variant",
+  "allow-restore-realistic-sky",
    "allow-open-msi-utility",
    "allow-import-nvidia-preset",
   "allow-scan-task-manager",

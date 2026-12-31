@@ -4,7 +4,7 @@ game 'gta5'
 name 'Opti Gods Smooth'
 description 'Smooth, clean FiveM graphics pack by Opti Gods — light-game optimized'
 version '1.0.0'
-author 'Opti Gods | discord.gg/C8WrQknN9k'
+author 'Opti Gods | https://discord.gg/nQagPU5a4Z'
 
 files {
     'timecycle_mods_1.xml'

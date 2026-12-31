@@ -1,4 +1,5 @@
 import nodemailer from "nodemailer";
+import { DISCORD_INVITE } from "../shared/brand-links";
 
 function getTransporter() {
   const user = process.env.EMAIL_USER;
@@ -58,7 +59,7 @@ export async function sendProCode(toEmail: string, code: string, siteUrl: string
 
     <p style="color:#71717a;font-size:13px;line-height:1.7;margin:0 0 24px;">
       need help or have questions? drop in the discord and i'll sort you out:<br>
-      <a href="https://discord.gg/optigods" style="color:#5865f2;text-decoration:none;">discord.gg/optigods</a>
+      <a href="${DISCORD_INVITE}" style="color:#5865f2;text-decoration:none;">${DISCORD_INVITE}</a>
     </p>
 
     <div style="border-top:1px solid #1c1c1c;padding-top:16px;margin-top:8px;">
@@ -87,7 +88,7 @@ IMPORTANT — READ THIS:
 - if your code ever stops working, message me on discord and i'll revive it instantly. no questions, no extra cost.
 - but if you give your code to anyone else, you'll get a permanent ban and you'll have to buy a brand new code to get back in. one code = one person.
 
-need help? join the discord: discord.gg/optigods
+need help? join the discord: ${DISCORD_INVITE}
 
 — leaq
     `.trim(),
