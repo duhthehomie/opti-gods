@@ -31,6 +31,7 @@ import { REVIEWED_PERFORMANCE_COMMANDS, REVIEWED_PERFORMANCE_UNDO } from "./cs2-
 import { PRO_VALIDATION_ACTION_IDS } from "@shared/pro-validation-actions";
 import { buildLocalGraphicsPack } from "./graphics-pack-local";
 import { generateGraphicsLooks } from "./graphics-look-ai";
+import { buildGraphicsStudioAiAnswer } from "./graphics-studio-ai";
 
 // Single source of truth for the Process Lasso IFEO fallback executable list.
 const GAME_WHITELIST_PS_ARRAY = GAME_WHITELIST
@@ -8861,6 +8862,16 @@ Rules:
   });
 
   // ── Graphics Studio — Discord-ID-locked per-user access ─────────────────────
+
+  // Keep the assistant on the same bounded styles shown in Graphics Studio.
+  // It may explain detected specs, but never invents sky files or FPS gains.
+  app.post("/api/ai/graphics-studio", rateLimit(20, 60_000, 30), async (req, res) => {
+    const { description, hardware } = req.body as { description?: string; hardware?: unknown };
+    if (typeof description !== "string" || !description.trim() || description.length > 500) {
+      return res.status(400).json({ error: "description required (max 500 chars)" });
+    }
+    return res.json(await buildGraphicsStudioAiAnswer(description, hardware));
+  });
 
   // These immutable, content-addressed files live in private App Storage so the
   // Windows installer can fetch only the reviewed cloud/contrail payloads.

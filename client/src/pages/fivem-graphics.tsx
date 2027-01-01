@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { strToU8, zipSync } from "fflate";
 import {
-  AlertCircle, CheckCircle2, Download, FolderOpen, Info, LayoutGrid, Loader2, Lock, Monitor,
+  AlertCircle, CheckCircle2, Download, FolderOpen, Info, LayoutGrid, Loader2, Lock, Monitor, Sun,
   RotateCcw, Save, Shield, SlidersHorizontal, Sparkles, Trash2, Wand2, Zap,
 } from "lucide-react";
 import {
@@ -13,6 +13,7 @@ import { loginWithDiscord } from "@/hooks/use-auth";
 import { apiUrl } from "@/lib/api-base";
 import { getNativeAuthHeaders } from "@/lib/queryClient";
 import { AppLayout } from "@/components/layout/app-layout";
+import GraphicsStudioReleasePanel from "@/components/graphics-studio/GraphicsStudioReleasePanel";
 import { Slider } from "@/components/ui/slider";
 import { cn } from "@/lib/utils";
 import { showLoginError, showLoginSuccess } from "@/lib/auth-feedback";
@@ -451,9 +452,11 @@ function GateChecking() {
 }
 
 // ── Pack Maker ────────────────────────────────────────────────────────────────
-export type PackMakerTab = "looks" | "ai" | "tune" | "reshade" | "info";
+export type PackMakerTab = "realistic" | "realistic-builder" | "looks" | "ai" | "tune" | "reshade" | "info";
 
 const TABS: Array<{ id: PackMakerTab; label: string; icon: typeof Info }> = [
+  { id: "realistic", label: "Realistic sky packs", icon: Sun },
+  { id: "realistic-builder", label: "Build a realistic pack", icon: Sparkles },
   { id: "looks", label: "Looks", icon: LayoutGrid },
   { id: "ai", label: "AI assistant", icon: Wand2 },
   { id: "tune", label: "Fine-tune", icon: SlidersHorizontal },
@@ -1018,9 +1021,13 @@ export function GraphicsPackMaker({ initialTab = "looks" }: { initialTab?: PackM
         </div>
       )}
 
+      {tab === "realistic" && <GraphicsStudioReleasePanel mode="packs" />}
+      {tab === "realistic-builder" && <GraphicsStudioReleasePanel mode="builder" />}
+
       {/* ── ReShade ── */}
       {tab === "reshade" && (
         <section className="space-y-5">
+          <GraphicsStudioReleasePanel mode="reshade" />
           <div className={cn(card, "px-6 py-5")}>
             <div className="flex items-center gap-2 mb-2">
               <Monitor className="w-4 h-4 text-red-400" />

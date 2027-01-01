@@ -1367,3 +1367,111 @@ export async function fivemSkyRestore(): Promise<NativeFivemSkyStatus> {
   if (!isNative()) throw new Error(SKY_NEEDS_APP);
   return invoke<NativeFivemSkyStatus>("fivem_sky_restore");
 }
+
+export interface ReShadeInstallProgress {
+  stage: string;
+  percent: number;
+}
+
+export interface ReShadeInstallResult {
+  ok: boolean;
+  version: string;
+  message: string;
+}
+
+export interface ReShadeInstallSettings {
+  logoColor: string;
+  textColor: string;
+  spin: boolean;
+}
+
+export interface ReShadeAssetPayload {
+  relativePath: string;
+  bytes: number[];
+}
+
+export interface ReShadeAssetInstallResult {
+  ok: boolean;
+  filesInstalled: number;
+  message: string;
+}
+
+export type RealisticSkyVariant = "natural-blue" | "deeper-blue" | "soft-horizon";
+
+export interface RealisticSkyResult {
+  ok: boolean;
+  variant: string;
+  message: string;
+}
+
+export interface GraphicsPackInstallProgress {
+  stage: string;
+  percent: number;
+}
+
+export interface RealisticCloudPackResult {
+  ok: boolean;
+  filesInstalled: number;
+  message: string;
+}
+
+export async function installFivemReShade(
+  settings: ReShadeInstallSettings,
+  onProgress: (stage: string, percent: number) => void,
+): Promise<ReShadeInstallResult> {
+  if (!isNative()) throw new Error("One-click ReShade installation is available in the Windows app.");
+  const unlisten = await tauriListen<ReShadeInstallProgress>(
+    "reshade-install-progress",
+    (progress) => onProgress(progress.stage, progress.percent),
+  );
+  try {
+    return await invoke<ReShadeInstallResult>("install_fivem_reshade", { settings });
+  } finally {
+    await unlisten();
+  }
+}
+
+export async function installFivemReShadeAssets(
+  files: ReShadeAssetPayload[],
+): Promise<ReShadeAssetInstallResult> {
+  if (!isNative()) throw new Error("ReShade asset imports are available in the Windows app.");
+  return invoke<ReShadeAssetInstallResult>("install_fivem_reshade_assets", { files });
+}
+
+export async function installRealisticSkyVariant(
+  variant: RealisticSkyVariant,
+): Promise<RealisticSkyResult> {
+  if (!isNative()) throw new Error("Realistic FiveM sky packs are available in the Windows app.");
+  return invoke<RealisticSkyResult>("install_realistic_sky_variant", { variant });
+}
+
+export async function restoreRealisticSky(): Promise<RealisticSkyResult> {
+  if (!isNative()) throw new Error("Realistic FiveM sky rollback is available in the Windows app.");
+  return invoke<RealisticSkyResult>("restore_realistic_sky");
+}
+
+export async function installRealisticCloudContrailPack(
+  apiBase: string,
+  auth: { nativeAuth?: string; adminKey?: string },
+  onProgress: (stage: string, percent: number) => void,
+): Promise<RealisticCloudPackResult> {
+  if (!isNative()) throw new Error("The Clouds and Contrails pack installs from the Opti Gods Windows app.");
+  const unlisten = await tauriListen<GraphicsPackInstallProgress>(
+    "realistic-cloud-pack-progress",
+    (progress) => onProgress(progress.stage, progress.percent),
+  );
+  try {
+    return await invoke<RealisticCloudPackResult>("install_realistic_cloud_contrail_pack", {
+      apiBase,
+      nativeAuth: auth.nativeAuth ?? null,
+      adminKey: auth.adminKey ?? null,
+    });
+  } finally {
+    await unlisten();
+  }
+}
+
+export async function restoreRealisticCloudContrailPack(): Promise<RealisticCloudPackResult> {
+  if (!isNative()) throw new Error("Clouds and Contrails rollback is available in the Opti Gods Windows app.");
+  return invoke<RealisticCloudPackResult>("restore_realistic_cloud_contrail_pack");
+}
